@@ -231,13 +231,13 @@ import { qiniuModelsUrl, qiniuHeaders, type QiniuCredential } from './qiniu.js'
 // ⚠️ **本 fork 独有**的 provider（qwenworkintl，2026-11-22）：千问办公国际站。
 //    协议是 OpenAI 兼容，但**推理要先换 MaaS 票据**（两段式），见
 //    `src/qwenwork-product.ts` 的模块头。
-import { QwenworkIntlAuth } from './qwenwork-auth.js'
+import { QwenworkIntlAuth, requestQwenworkTicket } from './qwenwork-auth.js'
 import { QwenworkAdapter, registerQwenworkLlm, type QwenworkSlot } from './qwenwork-adapter.js'
 import { QWENWORK_INTL, type QwenworkProduct } from './qwenwork-product.js'
 // ⚠️ 「锁定长期积分」的**执行路径**：余额分档选号 + 按原因分流的报错文案。
 //    没有这两个 import 就只剩一个空按钮（见 `qwenwork-lock.ts` 模块头）。
 import { fetchQwenworkBalanceForLock, qwenworkLockedError } from './qwenwork-lock.js'
-import { qwenworkHeaders, qwenworkMaasSessionUrl, type QwenworkCredential } from './qwenwork.js'
+import { type QwenworkCredential } from './qwenwork.js'
 // MonkeyCode（`monkeycode` / `monkeycodeintl`，2026-11-02）：**本 fork 独有**。
 // 无 OAuth，但**主路径是浏览器登录**（`loginViaBrowser()` 开窗读 cookie；四审
 // H-3 更正：此前这里写成「粘贴静态 Key、无登录」），粘贴 Key 只是备用入口。
@@ -921,8 +921,14 @@ export const probeById: Record<string, NonNullable<ProviderRuntime['probe']>> = 
   // ⚠️ 探测要判的是「这份凭据能不能推理」，而本家**多一道换票** ⇒ probe 也必须
   // 走 `mintTicket`，否则探测恒失败（适配器拿不到票据就发不出请求）。
   // ⚠️ 这里**不能**用 `qwenworkintl.mintTicket`（`probeById` 是**模块级**常量，
-  // 在 `apply()` 之前求值，此处没有实例、也没有 `ctx`）⇒ 用同一套端点裸发，
-  // 票据缓存对探测无意义（每次探测只发一次请求）。
+  // 在 `apply()` 之前求值，此处没有实例、也没有 `ctx`）。
+  //
+  // ★ **2026-11-29：换票实现已抽到 `requestQwenworkTicket`（`qwenwork-auth.ts`），
+  //    本处与 `QwenworkIntlAuth` 共用同一份**。
+  //    ⚠️ 抽之前这里是一份**内联副本**（20 余行逐字重写）——
+  //    它缺少 `status` / `body` 字段（`stream()` 的 `classifyQwenworkError`
+  //    靠那两个字段把「换票 401」判成 `auth`），也缺少 `ttl_ms` / `expires_at_ms`
+  //    的到期计算。⇒ 同一语义两套实现必然漂移（本仓红线），已消除。
   qwenworkintl: {
     createProbeAdapter: (ref, credential) => new QwenworkAdapter({
       credentialRef: credentialRef(ref),
@@ -931,31 +937,13 @@ export const probeById: Record<string, NonNullable<ProviderRuntime['probe']>> = 
         accessToken: (credential as QwenworkCredential).access_token,
       }],
       product: QWENWORK_INTL,
-      mintTicket: async (slot, signal) => {
-        const response = await fetch(qwenworkMaasSessionUrl(QWENWORK_INTL), {
-          method: 'POST',
-          headers: qwenworkHeaders(slot.accessToken, 'application/json'),
-          body: JSON.stringify({ session_id: crypto.randomUUID() }),
-          ...signal === undefined ? {} : { signal },
-        })
-        const text = await response.text().catch(() => '')
-        if (!response.ok) {
-          throw new Error(`qwenworkintl: 换取推理票据失败（HTTP ${response.status}）：${text.slice(0, 200)}`)
-        }
-        const data = JSON.parse(text) as { access_token?: unknown; base_url?: unknown }
-        if (typeof data.access_token !== 'string' || data.access_token.length === 0) {
-          throw new Error('qwenworkintl: 换取推理票据的响应里没有 access_token')
-        }
-        return {
-          token: data.access_token,
-          // ⚠️ `base_url` 由上游下发，绝不硬编码（见 qwenwork-product.ts 模块头）。
-          baseUrl: typeof data.base_url === 'string' && data.base_url.length > 0
-            ? data.base_url
-            : QWENWORK_INTL.fallbackInferBase,
-          // 探测一次性使用，过期时刻无关紧要（不缓存）。
-          expiresAtMs: Date.now(),
-        }
-      },
+      /** 探测一次性使用 ⇒ 不缓存票据（`requestQwenworkTicket` 天然无缓存）。 */
+      mintTicket: async (slot, signal) => await requestQwenworkTicket(
+        QWENWORK_INTL,
+        slot.accessToken,
+        fetch,
+        signal,
+      ),
     }),
   },
   // MonkeyCode（**本 fork 独有**）—— 粘贴静态 Key 型渠道，探测只喂**这一份凭据**。

@@ -145,6 +145,99 @@ export interface QwenworkIntlAuthOptions {
 }
 
 /**
+ * ★★★ **换一次 MaaS 推理票据**（2026-11-29 从 `QwenworkIntlAuth.requestTicket` 抽出）。
+ *
+ * ## 为什么抽成模块级纯函数
+ *
+ * `probeById`（`index.ts` 的**模块级常量**）需要发一次换票来验证「测试 / 重测」，
+ * 但它在 `apply()` 之前就求值 ⇒ **拿不到 `ctx`** ⇒ 建不出 `QwenworkIntlAuth` 实例。
+ *
+ * | 方案 | 结论 |
+ * |---|---|
+ * | 在 `probeById` 里另写一份换票 | ❌ 违反本仓红线「同一语义不得两套」 |
+ * | 给 `probeById` 塞 auth 实例 | ❌ 模块级常量求值时 `ctx` 不存在 |
+ * | **抽成本函数，两处共用** | ✅ 本实现 |
+ *
+ * ⚠️ 行为与抽出前**逐字节相同**（错误对象的 `status` / `body` 字段一个不少 ——
+ *   那是 `stream()` 的 `classifyQwenworkError` 分类的依据，见下方注释）。
+ *
+ * @param product - 产品配置（决定换票端点与 `fallbackInferBase`）
+ * @param accessToken - 登录 access token（**不是** MaaS token）
+ * @param fetchImpl - 注入的 fetch（单测替身）
+ * @param signal - 取消信号
+ */
+export async function requestQwenworkTicket(
+  product: QwenworkProduct,
+  accessToken: string,
+  fetchImpl: typeof fetch,
+  signal?: AbortSignal,
+): Promise<QwenworkTicket> {
+  const response = await fetchImpl(qwenworkMaasSessionUrl(product), {
+    method: 'POST',
+    headers: qwenworkHeaders(accessToken, 'application/json'),
+    // ⚠️ `session_id` 必须是 uuid；上游用它做会话标识。
+    body: JSON.stringify({ session_id: crypto.randomUUID() }),
+    ...signal === undefined ? {} : { signal },
+  })
+  const text = await response.text().catch(() => '')
+  if (!response.ok) {
+    /**
+     * ⚠️⚠️ **必须带上 `status` 与 `body`**（2026-11-23 二轮审计修，🔴B-3）。
+     *
+     * 裸 `Error` 没有 `status` ⇒ `stream()` 的 `catch` 无法用
+     * `classifyQwenworkError(status, body)` 分类，只能落到最后一个 `else`
+     * ⇒ 判成 `transport`：
+     *
+     * ```
+     * 换票 401 归类     → transport   （应为 auth）
+     * refresh 调用次数  → 0           （应为 1）
+     * 抛出的 code      → undefined   （应为 AUTH）
+     * ```
+     *
+     * ⇒ ① 续期腿一次都不触发；② 客户端不会渲染「重新登录」那句指路文案。
+     *
+     * ⚠️ 这条是「第一现场」：登录 token 只有 **15 天**，而 MaaS 票据要
+     *   **每个请求**先换 ⇒ 令牌过期时第一个撞墙的几乎总是换票。
+     */
+    const error = new Error(
+      `qwenworkintl: 换取推理票据失败（HTTP ${response.status}）——`
+      + `${text.slice(0, 200) || '（上游未返回详情）'}`,
+    ) as Error & { status?: number; body?: string }
+    error.status = response.status
+    error.body = text
+    throw error
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    throw new Error('qwenworkintl: 换取推理票据的响应不是 JSON')
+  }
+  const data = (typeof parsed === 'object' && parsed !== null ? parsed : {}) as {
+    access_token?: unknown
+    base_url?: unknown
+    ttl_ms?: unknown
+    expires_at_ms?: unknown
+  }
+  const token = typeof data.access_token === 'string' ? data.access_token : ''
+  if (token.length === 0) {
+    throw new Error('qwenworkintl: 换取推理票据的响应里没有 access_token')
+  }
+  // ⚠️ `base_url` 由上游下发，**绝不硬编码**（见 qwenwork-product.ts 模块头）。
+  const baseUrl = typeof data.base_url === 'string' && data.base_url.length > 0
+    ? data.base_url
+    : product.fallbackInferBase
+  const now = Date.now()
+  // ⚠️ 优先用绝对时刻 `expires_at_ms`；否则用 `ttl_ms`；都没有则用缺省值。
+  const expiresAtMs = typeof data.expires_at_ms === 'number' && Number.isFinite(data.expires_at_ms)
+    ? data.expires_at_ms - TICKET_EXPIRY_MARGIN_MS
+    : now + (typeof data.ttl_ms === 'number' && Number.isFinite(data.ttl_ms)
+      ? data.ttl_ms
+      : DEFAULT_TICKET_TTL_MS) - TICKET_EXPIRY_MARGIN_MS
+  return { token, baseUrl, expiresAtMs }
+}
+
+/**
  * QwenWork Intl 认证服务：凭据保管 + MaaS 票据缓存 + 续期。
  */
 export class QwenworkIntlAuth extends Service {
@@ -242,83 +335,9 @@ export class QwenworkIntlAuth extends Service {
     return await task
   }
 
-  /** 真正发一次换票请求。 */
+  /** 真正发一次换票请求（实现见模块级 {@link requestQwenworkTicket}）。 */
   private async requestTicket(accessToken: string, signal?: AbortSignal): Promise<QwenworkTicket> {
-    const response = await this.fetchImpl(qwenworkMaasSessionUrl(this.product), {
-      method: 'POST',
-      headers: qwenworkHeaders(accessToken, 'application/json'),
-      // ⚠️ `session_id` 必须是 uuid；上游用它做会话标识。
-      body: JSON.stringify({ session_id: crypto.randomUUID() }),
-      ...signal === undefined ? {} : { signal },
-    })
-    const text = await response.text().catch(() => '')
-    if (!response.ok) {
-      /**
-       * ⚠️⚠️ **必须带上 `status` 与 `body`**（2026-11-23 二轮审计修，🔴B-3）。
-       *
-       * ## 原实现的问题（裸 `Error`，实测）
-       *
-       * 抛的是 `new Error('…（HTTP 401）…')` —— **没有 `status` 字段**。
-       * 于是 `stream()` 的 catch 里无法用 `classifyQwenworkError(status, body)`
-       * 分类，只能落到最后一个 `else` ⇒ 判成 `transport`：
-       *
-       * ```
-       * 换票 401 归类     → transport   （应为 auth）
-       * refresh 调用次数  → 0           （应为 1）
-       * 抛出的 code      → undefined   （应为 AUTH）
-       * ```
-       *
-       * ⇒ ① 续期腿一次都不触发；
-       *   ② 抛的不是 `LlmError`，`code` 为 `undefined` ⇒ 宿主拿不到 `AUTH`，
-       *      客户端**不会**渲染「重新登录」那句指路文案。
-       *
-       * ## ⚠️ 为什么这条路径是「第一现场」
-       *
-       * 登录 token 只有 **15 天**，而 MaaS 票据要**每个请求**先换。
-       * 所以令牌过期时**第一个**撞墙的几乎总是换票，而不是推理。
-       * 漏了这一格 ⇒ 自愈链在最高频的真实场景下从未生效。
-       *
-       * ## 修法
-       *
-       * 抛一个带 `status` + `body` 的错误对象（`streamVia` 的 catch 会读它们去分类）；
-       * 同时保留原始文案（`Error` 的 message 里仍有 HTTP 码与上游原文）。
-       */
-      const error = new Error(
-        `qwenworkintl: 换取推理票据失败（HTTP ${response.status}）——`
-        + `${text.slice(0, 200) || '（上游未返回详情）'}`,
-      ) as Error & { status?: number; body?: string }
-      error.status = response.status
-      error.body = text
-      throw error
-    }
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(text)
-    } catch {
-      throw new Error('qwenworkintl: 换取推理票据的响应不是 JSON')
-    }
-    const data = (typeof parsed === 'object' && parsed !== null ? parsed : {}) as {
-      access_token?: unknown
-      base_url?: unknown
-      ttl_ms?: unknown
-      expires_at_ms?: unknown
-    }
-    const token = typeof data.access_token === 'string' ? data.access_token : ''
-    if (token.length === 0) {
-      throw new Error('qwenworkintl: 换取推理票据的响应里没有 access_token')
-    }
-    // ⚠️ `base_url` 由上游下发，**绝不硬编码**（见 qwenwork-product.ts 模块头）。
-    const baseUrl = typeof data.base_url === 'string' && data.base_url.length > 0
-      ? data.base_url
-      : this.product.fallbackInferBase
-    const now = Date.now()
-    // ⚠️ 优先用绝对时刻 `expires_at_ms`；否则用 `ttl_ms`；都没有则用缺省值。
-    const expiresAtMs = typeof data.expires_at_ms === 'number' && Number.isFinite(data.expires_at_ms)
-      ? data.expires_at_ms - TICKET_EXPIRY_MARGIN_MS
-      : now + (typeof data.ttl_ms === 'number' && Number.isFinite(data.ttl_ms)
-        ? data.ttl_ms
-        : DEFAULT_TICKET_TTL_MS) - TICKET_EXPIRY_MARGIN_MS
-    return { token, baseUrl, expiresAtMs }
+    return await requestQwenworkTicket(this.product, accessToken, this.fetchImpl, signal)
   }
 
   /** 手动作废某账号的票据缓存（续期成功 / 401 后调用）。 */
