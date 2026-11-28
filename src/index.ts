@@ -67,6 +67,7 @@ import type { BuddyNoAccountReason } from './buddy-balance-selector.js'
 import type { LoomyNoAccountReason } from './loomy-balance-selector.js'
 import { createCredentialResolver, NO_FREE_MODEL } from './credential-resolver.js'
 import { decideSubagentStart, registerSubagentStartIfNeeded } from './subagent-start.js'
+import { positionOfAccount, probeRotationStartTier, shouldDecideSubagentStartOnFirstUse } from './subagent-first-start.js'
 import { LOBSTERAI } from './lobsterai-product.js'
 import { QODER, QODER_CN } from './qoder-product.js'
 import { TRAE } from './trae-product.js'
@@ -5592,45 +5593,97 @@ export function apply(ctx: Context): void {
         ?? (sessionId === undefined ? undefined : resolveSubagentParent(sessionId)),
       setting: pool.subagentRotationFor?.(QWENWORK_INTL.id),
     })
+    /**
+     * ★★★ **子代理起点：首次算一次 → 写进 `preferredRotation`**（2026-11-28 修正）。
+     *
+     * ## ⚠️⚠️ 我第一版**只算不写** —— 那等于没生效（真实 state 取证）
+     *
+     * ```
+     * subagentAssignments.qwenworkintl: 6 条（slot 0~5，登记正常 ✅）
+     * preferredRotation.qwenworkintl:  7 条，**全是 session-xxx（主代理）**
+     *                                  ⇒ 一条子代理的都没有 ❌
+     * ```
+     *
+     * ⇒ 算出的 `startId` 只用于**本次请求**、从不落盘 ⇒ 每发重算
+     *   ⇒ 池子稍有波动就换号 ⇒ 用户看到「分布方式不生效」，
+     *   且 prompt cache 全失效（用户 2026-11-24 原话：
+     *   「频繁换账号，缓存命中率就低了」）。
+     *
+     * ## 正确做法（与 `credential-resolver.ts:774-845` 逐字同构）
+     *
+     * ```
+     * 首次（preferredRotation 里还没有该子代理）
+     *   → 按 startMode 算目标账号 → 取档位 → setPreferredRotation(位次, 档位)
+     * ↓
+     * ──── 之后与主代理完全同一条代码（起点从 preferredRotation 读）────
+     * ```
+     *
+     * ⚠️ **只在首次写**是 prompt cache 命中率的根因。
+     */
     const qwenworkIsSubagent = sessionId !== undefined
       && sessionId.length > 0
       && pool.subagentAssignmentOf?.(QWENWORK_INTL.id, sessionId) !== undefined
-    if (qwenworkIsSubagent) {
-      /**
-       * ★ 本家**有**余额分档（与 codearts 的纯 key 池不同）⇒ 必须传 `selector`：
-       * `sequence` / `reverse` / `hash` 会按「主代理起点所在档位」过滤
-       *（用户明确要求「档次优先不变」）。
-       */
-      const subagentStart = decideSubagentStart({
+    if (shouldDecideSubagentStartOnFirstUse({
+      sessionId,
+      setting: pool.subagentRotationFor?.(QWENWORK_INTL.id),
+      hasAssignment: qwenworkIsSubagent,
+      /** ⚠️ 已有条目 ⇒ 用户/上一次已定过起点 ⇒ 不再算（这条保证不重算）。 */
+      hasPreferredRotation: sessionId !== undefined
+        && pool.preferredRotationFor?.(QWENWORK_INTL.id, sessionId) !== undefined,
+    })) {
+      const firstDecision = decideSubagentStart({
         providerId: QWENWORK_INTL.id,
         sessionId,
         candidateIds: candidates.map((entry) => entry.id),
         allowPermanent: !pool.permanentLocked(QWENWORK_INTL.id),
         pool,
         selector: qwenworkintlBalanceSelector,
-        /**
-         * ⚠️ **主代理起点必须从「父会话」读**（不是子代理自己的）：
-         * 子代理的 sessionId 不可能被用户设过起点 ⇒ 恒 `undefined`
-         * ⇒ 档位/错开基准整块失效（上游第四轮审计 P1 原话：
-         * 「临期优先对子代理失效，child-2 拿到永久号」）。
-         */
         ...(subagentMainStartIdOf(QWENWORK_INTL.id, sessionId) === undefined
           ? {}
           : { mainSessionStartId: subagentMainStartIdOf(QWENWORK_INTL.id, sessionId) }),
         ...(rotationStartId === undefined ? {} : { baseRotationStartId: rotationStartId }),
       })
-      /**
-       * ★ 子代理算出的起点**覆盖**主代理起点（前者更具体）。
-       *
-       * ⚠️ 写 `effectiveRotationStartId` 而不是 `rotationStartId`：
-       * 后者是**主代理**的起点（面板下拉框那条），下面 `baseRotationStartId`
-       * 还要用它 —— 混写会让「基准」变成子代理自己的起点（错误）。
-       */
-      if (subagentStart.startId !== undefined) {
-        effectiveRotationStartId = subagentStart.startId
+      const firstTarget = firstDecision.startId
+      if (firstTarget !== undefined) {
+        const firstEnabledIds = pool
+          .listAccountsByProvider(QWENWORK_INTL.id)
+          .filter((a) => a.enabled)
+          .map((a) => a.id)
+        const firstPosition = positionOfAccount(firstEnabledIds, firstTarget)
+        const firstTier = await probeRotationStartTier(
+          qwenworkintlBalanceSelector as never,
+          firstTarget,
+        )
+        if (firstPosition !== undefined) {
+          try {
+            await pool.setPreferredRotation?.(
+              QWENWORK_INTL.id,
+              sessionId as string,
+              firstPosition,
+              firstTier,
+            )
+            /**
+             * ★ 落盘后**立刻**重读 —— 本次请求就要用上它（不等下一发）。
+             * ⚠️ 用位次反查账号，与 `preferredRotationFor` 的语义一致。
+             */
+            /**
+             * ⚠️ `preferredRotationFor` 返回的是**账号 id**（不是 `{ position }`）——
+             * 我第一版按对象解构写成 `afterWrite.position`，类型检查当场抓到。
+             */
+            const afterWrite = pool.preferredRotationFor?.(QWENWORK_INTL.id, sessionId as string)
+            if (afterWrite !== undefined) {
+              effectiveRotationStartId = afterWrite
+            }
+          } catch {
+            /** ⚠️ 写失败不影响本次选号（本次按算出的 firstTarget 走）。 */
+            effectiveRotationStartId = firstTarget
+          }
+        } else {
+          /** ⚠️ 位置算不出（该号不在启用列表）⇒ 直接用它（仍比不生效好）。 */
+          effectiveRotationStartId = firstTarget
+        }
+        qwenworkSubagentPinnedFirst = firstDecision.pinnedFirst
       }
-      /** ★ 记下「本会话实际在用哪个号」—— 子代理的**错开参照**就靠它。 */
-      qwenworkSubagentPinnedFirst = subagentStart.pinnedFirst
     }
         const picked = await pickBuddyAccount<QwenworkCredential>(
       qwenworkintlBalanceSelector,

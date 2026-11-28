@@ -148,8 +148,19 @@ describe('★★★ qwenworkintl 子代理接线', () => {
       block,
       '没有 hasAssignment 闸门 ⇒ 主代理一配子代理策略就被改号（比原 bug 更坏）',
     ).toMatch(/subagentAssignmentOf\?\.\(QWENWORK_INTL\.id,\s*sessionId\)\s*!==\s*undefined/)
+    /**
+     * ⚠️⚠️ **判据已从 `if (qwenworkIsSubagent) {` 改为 `shouldDecideSubagentStartOnFirstUse`**
+     *（2026-11-28 重构：只算不写 ⇒ 改成首次写入 `preferredRotation`）。
+     *
+     * 闸门的**语义没变**（仍是「只对子代理改动」），但外层多了一层
+     * 「是否首次」—— 那个函数内部就判 `hasAssignment`。
+     */
+    expect(
+      block,
+      '主代理零回归必须靠 hasAssignment 闸门（现在在 shouldDecideSubagentStartOnFirstUse 里）',
+    ).toMatch(/shouldDecideSubagentStartOnFirstUse\(\{[\s\S]{0,300}?hasAssignment:\s*qwenworkIsSubagent/)
     // 而且它必须真的包住 decideSubagentStart
-    expect(block).toMatch(/if \(qwenworkIsSubagent\) \{[\s\S]{0,500}?decideSubagentStart\(/)
+    expect(block).toMatch(/shouldDecideSubagentStartOnFirstUse\(\{[\s\S]{0,1200}?decideSubagentStart\(/)
   })
 
   /**
@@ -158,15 +169,56 @@ describe('★★★ qwenworkintl 子代理接线', () => {
    * ⚠️「函数被调用」≠「结果被使用」：不覆盖 `effectiveRotationStartId`
    * 的话，策略算对了也不会生效。
    */
-  it('★★★ Q4 startId 必须覆盖到实际传参', () => {
+  it('★★★ Q4 起点必须**落盘**到 preferredRotation（只算不写 = 没生效）', () => {
+    const block = qwenworkBlock()
+    /**
+     * ⚠️⚠️ **判据已重构**（2026-11-28 实测）：
+     *
+     * 我第一版断言的是「`startId` 覆盖 `effectiveRotationStartId`」——
+     * 那是**只算不写**的实现，而真实 `state.json` 证明它**没生效**：
+     *
+     * ```
+     * subagentAssignments.qwenworkintl: 6 条（slot 0~5，登记正常 ✅）
+     * preferredRotation.qwenworkintl:  7 条，**全是 session-xxx（主代理）**
+     *                                  ⇒ 一条子代理的都没有 ❌
+     * ```
+     *
+     * ⇒ 真正重要的是 **`setPreferredRotation` 落盘**：不落盘 ⇒ 每发重算
+     *   ⇒ 池子稍有波动就换号 ⇒ 用户看到「分布方式不生效」。
+     */
+    expect(
+      block,
+      '没有 setPreferredRotation ⇒ 起点从不落盘 ⇒ 每发重算 ⇒ 分布方式不生效',
+    ).toMatch(/pool\.setPreferredRotation\?\.\(/)
+    /**
+     * 落盘后必须**重读并用于本次请求** —— 否则第一发仍用旧值
+     *（`recordSubagentStart` 的先同步后落盘同款纪律）。
+     */
+    expect(
+      block,
+      '落盘后没重读 ⇒ 第一发仍按旧值选号',
+    ).toMatch(/effectiveRotationStartId\s*=\s*afterWrite/)
+  })
+
+  /**
+   * ## Q4b **已有起点时不得重算**（`hasPreferredRotation` 闸门）
+   *
+   * ⚠️⚠️ **这条守的是「每发重算」**（变异 M2 实测）—— 它与「落盘」是**两条独立的腿**：
+   *
+   * | 漏了什么 | 后果 |
+   * |---|---|
+   * | 不 `setPreferredRotation` | 起点从不落盘（Q4 守）|
+   * | **不判 `hasPreferredRotation`** | 已定过也**每发重算** ⇒ 池子一波动就换号 |
+   *
+   * ⇒ 后者让 prompt cache 全失效（用户 2026-11-24 原话：
+   *   「频繁换账号，缓存命中率就低了」），而界面上**看不出任何异常**。
+   */
+  it('★★★ Q4b 已有起点时不得重算（保 prompt cache）', () => {
     const block = qwenworkBlock()
     expect(
       block,
-      'startId 没覆盖 effectiveRotationStartId ⇒ 策略算对了也不生效',
-    ).toMatch(/effectiveRotationStartId\s*=\s*subagentStart\.startId/)
-    expect(block, '实际传的必须是 effectiveRotationStartId').toMatch(
-      /\{ rotationStartId: effectiveRotationStartId \}/,
-    )
+      '不判 hasPreferredRotation ⇒ 每发重算 ⇒ 池子一波动就换号 ⇒ 缓存全失效',
+    ).toMatch(/hasPreferredRotation:\s*sessionId !== undefined[\s\S]{0,120}?preferredRotationFor\?\.\(QWENWORK_INTL\.id, sessionId\) !== undefined/)
   })
 
   /**
