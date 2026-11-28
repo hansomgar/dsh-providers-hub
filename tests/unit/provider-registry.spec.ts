@@ -70,10 +70,12 @@ it('共 24 条（23 个真渠道 + aggregate；codely 2026-10-22 已翻 channel:
     //    ⚠️ 声明位置刻意在 **magicrew 之前**（不是紧邻 aggregate）：上面那条
     //    「magicrewintl 必须紧邻 aggregate、magicrew 紧邻它」是硬断言
     //（`ia - ii === 1` / `ii - im === 1`），插在两者之间会把它们挤开 ⇒ 直接红。
-    expect(PROVIDER_REGISTRY).toHaveLength(35)
+    // ⚠️ **本 fork 独有**（qwenworkintl，2026-11-22）：并入 ⇒ 33 → 34 条、
+    //    channel 31 → 32（它 `channel: true`）。
+    expect(PROVIDER_REGISTRY).toHaveLength(36)
     // ⚠️ 2026-10-22（A6）：codely **已翻 `channel: true`** —— 它的推理 / 目录 / 余额 / 签到 / 续期全部已接线，
     //    而 `channel` 在生产代码里**零个读取点** ⇒ 原来那个 `false` 只是为了让守卫不变红而选的，它同时把 codely 挡在聚合目录之外。现在真实接线已完成，翻正。
-    expect(PROVIDER_REGISTRY.filter((d) => d.channel).length).toBe(33)
+    expect(PROVIDER_REGISTRY.filter((d) => d.channel).length).toBe(34)
     expect(
       PROVIDER_REGISTRY.find((d) => d.id === 'codely')?.channel,
       'codely 已接线完成，必须是 channel: true（否则它的模型永不进聚合目录）',
@@ -300,8 +302,12 @@ describe('从 registry 派生的能力表与既有断言逐条相等', () => {
     expect(locked).toEqual([
       'astudio', 'autoclaw', 'autoclawintl', 'buddy', 'lobsterai', 'loomy',
       'magicrew', 'magicrewintl', 'minimax', 'minimaxintl', 'officeace', 'qoder',
-      'qodercn', 'trae', 'workbuddy',
-      'qwenworkintl',
+      'qodercn',
+      // ⚠️ **本 fork 独有**（qwenworkintl，2026-11-22）：`permanentLock: true`
+      //    —— 它的 `longterm_credits`（注册赠送）**永不过期**且推理不扣
+      //    ⇒ 有真实的「永久桶」，锁定才有意义（见 registry 该行注释）。
+      //    ⚠️ 字母序在 `qodercn` 之后、`trae` 之前。
+      'qwenworkintl', 'trae', 'workbuddy',
     ])
   })
 
@@ -334,7 +340,14 @@ describe('从 registry 派生的能力表与既有断言逐条相等', () => {
     expect(win).toEqual([
       'astudio', 'autoclaw', 'autoclawintl', 'buddy', 'codearts', 'doubao', 'lobsterai',
       'magicrew', 'magicrewintl', 'minimax', 'minimaxintl', 'officeace', 'qoder',
-      'qodercn', 'today', 'todayintl', 'trae', 'workbuddy',
+      'qodercn',
+      // ⚠️ **本 fork 独有**（qwenworkintl，2026-11-22）：`usesExpiryWindow: true`
+      //    —— 它的包**确实带真实到期时刻**（`active_wallets.wallets[]` 逐钱包
+      //    下发到期时间，见 `qwenwork-credits.ts` 的 `deductionEndTime`）⇒
+      //    「长期 / 临期」两段可分。它与上面的 `permanentLock: true` 是**两个位**，
+      //    两处都必须登记（漏一处 ⇒ 面板有窗口但锁定不生效，或反之）。
+      'qwenworkintl',
+      'today', 'todayintl', 'trae', 'workbuddy',
     ])
   })
 

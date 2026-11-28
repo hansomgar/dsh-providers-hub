@@ -66,8 +66,11 @@ describe('usesExpiryWindow：永久积分锁定的 windowDays 取决于 registry
     expect(withWindow).toEqual([
       'astudio', 'autoclaw', 'autoclawintl', 'buddy', 'codearts', 'doubao', 'lobsterai',
       'magicrew', 'magicrewintl', 'minimax', 'minimaxintl', 'officeace', 'qoder',
-      'qodercn', 'today', 'todayintl', 'trae', 'workbuddy',
+      'qodercn',
+      // ⚠️ **本 fork 独有**（qwenworkintl，2026-11-22）：包带真实到期时刻 ⇒
+      //    `usesExpiryWindow: true`。字母序在 `qodercn` 之后、`today` 之前。
       'qwenworkintl',
+      'today', 'todayintl', 'trae', 'workbuddy',
     ])
   })
 
@@ -91,7 +94,11 @@ describe('usesExpiryWindow：永久积分锁定的 windowDays 取决于 registry
     expect(viaWindow).toEqual([
       'astudio', 'autoclaw', 'autoclawintl', 'buddy', 'lobsterai',
       'magicrew', 'magicrewintl', 'minimax', 'minimaxintl', 'officeace', 'qoder',
-      'qodercn', 'trae', 'workbuddy',
+      'qodercn',
+      // ⚠️ **本 fork 独有**（qwenworkintl，2026-11-22）：**两个字段都登记**
+      //    （`permanentLock: true` + `usesExpiryWindow: true`）—— 正是这条断言
+      //    要防的「半残形态」的反面（只登记一个 ⇒ 锁定按钮在、分档行不渲染）。
+      'qwenworkintl', 'trae', 'workbuddy',
     ])
     expect(locked).toEqual([...viaWindow, 'loomy'].sort())
   })

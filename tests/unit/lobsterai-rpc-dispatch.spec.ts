@@ -123,7 +123,10 @@ describe('account.refresh 分派（T7 回归）', () => {
     // 2026-11-09 fork: marvis (channel:true) -> 27 -> 28.
     // 2026-11-19 fork: agnescode + agnescodeintl（AgnesCode 两站）-> 28 -> 30。
     // today + todayintl（Today 两站）-> 30 -> 32。
-    ).toHaveLength(32)
+    // ⚠️ **本 fork 独有**（qwenworkintl，2026-11-22，`channel: true`）-> 32 -> 33。
+    //    它与 `JetHubAuths.qwenworkintl` 必须**同时**到位（见 `jet-hub-rpc.ts` 的注释），
+    //    本文件这条就是「registry 加了、清单忘了」的那道闸。
+    ).toHaveLength(33)
   })
 
   it('buddy 账号刷新**自己的** credentialRef，而不是默认单凭据 ref', async () => {

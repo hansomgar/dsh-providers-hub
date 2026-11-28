@@ -109,6 +109,11 @@ const EXPECTED_WIRED = [
   'accio', 'agnescode', 'agnescodeintl', 'astudio', 'autoclaw', 'autoclawintl', 'baizhi', 'buddy', 'codearts',
   'lobsterai', 'loomy', 'magicrew', 'magicrewintl', 'marvis', 'minimax', 'minimaxintl',
   'modelscope', 'monkeycode', 'monkeycodeintl', 'officeace', 'qoder', 'qodercn',
+  // ⚠️ **本 fork 独有**（qwenworkintl，2026-11-22）：`qwenworkExpiry` 已接到
+  //    `createProviderExpiry`（`provider-expiry.ts:541`），且 `qwenwork-credits.ts`
+  //    产出 `deductionEndTime`（逐钱包）⇒ 属「有逐笔到期」那一类，必须进本清单。
+  //    ⚠️ 三处必须同改：本清单 + `WIRED_EXPIRY_PROVIDERS` + `createProviderExpiry()`。
+  'qwenworkintl',
   'today', 'todayintl', 'trae', 'workbuddy', 'zcode',
 ]
 

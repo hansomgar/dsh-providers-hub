@@ -85,6 +85,8 @@ import { parseAgnescodeCredential } from '../../src/agnescode.js'
 import { TodayAdapter } from '../../src/today-adapter.js'
 import { TODAY, TODAY_INTL } from '../../src/today-product.js'
 import { parseTodayCredential } from '../../src/today.js'
+import { QwenworkAdapter } from '../../src/qwenwork-adapter.js'
+import { QWENWORK_INTL } from '../../src/qwenwork-product.js'
 // ⚠️ **本 fork 独有**（qiniu/七牛云，2026-10-29）。
 import { QiniuAdapter } from '../../src/qiniu-adapter.js'
 import { CodelyAdapter } from '../../src/codely-adapter.js'
@@ -959,6 +961,43 @@ id: 'autoclaw',
         } as never),
       }
     }),
+    /**
+     * ⚠️ **本 fork 独有**（千问办公国际站 `qwenworkintl`，2026-11-22）。
+     *
+     * ⚠️ 这张表是被 `expect(CASES.map(c => c.id).sort()).toEqual(channels)` **点名**
+     *    报出来的 —— 少了它，该家**不过本段任何断言**（零守卫），这正是表驱动
+     *    形态的价值：新 channel 加入时不会静默漏测。
+     *
+     * 替身只覆盖「目录」这一条腿（本表只对目录对拍）：
+     * - `catalogBaseUrl` 由 `product` 提供；
+     * - `mintTicket` 返回一个**永不过期**的假票据（本段不跑推理）；
+     * - `fetchImpl` 对目录端点回一条模型，其余路径回 404（本段不会走到）。
+     */
+    {
+      id: 'qwenworkintl',
+      make: () => new QwenworkAdapter({
+        product: QWENWORK_INTL,
+        slots: async () => [{ id: 'qwenworkintl-a1', accessToken: 'spec-token' }],
+        mintTicket: async () => ({
+          token: 'spec-maas-token',
+          baseUrl: 'https://spec.invalid/maas',
+          expiresAtMs: Date.now() + 3_600_000,
+        }),
+        fetchImpl: (async (url: string | URL | Request) => {
+          const u = String(url)
+          if (/\/models|\/catalog/i.test(u)) {
+            return new Response(JSON.stringify({
+              data: [{ id: 'spec-qwenwork-model', name: 'Spec QwenWork Model' }],
+            }), { status: 200, headers: { 'content-type': 'application/json' } })
+          }
+          return new Response('{}', { status: 404 })
+        }) as unknown as typeof fetch,
+        accountPool: {
+          disabledModelsFor: () => new Set<string>(),
+          providerClosedFor: () => false,
+        } as never,
+      } as never),
+    },
   ]
 
   /**
@@ -1059,7 +1098,8 @@ id: 'autoclaw',
     // ⚠️ 2026-11-09 加 marvis（腾讯 Marvis，`channel: true`）⇒ 28 → 29。
     // ⚠️ 2026-11-19 加 agnescode + agnescodeintl（AgnesCode 两站）⇒ 29 → 31。
     // ⚠️ 加 today + todayintl（Today 两站）⇒ 31 → 33。
-    expect(CASES).toHaveLength(33)
+    // ⚠️ **本 fork 独有**（qwenworkintl，2026-11-22，`channel: true`）⇒ 33 → 34。
+    expect(CASES).toHaveLength(34)
   })
 
   it('★★ `catalog` 具备 `refresh` 的家，适配器上必须**存在** `refresh` 成员（转发接线）', () => {

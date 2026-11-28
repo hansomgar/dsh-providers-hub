@@ -704,6 +704,12 @@ describe('SELF_HEAL_REFRESHABLE_PROVIDERS 与真实分派的一致性', () => {
     //    不同形的那几家（MINIMAX_INTL / AUTOCLAW_INTL / CODERLY）正是这条
     //    纪律存在的理由。
     MARVIS: 'marvis',
+    // ⚠️ **本 fork 独有**（千问办公国际站，2026-11-22）：常量名 `QWENWORK_INTL`
+    //    带下划线，与 id `qwenworkintl` 不同形（同 MINIMAX_INTL / AUTOCLAW_INTL）。
+    //    ⚠️ 漏这一行时症状是「Set 里的 QWENWORK_INTL 在 JetHubAuths 里没有对应键」
+    //    —— 那条报错**看起来**像「假 id」，实际是这个映射表缺项（守卫自己的
+    //    数据表也要跟着新渠道走）。
+    QWENWORK_INTL: 'qwenworkintl',
   }
 
   /**
@@ -790,7 +796,11 @@ describe('SELF_HEAL_REFRESHABLE_PROVIDERS 与真实分派的一致性', () => {
       'LOBSTERAI',
       // ⚠️ 2026-11-09 加 marvis（腾讯 Marvis）：有真实 refresh 端点。
       'MARVIS',
-      'MINIMAX', 'MINIMAX_INTL', 'OFFICEACE', 'QODER', 'QODER_CN', 'RACCOON',
+      'MINIMAX', 'MINIMAX_INTL', 'OFFICEACE', 'QODER', 'QODER_CN',
+      // ⚠️ **本 fork 独有**（qwenworkintl，2026-11-22）：有真实 refresh 端点
+      //    （见 `src/jet-hub-rpc.ts` 该行注释），必须参与自愈。
+      //    ⚠️ 字母序在 `RACCOON` **之后**（Q < R）—— 放错位置这条 `toEqual` 会红。
+      'QWENWORK_INTL', 'RACCOON',
       'TRAE',
     ])
   })
@@ -801,7 +811,10 @@ describe('SELF_HEAL_REFRESHABLE_PROVIDERS 与真实分派的一致性', () => {
     expect([...inSet].sort()).toEqual([
       'accio', 'astudio', 'autoclaw', 'autoclawintl', 'buddy', 'cline', 'codearts', 'codely',
       'gemini', 'lobsterai', 'magicrew', 'magicrewintl', 'marvis', 'minimax', 'minimaxintl', 'officeace',
-      'qoder', 'qodercn', 'raccoon', 'trae', 'workbuddy',
+      'qoder', 'qodercn',
+      // ⚠️ **本 fork 独有**（2026-11-22）：持久化 refresh 端点 ⇒ 参与自愈。
+      'qwenworkintl',
+      'raccoon', 'trae', 'workbuddy',
     ])
     // 反向：两家没有 refresh 端点，必须**静默跳过**而非尝试续期。
     expect(inSet.has('loomy')).toBe(false)

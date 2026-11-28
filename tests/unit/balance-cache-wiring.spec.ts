@@ -274,6 +274,13 @@ describe('★★ 接线的**透传**腿（`provider-expiry.ts` 的 `context.cach
     //    ⚠️ 它与 magicrew 系**不同**：`codeArtsExpiry` 在共享读数说「查询失败」(`null`) 时
     //    **不**回落自取（那是结论，不是缺席）⇒ 属于正常形态，不进下面那张例外表。
     'codearts',
+    // ⚠️ **本 fork 独有**（千问办公国际站 `qwenworkintl`，2026-11-22）：
+    //    `provider-expiry.ts` 的 `qwenworkintl` 条目也收了 `context.cachedBalance`
+    //    （`qwenworkExpiry` 的取数腿契约要求它，与 magicrew 系同构）。
+    //    ⚠️ 这一条同样是被本用例「遍历整张表」那条腿**点名报出来的**
+    //    （`expected [ 'qwenworkintl' ] to deeply equal []`）——
+    //    再次证明「生产改了、忘了收表」这个形态是**反复复发**的。
+    'qwenworkintl',
   ] as const
 
   it('★★ 所有接了 `cachedBalance` 透传的渠道都必须真的透传（本表即清单）', async () => {

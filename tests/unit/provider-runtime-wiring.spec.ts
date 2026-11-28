@@ -473,7 +473,7 @@ describe('★ index.ts 的能力注册表接线（行为断言，替代源码文
     // 2026-11-09: marvis 接入后 27 -> 28。
     // 2026-11-19: agnescode + agnescodeintl 接入后 28 -> 30（两站各一个 id）。
     // today + todayintl 接入后 30 -> 32（两站各一个 id）。
-    expect(shouldRegister, 'channel 集合变了，请复核 opencode 豁免是否仍成立').toHaveLength(32)
+    expect(shouldRegister, 'channel 集合变了，请复核 opencode 豁免是否仍成立').toHaveLength(33)
     expect(
       registeredRuntimeIds().sort(),
       'registry 里有账号的 provider 必须都注册进能力注册表（左侧多出 = 清单里多了僵尸项，' +
@@ -603,6 +603,14 @@ describe('★ index.ts 的 probe 域接线（Task 8 复审补齐：此前零守�
     // ⚠️ 两站共用同一份实现 ⇒ 漏登记任一站即红。
     ['agnescode-adapter.ts', ['agnescode', 'agnescodeintl']],
     ['today-adapter.ts', ['today', 'todayintl']],
+    // ⚠️ **本 fork 独有**（千问办公国际站 `qwenworkintl`，2026-11-22）**会写**
+    //    `modelRateLimits`：`qwenwork-adapter.ts:1119` 调注入的
+    //    `this.options.markLimited?.(…)`（接线层接到 `pool.updateModelRateLimit`），
+    //    与 registry 里**省略 `rateLimit`（= true）** 的注释逐字自洽
+    //    （`provider-registry.ts:1007` 写着「适配器**确实会写** modelRateLimits」）。
+    //    ⚠️ 它**没有** `probeById` 探测适配器 ⇒ 这正是「标记写进去却清不掉」的
+    //    形态；本行只负责让上述不变式**可见**，是否补探测是另一件事。
+    ['qwenwork-adapter.ts', ['qwenworkintl']],
     // ⚠️ 豆包（doubao，2026-11-22）**不写** `modelRateLimits`：本适配器只做
     // 目录 / 额度 / 文本流式，尚未接请求级换号与冷却 ⇒ registry 里
     // `rateLimit: false`，与 officeace / astudio 同形。留空是**被验证的声明**
