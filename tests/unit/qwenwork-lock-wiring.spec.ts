@@ -200,8 +200,17 @@ describe('★★★ 轮换起点接线（2026-11-23 真实缺陷：从未接线�
     // ⚠️⚠️ **锚点必须是「传参形态」，不能是裸字段名**（变异验证实测）：
     // 裸 `/rotationStartTier\b/` 会被**注释里**的同名字样命中 ⇒
     // 删掉真正的那行传参、注释留着 ⇒ 守卫仍然绿（M3/M4 无牙）。
-    expect(indexCode, 'rotationStartId 必须传').toMatch(
-      /\.\.\.\(rotationStartId === undefined \? \{\} : \{ rotationStartId \}\)/,
+    /**
+     * ⚠️⚠️ **2026-11-28 改为 `effectiveRotationStartId`**（子代理接线引入）。
+     *
+     * 为什么不是 `rotationStartId`：主代理起点（面板下拉框那条）与
+     * **子代理算出的起点**是两个东西，不能混写 —— 后者要覆盖前者再传下去。
+     * `baseRotationStartId` 传的仍是**主代理**那个（基准语义），故必须分开两个变量。
+     *
+     * ⚠️ 守的仍是「传参形态」而不是裸字段名（避免注释命中）。
+     */
+    expect(indexCode, 'rotationStartId（实际生效的那个）必须传').toMatch(
+      /\.\.\.\(effectiveRotationStartId === undefined \? \{\} : \{ rotationStartId: effectiveRotationStartId \}\)/,
     )
     expect(indexCode, 'rotationStartTier 必须传').toMatch(
       /\.\.\.\(rotationStartTier === undefined \? \{\} : \{ rotationStartTier \}\)/,

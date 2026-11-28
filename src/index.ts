@@ -36,7 +36,7 @@ import { ZCODE } from './zcode-product.js'
 import { ZCODE_CAPTCHA_FALLBACK, type ZcodeCaptchaConfig } from './zcode-captcha.js'
 import type { CarrierOutcome } from './captcha-carrier.js'
 import { AccountPool, allAccountsRateLimitedForModel, isPolicyBlockedAccount } from './account-pool.js'
-import { geminiFetchForAccount, setGeminiProxyPool } from './gemini-proxy.js'
+import { geminiFetchForAccount, setGeminiProxyPool, geminiLoginFetchForAccount } from './gemini-proxy.js'
 import { qoderFetchForAccount, setQoderProxyPool } from './qoder-proxy.js'
 import { qoderTrafficGuardEnabled } from './qoder-traffic-guard.js'
 import { foldReasonErrors } from './locked-error-text.js'
@@ -66,6 +66,7 @@ import { BuddyBalanceSelector, pickBuddyAccount } from './buddy-balance-selector
 import type { BuddyNoAccountReason } from './buddy-balance-selector.js'
 import type { LoomyNoAccountReason } from './loomy-balance-selector.js'
 import { createCredentialResolver, NO_FREE_MODEL } from './credential-resolver.js'
+import { decideSubagentStart, registerSubagentStartIfNeeded } from './subagent-start.js'
 import { LOBSTERAI } from './lobsterai-product.js'
 import { QODER, QODER_CN } from './qoder-product.js'
 import { TRAE } from './trae-product.js'
@@ -272,6 +273,10 @@ import { AgnescodeAuth } from './agnescode-auth.js'
 import { AgnescodeAdapter, registerAgnescodeLlm, type AgnescodeSlot } from './agnescode-adapter.js'
 import { AGNESCODE, AGNESCODE_INTL, type AgnescodeProduct } from './agnescode-product.js'
 import { agnescodeSessionExpired, parseAgnescodeCredential, trustAgnescodeBffBase } from './agnescode.js'
+import { TodayAuth } from './today-auth.js'
+import { TodayAdapter, registerTodayLlm, type TodaySlot } from './today-adapter.js'
+import { TODAY, TODAY_INTL, type TodayProduct } from './today-product.js'
+import { parseTodayCredential } from './today.js'
 import type { ZcodeCredential } from './zcode.js'
 import { GEMINI_DEFAULT_PROJECT, GEMINI_SESSION_LANE_SMOKE } from './gemini.js'
 import { createProviderCredits, creditsOf } from './provider-credits.js'
@@ -710,6 +715,66 @@ async function autoclawSelfHeal(
  * 域守卫从硬编码清单 + {@link PROBE_EXEMPT} 派生锁死（漏挂会让它**点名**变红）。
  */
 /**
+ * ★★★ **子代理的「主代理起点」解析**（2026-11-26 从 `apply()` 内抽到模块级）。
+ *
+ * ## 为什么抽出来
+ *
+ * 上游审计第四轮（PR #158）要求给 P0-A 补**行为级守卫**，但原实现是
+ * `apply()` 里的局部闭包 ⇒ **单测拿不到** ⇒ 只能写源码正则，
+ * 而源码正则对 `if (false && …)` 天然免疫（上游实测 116 条全绿）。
+ *
+ * ⇒ 抽出成纯函数（依赖全部**注入**），可被真值驱动地测。
+ *
+ * ## 判据（与 `credential-resolver` **必须同源**）
+ *
+ * | 级 | 来源 | 何时有效 |
+ * |---|---|---|
+ * | ① | `activeAccountOf(父会话)` | 父会话**发过请求**（绝大多数）|
+ * | ② | `preferredRotationFor(父会话)` | 插件刚重启 / 父会话还没发过请求 |
+ *
+ * ⚠️ **顺序不能反**（这是 P0-A 的缺陷本体）：
+ * 原来这里只有 ②，而报障的 codearts 正好落在错的一边 ——
+ *
+ * - 主代理下拉框 `acc1`、**实际在用 `acc3`**、子代理 `sequence` slot=0；
+ * - 只读下拉框 ⇒ `(0+1)%4 = 1` ⇒ `acc2`（**错**，上游实测就是这个值）；
+ * - 读实际在用 ⇒ `(2+1)%4 = 3` ⇒ `acc4`（**对**）。
+ *
+ * `credential-resolver.ts` 那条腿一直是 `activeAccountOf ?? preferredRotationFor`
+ * （见其 `:858` / `:1041`）⇒ 本函数与它**逐字同源**（本仓红线：同一语义不得两套）。
+ *
+ * @returns 主代理起点账号 id；拿不到 ⇒ `undefined`（调用方按「无锚点」降级）
+ */
+export function resolveSubagentMainStartId(
+  pool: {
+    subagentAssignmentOf?: (provider: string, sessionId: string) =>
+      { parentSessionId?: string } | undefined
+    activeAccountOf?: (provider: string, sessionId: string) => string | undefined
+    preferredRotationFor?: (provider: string, sessionId: string) => string | undefined
+  },
+  providerId: string,
+  sessionId: string | undefined,
+  /** 父会话兜底来源（`apply()` 内的 `resolveSubagentParent`）。 */
+  resolveParent: (sessionId: string) => string | undefined,
+): string | undefined {
+  if (sessionId === undefined || sessionId.length === 0) return undefined
+  try {
+    /**
+     * ⚠️ **两个父会话来源都要试**：分配记录（落盘，跨重启可靠）优先，
+     * 会话头（`agents` 注册表）兜底 —— 分配记录还没建立的首轮只能靠后者。
+     */
+    const assignmentParent = pool.subagentAssignmentOf?.(providerId, sessionId)?.parentSessionId
+    const mainSessionId = assignmentParent ?? resolveParent(sessionId)
+    if (mainSessionId === undefined || mainSessionId.length === 0) return undefined
+    /** ★ **实际在用优先**，缺失才回落下拉框（见上方判据表）。 */
+    return pool.activeAccountOf?.(providerId, mainSessionId)
+      ?? pool.preferredRotationFor?.(providerId, mainSessionId)
+  } catch {
+    /** ⚠️ 任何异常都不能影响选号（这是每发请求都要跑的路径）。 */
+    return undefined
+  }
+}
+
+/**
  * 探测路径的槽（AgnesCode）。
  *
  * ⚠️ 与其它 provider 的差别：本家的凭据不是「一个 key」，而是
@@ -721,6 +786,10 @@ async function autoclawSelfHeal(
  *      面板输入，可能被手改；把 `Authorization` 发到任意域名是凭据外泄。
  *
  * 抛错会被 `listModels` 的调用方（probe）接住并展示，不会静默。
+ *
+ * ⚠️ **注释归还记录**（2026-11-26）：抽 `resolveSubagentMainStartId` 时
+ *    这段注释被挤到了那个函数头上 ⇒ `probeSlotOf` 一度无注释。
+ *    上游审计第四重点名「JSDoc 错挂」，此处归还。
  */
 function probeSlotOf(product: AgnescodeProduct, credential: unknown): AgnescodeSlot {
   const text = typeof credential === 'string' ? credential : JSON.stringify(credential ?? {})
@@ -736,6 +805,13 @@ function probeSlotOf(product: AgnescodeProduct, credential: unknown): AgnescodeS
   if (agnescodeSessionExpired(parsed)) {
     throw new Error(`本机 ${product.displayName} 会话已过期 ⇒ 请在本机重新登录桌面客户端后重新导入`)
   }
+  return { accountId: product.id, credential: parsed }
+}
+
+function todayProbeSlotOf(product: TodayProduct, credential: unknown): TodaySlot {
+  const text = typeof credential === 'string' ? credential : JSON.stringify(credential ?? {})
+  const parsed = parseTodayCredential(text, product.realm)
+  if (parsed === undefined) throw new Error('凭据不是合法的 Today 会话（缺少 session cookie）')
   return { accountId: product.id, credential: parsed }
 }
 
@@ -933,6 +1009,18 @@ export const probeById: Record<string, NonNullable<ProviderRuntime['probe']>> = 
     createProbeAdapter: (ref, credential) => new AgnescodeAdapter({
       product: AGNESCODE_INTL,
       slots: async () => [probeSlotOf(AGNESCODE_INTL, credential)],
+    }),
+  },
+  today: {
+    createProbeAdapter: (_ref, credential) => new TodayAdapter({
+      product: TODAY,
+      slots: async () => [todayProbeSlotOf(TODAY, credential)],
+    }),
+  },
+  todayintl: {
+    createProbeAdapter: (_ref, credential) => new TodayAdapter({
+      product: TODAY_INTL,
+      slots: async () => [todayProbeSlotOf(TODAY_INTL, credential)],
     }),
   },
   // 百智云（`baizhi`）—— 静态 `sk-` Key 直连，无平台登录态、无每日额度。
@@ -1503,9 +1591,129 @@ export function apply(ctx: Context): void {
       // codearts 原先**完全不认起点** —— 面板渲染下拉框、`account.setRotation`
       // 落盘与回读都成功，但选号层从不读它，功能**静默失效且零报错**
       //（适配器签名少一个参数，tsc 因函数参数逆变也不报）。
-      const rotationStartId = sessionId === undefined
+      /**
+       * ⚠️ **必须是 `let`**：子代理起点会覆盖它（下面）。
+       */
+      let rotationStartId = sessionId === undefined
         ? undefined
         : pool.preferredRotationFor('codearts', sessionId)
+      /**
+       * ★★★ **子代理起点分配**（2026-11-25）。
+       *
+       * ## 为什么必须加在这里
+       *
+       * 本家**自建选号**（不走 `createCredentialResolver`）⇒ 子代理那套
+       * 「用户手选 / 系统 pin / 位次 / 档位内错开」判据原本**完全拿不到**：
+       * 用户在面板里给子代理设了策略，对 codearts **静默无效、零报错**
+       *（与 `officeace` 同一形态的漏接线）。
+       *
+       * ## 为什么调共享函数而不是手写
+       *
+       * 判据全在 `src/subagent-start.ts`（与 `credential-resolver` **同一份实现**）。
+       * 手写一份会让同一语义两套实现必然漂移 —— 本套逻辑上游已改 **6 轮审计**。
+       *
+       * ## ⚠️ **本家没有余额分档 selector**
+       *
+       * codearts **不做积分分档**（无 `buddyBalanceTier` 概念）⇒ 不传 `selector`
+       * ⇒ `decideSubagentStart` 内 `bestTierAnchorId` / `sameTierAsMainStart`
+       * 两层降级为「全池」⇒ **错开变成纯索引错开**（这正是本家应有的语义：
+       * 没有档位可分，只需要不撞同一个号）。
+       *
+       * ## ⚠️ 零回归
+       *
+       * 未配置子代理 / `startMode` 缺失 / `follow` ⇒ `decideSubagentStart`
+       * 返回 `startId === undefined` ⇒ 保持上面的既有行为**逐字节不变**。
+       */
+      /**
+       * ★★★ **必须「先登记、再算起点」**（2026-11-25 修 Bug 1，用户报障
+       * 「子代理设置里面的帐号分布方式不成功」）。
+       *
+       * ## 根因
+       *
+       * `decideSubagentStart` 读 `assignment.slot` 算错开位次，而那张表
+       * **只有 `recordSubagentStart` 会写**。本家原先**完全没有登记调用**：
+       *
+       * | provider | 选起点 | 登记分配 |
+       * |---|---|---|
+       * | buddy 系 | ✅ | ✅ |
+       * | **codearts（本处）** | ✅ | ❌ **原先没有** |
+       * | **officeace** | ✅ | ❌ **原先没有** |
+       *
+       * ⇒ `assignment` 恒 `undefined` ⇒ `slot` 兜底 `0`
+       * ⇒ **所有子代理同一个起点** ⇒ 用户看到「分布方式没生效」。
+       *
+       * ⚠️ **顺序不能反**：`recordSubagentStart` 内部先同步更新缓存
+       * （见 `account-pool.ts`），故登记后**紧接着**的 `decideSubagentStart`
+       * 就能读到新 slot。反过来的话本次请求仍读到旧值（`undefined`）。
+       *
+       * ⚠️ 判据走共享的 `registerSubagentStartIfNeeded` —— 与
+       *    `credential-resolver` **同一份实现**（本仓红线：同一语义不得两套）。
+       */
+      registerSubagentStartIfNeeded({
+        pool,
+        providerId: 'codearts',
+        sessionId,
+        parentSessionId: pool.subagentAssignmentOf?.('codearts', sessionId)?.parentSessionId
+          ?? (sessionId === undefined ? undefined : resolveSubagentParent(sessionId)),
+        setting: pool.subagentRotationFor?.('codearts'),
+      })
+      /**
+       * ★★★ **必须先确认「本会话是子代理」，再算起点**
+       *（2026-11-26 上游审计 P0-1 修复）。
+       *
+       * ## 缺陷（审计原话）
+       *
+       * > 「`subagent-start.ts:150  if (!options.hasAssignment) return false`
+       * >   **但它只覆盖 `resolver` 那条腿**。而 codearts 走的是**另一条腿**：
+       * >   `index.ts:1521  const subagentStart = decideSubagentStart({ ... })  // ← 没有 hasAssignment`」
+       *
+       * ## 实测（我复现了）
+       *
+       * | 主代理配置 | 实测（修前）|
+       * |---|---|
+       * | `sequence` | `acc1 → acc2` ❌ |
+       * | `reverse` | `acc1 → acc3` ❌ |
+       * | `hash` | `acc1 → acc3` ❌ |
+       *
+       * ⇒ **主代理一配子代理策略就被改号** —— 修 bug 引入更坏的 bug。
+       *
+       * ## 判据与 `credential-resolver` **同源**（本仓红线：同一语义不得两套）
+       *
+       * `credential-resolver` 用 `shouldDecideSubagentStartOnFirstUse`（含 `hasAssignment`）。
+       * 这里**不能直接复用那个函数** —— 它管的是「首次写起点」，而 codearts 这条腿
+       * 是「每次请求算起点」（它没有 `preferredRotation` 落盘）。
+       * ⇒ 只取它**同样的一条判据**：`subagentAssignmentOf !== undefined`。
+       *
+       * ⚠️ 主代理**永不登记**分配表 ⇒ 这条闸门对主代理恒 `false` ⇒ 零回归。
+       */
+      const codeartsIsSubagent = sessionId !== undefined
+        && sessionId.length > 0
+        && pool.subagentAssignmentOf?.('codearts', sessionId) !== undefined
+      if (codeartsIsSubagent) {
+        const subagentStart = decideSubagentStart({
+        providerId: 'codearts',
+        sessionId,
+        candidateIds: pool.listAccountsByProvider('codearts')
+          .filter((a) => a.enabled)
+          .map((a) => a.id),
+        // ⚠️ codearts 无余额分档 ⇒ 「永久积分」这个概念对它不存在，恒 true。
+        allowPermanent: true,
+        pool,
+        /**
+         * ⚠️ **主代理起点必须从「父会话」读**（不是子代理自己的）：
+         * 子代理的 sessionId 不可能被用户设过起点 ⇒ 恒 undefined
+         * ⇒ 档位/错开基准整块失效（上游第四轮审计 P1 原话：
+         * 「临期优先对子代理失效，child-2 拿到永久号」）。
+         */
+        ...(subagentMainStartIdOf('codearts', sessionId) === undefined
+          ? {}
+          : { mainSessionStartId: subagentMainStartIdOf('codearts', sessionId) }),
+        ...(rotationStartId === undefined ? {} : { baseRotationStartId: rotationStartId }),
+      })
+        if (subagentStart.startId !== undefined) {
+          rotationStartId = subagentStart.startId
+        }
+      }
       // WARN modelId 恒传空串：codearts 刻意不做模型级限流（见
       // ratelimit-misreport-behavior.spec.ts 的「已知例外」一节）。PR #59 顺手
       // 写成 modelId ?? '' 会让它开始按模型过滤 —— 症状是「限流标记把账号
@@ -1516,6 +1724,45 @@ export function apply(ctx: Context): void {
         undefined,
         rotationStartId,
       )
+      /**
+       * ★★★ **记下「本会话实际在用哪个号」**（2026-11-26 上游审计第二轮第 5 条修复）。
+       *
+       * ## 缺陷（审计原话）
+       *
+       * > 「**新方向「起点参照 = 主代理实际在用账号」—— 只对 buddy 有效**」
+       * >
+       * > | 检查 | 结果 |
+       * > |---|---|
+       * > | `setActiveAccount` 调用点 | **全仓只有 `resolver:728` 一处** |
+       * > | codearts / officeace | **自建选号 ⇒ 从不写 `activeAccount`**（实测 `undefined`）|
+       * > | ⇒ 对原报障两家 | **零作用**（仍参照下拉框）|
+       *
+       * ⇒ 用户实际报障的两家（codearts / officeace）恰恰**吃不到**这个新方向。
+       *
+       * ## 为什么必须在这里写
+       *
+       * `getAvailableAccount` 是**本家唯一的选号出口**（它内部走池的候选筛选 +
+       * 旋转起点）⇒ 在这里写 = 覆盖本家全部选号路径，且与
+       * `credential-resolver` 的 `report()` 出口**语义一致**（都是「本次真正选中的号」）。
+       *
+       * ⚠️ `sessionId === undefined`（目录 / 网关流量）不写 —— 与 `report()` 同判据。
+       * ⚠️ `available === null` 时写 `undefined`（清空）—— 否则过期 id 会让
+       *    子代理参照一个**早已不用的号**（与 `report(undefined)` 同语义）。
+       */
+      if (sessionId !== undefined) {
+        pool.setActiveAccount('codearts', sessionId, available?.entry?.id)
+      }
+      /**
+       * ⚠️ **这里原来有一段「选完回写 pin」的空 if 块，已删除**（2026-11-26）。
+       *
+       * 历史：它调 `pool.pinSubagentAccount(...)`，而该方法在
+       * `ff7cf8f9` 的重构中**已被删除**（子代理起点改存 `preferredRotation`）。
+       * ⇒ 只剩一个 `if (…) { }` 空壳，`subagentStart` 已移入上面的闸门块
+       *   ⇒ 编译报 `Cannot find name 'subagentStart'`。
+       *
+       * ⚠️ 不要再加回来：`AccountPool` 已无此方法，写了就是**静默 no-op**
+       *（上游审计第二轮「残留一项没清」点名的正是它）。
+       */
       return available?.credential
     },
     // 续期按**账号池里的具体账号**走：`refreshAccountCredential` 读写的是
@@ -2554,6 +2801,39 @@ export function apply(ctx: Context): void {
       return undefined
     }
   }
+
+  /**
+   * ★★★ **读「主代理当前起点」**（子代理错开的基准，2026-11-25）。
+   *
+   * ## 为什么必须单独一个函数
+   *
+   * 子代理的错开基准应当是**主代理正在用的那个号**，
+   * 而它存在 `preferredRotation[provider][主代理 sessionId]`。
+   * 子代理自己的 `sessionId` 是**另一个** —— 直接拿它去查恒 `undefined`
+   * （用户不可能给一个还没存在的子代理设过起点）。
+   *
+   * ⚠️ 上游第四轮审计 P1 的原话就是这个缺陷：
+   *   「临期优先对子代理失效：池 `[临期, 临期, 永久]` 时 `child-2`
+   *     会拿到永久号、先烧永久积分」。
+   *
+   * ## 父会话 id 的两个来源（优先级从高到低）
+   *
+   * | 来源 | 可靠性 |
+   * |---|---|
+   * | 分配记录里的 `parentSessionId`（落盘事实）| **高** |
+   * | `resolveSubagentParent`（会话头 / 进程内表）| 低 —— 重启后可能为空 |
+   *
+   * ⚠️ 两个都要试：只靠会话头会在「分配记录还没建立」的首轮窗口失效，
+   *    只靠分配记录会在「读不到会话头」的宿主版本差异下失效（两者互补）。
+   *
+   * @returns 主代理起点账号 id；拿不到 ⇒ `undefined`（调用方按「无锚点」降级）
+   */
+  const subagentMainStartIdOf = (
+    providerId: string,
+    sessionId: string | undefined,
+  ): string | undefined =>
+    /** ⚠️ 实现已抽到模块级 `resolveSubagentMainStartId`（可单测，见其注释）。 */
+    resolveSubagentMainStartId(pool, providerId, sessionId, resolveSubagentParent)
 
 
   /**
@@ -3906,7 +4186,16 @@ export function apply(ctx: Context): void {
   //    （插件卸载路径若将来需要，直接调 `setMinimaxProxyPool(undefined)`）。
   setMinimaxProxyPool(pool)
   setGeminiProxyPool(pool)
-  const gemini = new GeminiAuth(ctx, { fetchFor: geminiFetchForAccount })
+  /**
+   * ⚠️ **两个 fetcher 入口**（issue #170）：
+   * - `fetchFor`（推理 / 续期 / 探测）：按账号自己的出口，**不许借**；
+   * - `loginFetchFor`（`startLogin`）：新账号还没落池 ⇒ 允许回落到本 provider 任一已配代理的账号
+   *   ⇒ 否则必需翻墙的用户永远登录不上（症状：浏览器授权成功、面板一直不出现账号）。
+   */
+  const gemini = new GeminiAuth(ctx, {
+    fetchFor: geminiFetchForAccount,
+    loginFetchFor: geminiLoginFetchForAccount,
+  })
   const geminiSigStore = createGeminiSigStore(ctx)
   // ⚠️ 项目号探测缓存必须**在这里建一次、长期复用** —— 每次 `stream()` 现造
   // 等于没有跨请求缓存，每轮推理都会多打一次 `loadCodeAssist`。
@@ -5251,6 +5540,16 @@ export function apply(ctx: Context): void {
     const rotationStartId = sessionId === undefined
       ? undefined
       : pool.preferredRotationFor?.(QWENWORK_INTL.id, sessionId)
+    /**
+     * ⚠️ **实际生效的起点**（子代理算出后会覆盖它）。
+     *
+     * 为什么要两个变量：`rotationStartId` 是**主代理**的起点（面板下拉框那条），
+     * 而子代理的起点是**另算**的 —— 两者不能混写，否则 `baseRotationStartId`
+     * 传下去时就变成「子代理自己的起点当基准」（错误）。
+     */
+    let effectiveRotationStartId = rotationStartId
+    /** ★ 子代理的「绝对第一」标记（`fixed` / 用户手选时 true）。未配置时恒 false ⇒ 零回归。 */
+    let qwenworkSubagentPinnedFirst = false
     const rotationStartTier = rotationStartId === undefined
       ? undefined
       : pool.rotationStartTierFor?.(QWENWORK_INTL.id, sessionId)
@@ -5260,7 +5559,80 @@ export function apply(ctx: Context): void {
           .listAccountsByProvider(QWENWORK_INTL.id)
           .filter((a) => a.enabled)
           .map((a) => a.id)
-    const picked = await pickBuddyAccount<QwenworkCredential>(
+    /**
+     * ★★★ **子代理起点分配**（2026-11-28）。
+     *
+     * ## 为什么必须在这里
+     *
+     * 本家是**自建选号**（不走 `createCredentialResolver`）⇒ 上游那套子代理逻辑
+     * **完全拿不到**：用户在面板里给子代理配的起点策略，对本家**静默无效、零报错**
+     *（与 codearts / officeace 修前同一形态）。
+     *
+     * ## 三件事，顺序不能反
+     *
+     * | 步 | 做什么 | 漏了会怎样 |
+     * |---|---|---|
+     * | ① | `registerSubagentStartIfNeeded` 登记分配 | `assignment` 恒 `undefined` ⇒ `slot` 兜底 0 ⇒ **所有子代理同一个起点** |
+     * | ② | 闸门：**只对子代理**才改动 | 主代理一配策略就被改号（比原 bug 更坏）|
+     * | ③ | `decideSubagentStart` 算起点 | 功能不生效 |
+     *
+     * ⚠️ **① 必须在 ③ 之前**：`recordSubagentStart` 内部先同步更新缓存
+     *（见 `account-pool.ts`），故登记后**紧接着**的 `decideSubagentStart`
+     * 就能读到新 `slot`。反过来本次请求仍读到旧值（`undefined`）。
+     *
+     * ⚠️ **② 的判据与 `credential-resolver` 同源**：只取它同样的一条
+     *（`subagentAssignmentOf !== undefined`）。主代理**永不登记**分配表
+     * ⇒ 这条闸门对主代理恒 `false` ⇒ **零回归**。
+     */
+    registerSubagentStartIfNeeded({
+      pool,
+      providerId: QWENWORK_INTL.id,
+      sessionId,
+      parentSessionId: pool.subagentAssignmentOf?.(QWENWORK_INTL.id, sessionId)?.parentSessionId
+        ?? (sessionId === undefined ? undefined : resolveSubagentParent(sessionId)),
+      setting: pool.subagentRotationFor?.(QWENWORK_INTL.id),
+    })
+    const qwenworkIsSubagent = sessionId !== undefined
+      && sessionId.length > 0
+      && pool.subagentAssignmentOf?.(QWENWORK_INTL.id, sessionId) !== undefined
+    if (qwenworkIsSubagent) {
+      /**
+       * ★ 本家**有**余额分档（与 codearts 的纯 key 池不同）⇒ 必须传 `selector`：
+       * `sequence` / `reverse` / `hash` 会按「主代理起点所在档位」过滤
+       *（用户明确要求「档次优先不变」）。
+       */
+      const subagentStart = decideSubagentStart({
+        providerId: QWENWORK_INTL.id,
+        sessionId,
+        candidateIds: candidates.map((entry) => entry.id),
+        allowPermanent: !pool.permanentLocked(QWENWORK_INTL.id),
+        pool,
+        selector: qwenworkintlBalanceSelector,
+        /**
+         * ⚠️ **主代理起点必须从「父会话」读**（不是子代理自己的）：
+         * 子代理的 sessionId 不可能被用户设过起点 ⇒ 恒 `undefined`
+         * ⇒ 档位/错开基准整块失效（上游第四轮审计 P1 原话：
+         * 「临期优先对子代理失效，child-2 拿到永久号」）。
+         */
+        ...(subagentMainStartIdOf(QWENWORK_INTL.id, sessionId) === undefined
+          ? {}
+          : { mainSessionStartId: subagentMainStartIdOf(QWENWORK_INTL.id, sessionId) }),
+        ...(rotationStartId === undefined ? {} : { baseRotationStartId: rotationStartId }),
+      })
+      /**
+       * ★ 子代理算出的起点**覆盖**主代理起点（前者更具体）。
+       *
+       * ⚠️ 写 `effectiveRotationStartId` 而不是 `rotationStartId`：
+       * 后者是**主代理**的起点（面板下拉框那条），下面 `baseRotationStartId`
+       * 还要用它 —— 混写会让「基准」变成子代理自己的起点（错误）。
+       */
+      if (subagentStart.startId !== undefined) {
+        effectiveRotationStartId = subagentStart.startId
+      }
+      /** ★ 记下「本会话实际在用哪个号」—— 子代理的**错开参照**就靠它。 */
+      qwenworkSubagentPinnedFirst = subagentStart.pinnedFirst
+    }
+        const picked = await pickBuddyAccount<QwenworkCredential>(
       qwenworkintlBalanceSelector,
       candidates.map((entry) => ({ id: entry.id, credentialRef: entry.credentialRef })),
       {
@@ -5275,12 +5647,40 @@ export function apply(ctx: Context): void {
         degradeOnUnknown: modelId === undefined,
         // ⚠️ **每次现读**（面板可随时切换），且未实现时视为关闭。
         strictManualOrder: pool.strictManualOrder?.(QWENWORK_INTL.id) === true,
-        ...(rotationStartId === undefined ? {} : { rotationStartId }),
+        ...(effectiveRotationStartId === undefined ? {} : { rotationStartId: effectiveRotationStartId }),
         ...(rotationStartTier === undefined ? {} : { rotationStartTier }),
         ...(enabledAccountIds === undefined ? {} : { enabledAccountIds }),
+        /**
+         * ★ **子代理「绝对第一」**（`fixed` / 用户手选时）。
+         *
+         * ⚠️ 不传 ⇒ `undefined` ⇒ `pinnedHeld === false` ⇒ 与改动前逐字节相同。
+         */
+        ...(qwenworkSubagentPinnedFirst ? { pinnedFirst: true } : {}),
       },
     )
     if (picked.kind === 'account') {
+      /**
+       * ★★★ **记下「本会话实际在用哪个号」**（2026-11-28）。
+       *
+       * ## 为什么必须在这里写
+       *
+       * 上游把子代理的**错开参照**改成了「主代理**实际在用**的账号」
+       *（`AccountPool.activeAccountCache`，见 `34b2137f`），而不是面板下拉框那个位次。
+       *
+       * 而那两个写入点**都在 `credential-resolver` 的 `report()` 里** ——
+       * 本家**自建选号**，从不经过它 ⇒ 对子代理而言「主代理在用哪个号」恒
+       * `undefined` ⇒ 错开基准失效 ⇒ **分布方式不生效**（用户 2026-11-28 报障的正是它）。
+       *
+       * ## 判据
+       *
+       * - `sessionId === undefined`（目录 / 网关流量）⇒ **不写**（与 `report()` 同判据）；
+       * - 只写**实际选中并要返回**的那个号（`picked.account.id`），不写 fallback。
+       *
+       * ⚠️ 这是 `slots()` 的**唯一选号出口**（`picked.kind === 'account'`）⇒ 覆盖本家全部路径。
+       */
+      if (sessionId !== undefined && sessionId.length > 0) {
+        pool.setActiveAccount?.(QWENWORK_INTL.id, sessionId, picked.account.id)
+      }
       /**
        * ★★★ **返回「最优 + 其余」，不能只返回一个**（2026-11-23 二轮审计修，🟡B-5）。
        *
@@ -5587,6 +5987,38 @@ export function apply(ctx: Context): void {
   }
   const { auth: agnescode, adapter: agnescodeAdapter } = createAgnescode(AGNESCODE)
   const { auth: agnescodeIntl, adapter: agnescodeIntlAdapter } = createAgnescode(AGNESCODE_INTL)
+
+  // ===== Today（`today` 国内版 + `todayintl` 国际版）=====
+  const createToday = (product: TodayProduct) => {
+    const auth = new TodayAuth(ctx, { product })
+    const adapter = registerTodayLlm(ctx, {
+      product,
+      slots: async (modelId?: string) => {
+        const entries = await pool.listAccounts(product.id)
+        const usable = await Promise.all(entries.map(async (entry): Promise<TodaySlot | undefined> => {
+          if (!entry.enabled) return undefined
+          if (modelId !== undefined && modelId.length > 0) {
+            const resetAt = entry.modelRateLimits?.[modelId]
+            if (typeof resetAt === 'number' && resetAt > Date.now()) return undefined
+          }
+          const resolved = await ctx.credentials.resolve(credentialRef(entry.credentialRef))
+          if (!resolved) return undefined
+          const parsed = parseTodayCredential(resolved.value, product.realm)
+          if (parsed === undefined) return undefined
+          return { accountId: entry.id, credential: parsed }
+        }))
+        return usable.filter((slot): slot is TodaySlot => slot !== undefined)
+      },
+      accountPool: pool,
+      markLimited: async (accountId, modelId, resetAtMs) => {
+        await pool.updateModelRateLimit(accountId, modelId, resetAtMs)
+      },
+      warn: (message) => ctx.logger?.warn?.(`[${product.id}] ${message}`),
+    })
+    return { auth, adapter }
+  }
+  const { auth: today, adapter: todayAdapter } = createToday(TODAY)
+  const { auth: todayIntl, adapter: todayIntlAdapter } = createToday(TODAY_INTL)
 
   // ===== 百智云（`baizhi`）—— 静态 Key 直连，**按量计费** =====
   //
@@ -6212,6 +6644,8 @@ const zcodeAdapter = registerZcodeLlm(ctx, {
     // AgnesCode 两站同样要 `stop()`：卸载后不该再有任何在途的凭据读写。
     agnescode.stop()
     agnescodeIntl.stop()
+    today.stop()
+    todayIntl.stop()
     baizhi.stop()
   }, 'jet-hub: multi-account refresh scheduler')
 
@@ -6238,6 +6672,8 @@ const zcodeAdapter = registerZcodeLlm(ctx, {
     // AgnesCode 两站同样要 `stop()`：卸载后不该再有任何在途的凭据读写。
     agnescode.stop()
     agnescodeIntl.stop()
+    today.stop()
+    todayIntl.stop()
     baizhi.stop()
   }, 'codearts-auth.scheduler (legacy)')
 
@@ -6270,8 +6706,122 @@ const zcodeAdapter = registerZcodeLlm(ctx, {
    * 2. **只读目录探测**（`/v2/models` + 倍率）—— 它们不扣积分，**绝不能被锁定
    *    牵连**（否则面板报「读取模型列表失败」、供应商关不掉、分组消失）。
    */
-  const resolveOfficeAceCredential = async () => {
-    const available = await pool.getAvailableAccount(OFFICEACE.id, '')
+  /**
+   * ★★★ **officeace 未锁定态的取凭据**（2026-11-26 上游审计 P1-c 修复）。
+   *
+   * ## 修前
+   *
+   * ```ts
+   * const resolveOfficeAceCredential = async () => { … pool.getAvailableAccount(OFFICEACE.id, '') … }
+   * ```
+   *
+   * 不接 `sessionId` ⇒ **未锁定态（默认配置）下子代理起点策略完全无效、零报错**。
+   * 而锁定态那条腿（`orderAccountsForSubagent`）是接了的 ⇒ 两条腿行为分叉。
+   *
+   * ## 修后
+   *
+   * 按 `sessionId` 查出「本会话的起点」传给 `getAvailableAccount` 的
+   * `rotationStartId`（池本来就支持那个参数）。
+   *
+   * ⚠️ **起点来源与 `credential-resolver` 同一条判据**（本仓红线：同一语义不得两套）：
+   *    `activeAccountOf`（主代理实际在用）优先，缺失回落 `preferredRotationFor`。
+   *    ⚠️ 但这里是**子代理自己**的 sessionId —— 子代理首次算出的起点写在
+   *       `preferredRotation[子代理sessionId]`（`credential-resolver` 的首次块负责），
+   *       故直接读 `preferredRotationFor(sessionId)` 就是「拉起时定死的那个号」。
+   */
+  const resolveOfficeAceCredential = async (sessionId?: string) => {
+    /**
+     * ★★★ **officeace 未锁定（= 默认配置）腿的子代理接线**（2026-11-26 第四轮审计 P0-B）。
+     *
+     * ## 缺陷
+     *
+     * 第四版之前这条腿只做两件事：读 `preferredRotationFor` + 写 `setActiveAccount`。
+     * **它从来没有调过 `decideSubagentStart`** ⇒ 用户给 officeace 配的
+     * `fixed` / `sequence` / `reverse` / 手选起点**全部静默无效**（实测 `seq0`、`fixed3`
+     * 都落 `acc1`），而 officeace **正是原报障两家之一**。
+     *
+     * 作者在注释里把它登记为「已知的首次请求缺口，等 `credential-resolver` 那条腿补上」，
+     * 但 **officeace 压根不走 `createCredentialResolver`**（自建选号）⇒ 那不是「首次缺口」，
+     * 是**永久缺口**。
+     *
+     * ## 修法
+     *
+     * 照抄 codearts 腿（`index.ts:1548-1575`）的形态，两处都要：
+     * 1. **先登记分配**（`registerSubagentStartIfNeeded`）—— 否则分配表永远空
+     *    ⇒ `decideSubagentStart` 拿不到 `slot` ⇒ 策略无从谈起；
+     * 2. **再按策略算起点**（`decideSubagentStart`），
+     *    `mainSessionStartId` 取 `activeAccountOf(父) ?? preferredRotationFor(父)`（与 resolver 同源）。
+     *
+     * ⚠️ `sessionId === undefined`（目录 / 网关流量）时**一个分支都不进** ⇒ 与改动前逐字节相同。
+     */
+    let rotationStartId = sessionId === undefined || sessionId.length === 0
+      ? undefined
+      : pool.activeAccountOf?.(OFFICEACE.id, sessionId)
+        ?? pool.preferredRotationFor(OFFICEACE.id, sessionId)
+    if (sessionId !== undefined && sessionId.length > 0) {
+      registerSubagentStartIfNeeded({
+        pool,
+        providerId: OFFICEACE.id,
+        sessionId,
+        // ⚠️ 分配表读不到时用 `resolveSubagentParent` 兜底（与 codearts 腿同策）——
+        //    否则「分配表只能由登记写入、登记又要求 parent 非空」会鸡生蛋。
+        parentSessionId: pool.subagentAssignmentOf?.(OFFICEACE.id, sessionId)?.parentSessionId
+          ?? resolveSubagentParent(sessionId),
+        setting: pool.subagentRotationFor?.(OFFICEACE.id),
+      })
+      const officeAceIsSubagent = pool.subagentAssignmentOf?.(OFFICEACE.id, sessionId) !== undefined
+      if (officeAceIsSubagent) {
+        /**
+         * ★★★ **第三份副本已并入模块级函数**（2026-11-26 第五轮审计 P0）。
+         *
+         * 这里原先是一段**内联 IIFE**，与 `subagentMainStartIdOf`（已抽成
+         * `resolveSubagentMainStartId`）、以及 `credential-resolver` 那条腿
+         * 各自独立实现同一判据 —— **三份实现**，而且是唯一**缺 `try/catch`** 的一份。
+         *
+         * ⇒ 后果（审计实测）：这一份的**顺序反转变异全量零红**（另外两份都有守卫），
+         *   而且选号路径上抛异常会直接打断每发请求的取号 —— 另两份都不会。
+         *
+         * ⇒ 现在统一走 {@link resolveSubagentMainStartId}：判据同源、异常同样被吞。
+         */
+        const mainStartId = resolveSubagentMainStartId(
+          pool,
+          OFFICEACE.id,
+          sessionId,
+          resolveSubagentParent,
+        )
+        const subagentStart = decideSubagentStart({
+          providerId: OFFICEACE.id,
+          sessionId,
+          candidateIds: pool.listAccountsByProvider(OFFICEACE.id)
+            .filter((account) => account.enabled)
+            .map((account) => account.id),
+          // ⚠️ officeace 无余额分档 ⇒ 「永久积分」概念不存在，恒 true（与 codearts 同）。
+          allowPermanent: true,
+          pool,
+          ...(mainStartId === undefined ? {} : { mainSessionStartId: mainStartId }),
+          ...(rotationStartId === undefined ? {} : { baseRotationStartId: rotationStartId }),
+        })
+        if (subagentStart.startId !== undefined) {
+          rotationStartId = subagentStart.startId
+        }
+      }
+    }
+    const available = await pool.getAvailableAccount(
+      OFFICEACE.id,
+      '',
+      undefined,
+      rotationStartId,
+    )
+    /**
+     * ★ **记下「本会话实际在用哪个号」**（2026-11-26 上游审计第二轮第 5 条）。
+     *
+     * ⚠️ 与 codearts 那条腿**同一判据**（`sessionId === undefined` 不写、
+     *    `available === null` 写 `undefined` 清空）。
+     * ⚠️ 未锁定态也要写 —— 那才是**默认配置**（用户根本没开锁定）。
+     */
+    if (sessionId !== undefined && sessionId.length > 0) {
+      pool.setActiveAccount(OFFICEACE.id, sessionId, available?.entry?.id)
+    }
     const ref = available?.entry?.credentialRef
       ?? enabledOfficeAceAccounts()[0]?.credentialRef
     if (ref === undefined) return officeaceAuth.readStoredCredential()
@@ -6298,6 +6848,12 @@ const zcodeAdapter = registerZcodeLlm(ctx, {
     //     这里只负责装配：**未锁定态逐字保留原路径**（即上面那份
     //     `resolveOfficeAceCredential`），锁定态**绝不回落池**。
     credentialProvider: createOfficeAceCredentialProvider({
+      // ★★★ 两个回调（2026-11-26 第四轮审计 P0-C / P1-D）：
+      //   - `resolveSubagentParent`：锁定态登记时兜底父会话 id，否则鸡生蛋 ⇒ 整条腿死代码；
+      //   - `mainStartIdOf`：锁定态子代理参照「主代理实际在用」而不是池首。
+      // ⚠️ 都是可选：不传 ⇒ 行为与改动前逐字节相同（单测替身 / 旧嵌入方）。
+      resolveSubagentParent: (sessionId: string) => resolveSubagentParent(sessionId),
+      mainStartIdOf: (sessionId: string) => subagentMainStartIdOf(OFFICEACE.id, sessionId),
       permanentLocked: () => pool.permanentLocked(OFFICEACE.id),
       /**
        * ★ **per-provider 窗口（2026-11-19）**：锁定态的「能不能烧」判据用
@@ -6329,9 +6885,30 @@ const zcodeAdapter = registerZcodeLlm(ctx, {
       // 锁定判定要**逐账号**看余额 ⇒ 取全部启用账号（与未锁定取号同一份清单）。
       accounts: () => enabledOfficeAceAccounts()
         .map((entry) => ({ id: entry.id, credentialRef: entry.credentialRef })),
+      /**
+       * ★★★ **子代理起点分配**（2026-11-25）。
+       *
+       * 本家**自建选号** ⇒ 用户给子代理配的起点策略原先对它**静默无效、零报错**
+       *（与 `codearts` 同形态）。注入池读能力后 `officeace-lock.ts`
+       * 才能调共享的 `decideSubagentStart` 算起点。
+       *
+       * ⚠️ `pool` 天然满足 `SubagentStartPoolLike`（4 个方法全有），
+       *    故直接传它，**不包一层适配**（那会是同一语义的第二份实现）。
+       */
+      subagentPool: pool,
       resolveUnlocked: resolveOfficeAceCredential,
       readCredential: (ref) => officeaceAuth.readCredential(ref, ctx.credentials as never),
       readStoredCredential: () => officeaceAuth.readStoredCredential(),
+      /**
+       * ★★★ **锁定态也要记「实际在用账号」**（2026-11-26 上游审计第二轮第 5 条）。
+       *
+       * ⚠️ 未锁定态由 `resolveOfficeAceCredential` 自己写（那是默认配置的主路径）。
+       * ⚠️ 这里补的是**锁定态**那条腿 —— 它逐个 `classify` 后返回，不经过
+       *    `getAvailableAccount`，所以必须由本回调上报。
+       */
+      reportActiveAccount: (sessionId, accountId) => {
+        pool.setActiveAccount(OFFICEACE.id, sessionId, accountId)
+      },
       // ⚠️ **必须带 ref**（云侧 V11 直读；缺了会回落果办客户端的全局单 cookie
       //    ⇒ 多账号判成同一份余额 ⇒ 按错误的余额决定「能不能烧永久积分」）。
       summaryOf: async (credential, ref) => {
@@ -7001,6 +7578,8 @@ async function fetchBalanceReading(
     //    ⇒「关闭整个 provider」时漏写黑名单 ⇒「显示已关闭、模型仍可选用」。
     agnescode: pruned(AGNESCODE.id, agnescodeAdapter),
     agnescodeintl: pruned(AGNESCODE_INTL.id, agnescodeIntlAdapter),
+    today: pruned(TODAY.id, todayAdapter),
+    todayintl: pruned(TODAY_INTL.id, todayIntlAdapter),
     // ⚠️ 百智云同样必须进这张表：理由与 monkeycode 逐条相同 ——
     //    `provider.status` 的「已关闭」判据读的是 `listAllModels()` 那份
     //    **不套黑名单**的全量目录，表里缺它 ⇒「关闭整个 provider」时漏写
@@ -7539,6 +8118,8 @@ async function fetchBalanceReading(
       //    `unknown provider`）。
       ['agnescode', agnescode],
       ['agnescodeintl', agnescodeIntl],
+      ['today', today],
+      ['todayintl', todayIntl],
     ]
     for (const [id, auth] of registry) {
       const descriptor = descriptorOf(id)
@@ -7766,6 +8347,8 @@ async function fetchBalanceReading(
     //    漏加 ⇒ 客户端 agnescode 面板所有 RPC 报 `unknown provider`。
     agnescode,
     agnescodeintl: agnescodeIntl,
+    today,
+    todayintl: todayIntl,
   }, modelAdapters)
 
   // 网关是旁路功能：这里传 `pool` 只为读设置页里的开关，其内部任何失败都已

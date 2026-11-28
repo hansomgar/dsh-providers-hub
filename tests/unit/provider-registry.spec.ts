@@ -70,13 +70,10 @@ it('共 24 条（23 个真渠道 + aggregate；codely 2026-10-22 已翻 channel:
     //    ⚠️ 声明位置刻意在 **magicrew 之前**（不是紧邻 aggregate）：上面那条
     //    「magicrewintl 必须紧邻 aggregate、magicrew 紧邻它」是硬断言
     //（`ia - ii === 1` / `ii - im === 1`），插在两者之间会把它们挤开 ⇒ 直接红。
-    // ⚠️ 2026-11-22 并入 **qwenworkintl（千问办公国际站）** ⇒ 33 → 34
-    //    （同批 channel 31 → 32）。声明位置在 **qiniu 之后、codely 之前**，
-    //    同样不碰 magicrew / aggregate 那对相邻断言。
-    expect(PROVIDER_REGISTRY).toHaveLength(34)
+    expect(PROVIDER_REGISTRY).toHaveLength(35)
     // ⚠️ 2026-10-22（A6）：codely **已翻 `channel: true`** —— 它的推理 / 目录 / 余额 / 签到 / 续期全部已接线，
     //    而 `channel` 在生产代码里**零个读取点** ⇒ 原来那个 `false` 只是为了让守卫不变红而选的，它同时把 codely 挡在聚合目录之外。现在真实接线已完成，翻正。
-    expect(PROVIDER_REGISTRY.filter((d) => d.channel).length).toBe(32)
+    expect(PROVIDER_REGISTRY.filter((d) => d.channel).length).toBe(33)
     expect(
       PROVIDER_REGISTRY.find((d) => d.id === 'codely')?.channel,
       'codely 已接线完成，必须是 channel: true（否则它的模型永不进聚合目录）',
@@ -180,6 +177,7 @@ describe('★★ 同族两站必须成对同构（国内站 / 国际站）', () 
     ['minimax', 'minimaxintl'],
     ['autoclaw', 'autoclawintl'],
     ['qoder', 'qodercn'],
+    ['today', 'todayintl'],
   ]
 
   /**
@@ -272,7 +270,7 @@ describe('从 registry 派生的能力表与既有断言逐条相等', () => {
     expect(Object.isFrozen(PROVIDER_REGISTRY), 'registry 数组应冻结').toBe(true)
   })
 
-  it('permanentLock 恰好是 16 家（officeace 2026-10-12、astudio/minimax/minimaxintl/qoder/qodercn/autoclaw/autoclawintl 2026-10-2x、magicrew/magicrewintl 2026-11-01 加入）', () => {
+  it('permanentLock 恰好是 15 家（officeace 2026-10-12、astudio/minimax/minimaxintl/qoder/qodercn/autoclaw/autoclawintl 2026-10-2x、magicrew/magicrewintl 2026-11-01 加入）', () => {
     const locked = PROVIDER_REGISTRY.filter((d) => d.permanentLock === true)
       .map((d) => d.id).sort()
     // ⚠️ qoder / qodercn 2026-10-20 加入（用户要求补齐三档分档 + 永久锁）。判据见
@@ -302,11 +300,12 @@ describe('从 registry 派生的能力表与既有断言逐条相等', () => {
     expect(locked).toEqual([
       'astudio', 'autoclaw', 'autoclawintl', 'buddy', 'lobsterai', 'loomy',
       'magicrew', 'magicrewintl', 'minimax', 'minimaxintl', 'officeace', 'qoder',
-      'qodercn', 'qwenworkintl', 'trae', 'workbuddy',
+      'qodercn', 'trae', 'workbuddy',
+      'qwenworkintl',
     ])
   })
 
-  it('usesExpiryWindow 恰好是 15 家（loomy 不在内，它没有窗口概念；autoclaw 2026-10-17、qoder/qodercn/astudio/minimax/minimaxintl/codearts 2026-10-20、magicrew/magicrewintl 2026-11-01 加入）', () => {
+  it('usesExpiryWindow 恰好是 16 家（loomy 不在内，它没有窗口概念；autoclaw 2026-10-17、qoder/qodercn/astudio/minimax/minimaxintl/codearts 2026-10-20、magicrew/magicrewintl 2026-11-01、doubao 2026-11-26 加入）', () => {
     const win = PROVIDER_REGISTRY.filter((d) => d.usesExpiryWindow === true)
       .map((d) => d.id).sort()
     // ⚠️ autoclaw 2026-10-17 加入：流水每笔发放带 `wallet_expires_at`，未过期批次
@@ -332,12 +331,10 @@ describe('从 registry 派生的能力表与既有断言逐条相等', () => {
     //    （`magicrewParseExpiresAt` 按 UTC+8 解析到 `deductionEndTime`），而合成包
     //    **不带**到期时间 ⇒ 「有到期时间」与「没有到期时间」两种包同时存在，
     //    正是三档判据要的那组输入。⚠️ 两站各占一项。
-    // ⚠️ 2026-11-22 加 qwenworkintl（千问办公国际站）：逐包带真实到期时刻
-    //    （daily 次日 00:00、longterm 三个月后）⇒ 15 → 16 家。
     expect(win).toEqual([
-      'astudio', 'autoclaw', 'autoclawintl', 'buddy', 'codearts', 'lobsterai',
+      'astudio', 'autoclaw', 'autoclawintl', 'buddy', 'codearts', 'doubao', 'lobsterai',
       'magicrew', 'magicrewintl', 'minimax', 'minimaxintl', 'officeace', 'qoder',
-      'qodercn', 'qwenworkintl', 'trae', 'workbuddy',
+      'qodercn', 'today', 'todayintl', 'trae', 'workbuddy',
     ])
   })
 

@@ -477,10 +477,13 @@ describe('★ windowDays 由 registry 的 usesExpiryWindow 驱动（不是「是
     //    需要的那组输入。
     //    ⚠️ `codearts` 在这张表里但**不是**本家端点下发到期时间（它靠静态校准）。
     expect(withWindow).toEqual([
-      'astudio', 'autoclaw', 'autoclawintl', 'buddy', 'codearts', 'lobsterai',
-      'magicrew', 'magicrewintl', 'minimax', 'minimaxintl', 'officeace',
-      // ⚠️ 2026-11-22 加 qwenworkintl（逐包带真实到期时刻）。
-      'qoder', 'qodercn', 'qwenworkintl', 'trae', 'workbuddy',
+      // ⚠️ doubao 2026-11-26 加入：`window_limits[].end_time` 是毫秒时间戳。
+      // ⚠️ 2026-11-22 加 qwenworkintl（千问办公国际站，本 fork 独有）：
+      //    逐包带真实到期时刻（daily 次日 00:00、longterm 三个月后）⇒ 加一家。
+      // ⚠️ 顺序必须与 `withWindow` 的 `.sort()` 一致（字典序）。
+      'astudio', 'autoclaw', 'autoclawintl', 'buddy', 'codearts', 'doubao', 'lobsterai',
+      'magicrew', 'magicrewintl', 'minimax', 'minimaxintl', 'officeace', 'qoder', 'qodercn',
+      'qwenworkintl', 'today', 'todayintl', 'trae', 'workbuddy',
     ])
   })
 })
@@ -682,14 +685,13 @@ const BALANCE_PATH_OF: Readonly<Record<string, string>> = {
   //    两站是**同一路径、不同 host**（`*.agnes-ai.cn` / `*.agnes-ai.com`）⇒ 单列两条。
   agnescode: '/api/v2/subscription/credits-balance',
   agnescodeintl: '/api/v2/subscription/credits-balance',
+  today: '/api/token',
+  todayintl: '/api/token',
+  doubao: '/alice/commerce/sale/subscription/overview/',
   // ⚠️ 千问办公国际站（2026-11-22，本 fork 独有）：余额走**网页域**
   //    `https://qwenwork.ai/user/wallets` —— 注意它**不在** `gateway.qwenwork.ai`
-  //    那个网关域下（那个域只有 `/api/v1/adapter/*`，且**没有** wallets 路由，
-  //    实测 404）。
-  //    ⚠️ 推理是 `POST {base_url}/v1/chat/completions`（`base_url` 由换票下发），
-  //    与余额完全不同源 ⇒ 这条清单守的正是「余额请求打到自己端点」。
+  //    那个网关域下（那个域只有 `/api/v1/adapter/*`，无 wallets 路由，实测 404）。
   qwenworkintl: '/user/wallets',
-  doubao: '/alice/commerce/sale/subscription/quota/summary/',
 }
 
 /**
@@ -725,6 +727,7 @@ describe('★★ 逐家余额都走自己的上游端点（源码文本断言的
     //    「余额请求打到自己端点」的表会对 monkeycode 恒读过。
     session_cookie: 'spec_session=1',
     cookie: 'sessionid=spec',
+    cookie_raw: '__Secure-better-auth.session_token=spec.sig',
     // ⚠️ 腾讯 Marvis（2026-11-09）的余额请求头由 `businessHeaders()` 从凭据派生
     //    （`Ual-Access-Openid` / `Ual-Access-Guid` / `Ual-Access-Login-Type`）⇒
     //    超集必须带上这四个字段，否则请求根本发不出去、本表那条会恒读过。
@@ -902,19 +905,16 @@ describe('★★ 生产积分表的内容（源码文本断言的行为替代）
     //    余额 ⇒ 只填 Key 的账号会走 401 降级路径，不会被当成「零余额」。
     // ⚠️ 2026-11-09 并入 marvis（腾讯 Marvis，钱包 `/v3/marvis_get_wallet`）⇒ 23 → 24。
     // ⚠️ 2026-11-13 并入 doubao（豆包，`credits.balance: true` 且不在特例表）⇒ 24 → 25。
-    //    ⚠️ 它**有** `balance: true` 但**没有**余额端点 —— 那不是矛盾：`balance`
-    //    在这里的语义是「进 credits 表」（签到 `claim` 走同一张表），余额那一腿
-    //    由 `credits.balances` 端点短路成空列表（`src/jet-hub-rpc.ts` 的 doubao 分支）。
-    //    上面「手写端点清单」那条已把 doubao 排除（它没有端点路径可写）。
+    //    ⚠️ 2026-11-26 更正：豆包**有**余额端点，旧的「短路成空列表」已删除 ⇒
+    //    它现在与其余渠道同形（额度面板同款 `POST .../overview/`），故也进了上面
+    //    「手写端点清单」那条。
     //    ⚠️ 2026-11-19 并入 agnescode + agnescodeintl（AgnesCode 两站，
     //    `credits.balance: true`、不在特例表）⇒ 25 → 27。余额走账号级
     //    `{apiRoot}/api/v2/subscription/credits-balance`（**不在 `/v1` 下**、
-
     //    信封 `code` 是字符串 `"000000"`），两站同一路径、不同 host。
-    //    ⚠️ 2026-11-22 并入 qwenworkintl（千问办公国际站，`credits.balance: true`、
-    //    不在特例表）⇒ 27 → 28。余额走网页域 `/user/wallets`。
-
-    expect(expected.length).toBe(28)
+    // ⚠️ 2026-11-22 并入 qwenworkintl（千问办公国际站，`credits.balance: true`、
+    //    不在特例表）⇒ 29 → 30。余额走网页域 `/user/wallets`（与推理不同源）。
+    expect(expected.length).toBe(30)
     // ⚠️ **关键集合判据必须对「生产真正调用的那种形态」也成立**（2026-10-08 复审 C1）：
     //    上面那次是 `createProviderCredits()`（无 deps），而端点与 `index.ts` 调的
     //    都是 `createProviderCredits({ loomy, raccoon, zcode })`。deps 只应影响**实现**，
@@ -1066,34 +1066,6 @@ describe('provider 边界：拒绝是兜底契约，判据来自 registry', () =
     expect(PROVIDER_REGISTRY.some((d) => d.credits.balance !== true)).toBe(true)
   })
 
-  it('maps both Doubao quota sections through credits.balances', async () => {
-    const { call, pool, credentials } = makeRpc()
-    await seed(pool, 'doubao', 'doubao-1', 'DOUBAO_ACCOUNT_SPEC')
-    await credentials.set('DOUBAO_ACCOUNT_SPEC', JSON.stringify({ cookie: 'sessionid=spec' }))
-    const group = (name: string, total: string, used: string) => ({ window_limit_groups: [{
-      feature_group_name: name,
-      window_limits: [{ total_amount: total, used_amount: used, end_time: Date.UTC(2026, 11, 1) }],
-    }] })
-    vi.stubGlobal('fetch', async (input: string) => {
-      expect(new URL(input).pathname).toBe(BALANCE_PATH_OF.doubao)
-      return Response.json({ code: 0, data: {
-        current_subscription: { display: { short_name: '免费体验' } },
-        incentive_quota_section: group('活动赠送额度', '1,600', '200'),
-        window_limit_section: group('订阅额度', '500', '100'),
-      } })
-    })
-    const result = await call('credits.balances', { provider: 'doubao' })
-    expect(result.ok).toBe(true)
-    expect(result.value.accounts).toEqual([expect.objectContaining({
-      accountId: 'doubao-1',
-      balance: { total: 1800, expiredTotal: 0, packages: [
-        expect.objectContaining({ name: '活动赠送额度', total: 1600, used: 200, remaining: 1400,
-          description: '免费体验', expiredTime: '2026-12-01T00:00:00.000Z' }),
-        expect.objectContaining({ name: '订阅额度', total: 500, used: 100, remaining: 400 }),
-      ] },
-    })])
-  })
-
   it('does not expose synthetic session cookies from a quota transport exception', async () => {
     const cookie = 'sessionid=synthetic-private-cookie'
     const { call, pool, credentials } = makeRpc()
@@ -1103,8 +1075,53 @@ describe('provider 边界：拒绝是兜底契约，判据来自 registry', () =
     const result = await call('credits.balances', { provider: 'doubao' })
     expect(result.ok).toBe(true)
     const account = JSON.stringify(result.value.accounts[0])
-    expect(account).toContain('无法读取上游响应')
+    expect(account).toContain('额度查询请求失败')
     expect(account).not.toContain(cookie)
+  })
+
+  it('★ 豆包额度走 credits.balances 后：到期时刻拿不到就必须标 expiryUnknown（IKTLMX 红线）', async () => {
+    const cookie = 'sessionid=parity-doubao-quota'
+    const { call, pool, credentials } = makeRpc()
+    await seed(pool, 'doubao', 'doubao-quota-parity-1', 'DOUBAO_QUOTA_PARITY_SPEC')
+    await credentials.set('DOUBAO_QUOTA_PARITY_SPEC', JSON.stringify({ cookie }))
+    /**
+     * 刻意喂**带 `top_items[].end_time` 的真实形态**：响应里确实有到期时刻，但它不带
+     * 分类归属（只有 `display_name` / 金额 / `end_time`），套到「套餐」「赠送」两个
+     * summary 头上就是编造。⇒ 映射层**只能**标「到期未知」。
+     *
+     * ⚠️ 这条是 IKTLMX 红线的 parity 守卫：空 `expiredTime` 会被展示层读成 `permanent`
+     *    ⇒ 面板写「永久 4,003」，用户就不会去抢救临期额度。删掉任何一侧（映射层不标
+     *    `expiryUnknown`、或这里断了断言）都应立刻变红。
+     */
+    vi.stubGlobal('fetch', async () => new Response(JSON.stringify({
+      code: 0,
+      data: {
+        quota_balance_overview: {
+          total_remaining_amount: '4,003',
+          summaries: [
+            { category: 1, title: '套餐', remaining_amount: '2,142' },
+            { category: 3, title: '赠送', remaining_amount: '1,861' },
+          ],
+          top_items: [
+            {
+              display_name: '豆包工作体验套餐', total_amount: '2,500', used_amount: '358',
+              end_time: 1_797_937_149_723, time_type: 2,
+            },
+          ],
+          has_more: false,
+        },
+      },
+    }), { status: 200, headers: { 'content-type': 'application/json' } }))
+
+    const result = await call('credits.balances', { provider: 'doubao' })
+    expect(result.ok).toBe(true)
+    const packages = result.value.accounts[0]?.balance?.packages ?? []
+    expect(packages.length).toBe(2)
+    for (const pkg of packages) {
+      // 拿不到逐笔到期 ⇒ 不许填空然后被读成「永久」
+      expect(pkg.expiredTime).toBe('')
+      expect(pkg.expiryUnknown).toBe(true)
+    }
   })
 
   it('credits.status 对 registry 里的每个渠道都被接受（未知 id 除外）', async () => {

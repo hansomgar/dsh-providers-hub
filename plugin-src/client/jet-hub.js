@@ -86,6 +86,9 @@ import {
   subscribeLoginAutoOpen,
 } from './login-preferences-store.js';
 import { MarvisLoginModal } from './marvis-login-modal.js';
+// 豆包登录弹窗（本 fork，2026-11-26）：只支持粘贴浏览器 Cookie 导入，不再扫码。
+import { DoubaoCookieModal } from './doubao-cookie-modal.js';
+import { TodayCookieModal } from './today-cookie-modal.js';
 import {
   copyToClipboard,
   formatModelIdList,
@@ -279,7 +282,7 @@ const PROVIDERS = Object.freeze(
  * 数据来自 `props.accounts()`（面板已有的逐包读数），
  * 用 `computeCoverage` 按草稿窗口重算 ⇒ 改数字即时刷新。
  */
-import { barPercent, computeCoverage, clampImminent, coverageTotal, describeWindowSource, parseWindowInput, windowRangeLabels, SUBAGENT_MODE_LABELS, defaultEffortOf, subagentHintOf, subagentPayloadOf, validateSubagentDraft, isWindowDirty } from './credit-window-ui.js'
+import { barPercent, computeCoverage, clampImminent, coverageTotal, describeWindowSource, parseWindowInput, windowRangeLabels, SUBAGENT_MODE_LABELS, defaultEffortOf, subagentHintOf, subagentPayloadOf, validateSubagentDraft, isWindowDirty, parseFloorInput, resolveFloor } from './credit-window-ui.js'
 
 export function CreditWindowModal(props) {
   const { provider, providerLabel, rpcCall, accounts, onClose } = props
@@ -293,6 +296,25 @@ export function CreditWindowModal(props) {
   /** 草稿值（输入框的原始**字符串**，便于区分「空」与「0」）。 */
   const [draftWindow, setDraftWindow] = React.useState('')
   const [draftImminent, setDraftImminent] = React.useState('')
+  /**
+   * ★★★ **两个积分阈值的草稿**（2026-11-27 用户需求）。
+   *
+   * 临期剩余 ≤ `imminentFloor` ⇒ 不算临期（降级按短期排队）；
+   * 短期剩余 ≤ `expiringFloor` ⇒ 降级按永久排队。
+   *
+   * ⚠️ **「降级按永久排队」的前提是该号**确实有**长期积分**（§181 审计建议 a）：
+   *   降级只改**排队顺序**，不改「有没有额度」—— 若它长期也是 0，降级后就是**不可用**。
+   *
+   * ⚠️⚠️ **两种既有模式下阈值不改变选号先后**（§181 审计建议 b，既有刻意语义，非缺陷）：
+   *   - `strictManualOrder`（严格手动顺序）
+   *   - `pinnedFirst: true`（子代理固定账号）
+   *   ⇒ 这两种模式下「档位」只当**可用性**判据、不当**先后**判据。用户别以为配了阈值就会提前切号。
+   *
+   * ⚠️ 用字符串草稿（与 `draftWindow` 同款）：用户清空输入框时是 `''`
+   * 而不是 `0`，两者语义不同（`''` = 关闭 / 未填，`0` = 显式填了 0）。
+   */
+  const [draftImminentFloor, setDraftImminentFloor] = React.useState('')
+  const [draftExpiringFloor, setDraftExpiringFloor] = React.useState('')
   /**
    * ★ 子代理设置草稿（2026-11-23）。
    *
@@ -337,6 +359,12 @@ export function CreditWindowModal(props) {
         // 预填「当前生效值」而不是留空：用户要看到「现在是多少」才能判断要不要改。
         setDraftWindow(String(res.windowDays))
         setDraftImminent(String(res.imminentDays))
+        /**
+         * ⚠️ 阈值也回填：`undefined` / `0` 一律填**空白**（用户视角都是「关闭」）。
+         * ⚠️ 不能填 `'0'` —— 那会让本来「没设」的显示成「设了 0」，用户会以为配置过。
+         */
+        setDraftImminentFloor(res.imminentFloor ? String(res.imminentFloor) : '')
+        setDraftExpiringFloor(res.expiringFloor ? String(res.expiringFloor) : '')
         /**
          * ★ 子代理设置（2026-11-23）。
          *
@@ -395,6 +423,15 @@ export function CreditWindowModal(props) {
   const parsedWindow = parseWindowInput(draftWindow)
   const parsedImminent = parseWindowInput(draftImminent)
   /**
+   * ★ **两个阈值的解析结果**（2026-11-27）。
+   *
+   * ⚠️ 与窗口天数用**不同的解析器**：窗口是「天」（有下限与上限），
+   * 阈值是「积分」（允许 0、上限 36500）。混用会把「阈值 0」
+   * 当成「非法输入」而回落成已存值，用户永远关不掉已设的阈值。
+   */
+  const parsedImminentFloor = parseFloorInput(draftImminentFloor)
+  const parsedExpiringFloor = parseFloorInput(draftExpiringFloor)
+  /**
    * 生效的草稿值：非法/为空时**回落到当前生效值**（而不是 0），
    * 这样预览始终可算、且不会因为用户清空输入框就「闪成 0 天」。
    */
@@ -406,7 +443,30 @@ export function CreditWindowModal(props) {
   const imminentInvalid = parsedImminent === null
 
   // ---- 实时预览（纯前端重算） ----
-  const coverage = computeCoverage(accounts(), effectiveWindow, effectiveImminent, Date.now())
+  /**
+   * ★★★ **两个阈值的生效值**（2026-11-27 用户需求）。
+   *
+   * ⚠️ 与窗口天数**同款回落**：草稿非法/为空时用**已存值**，
+   * 而不是回落 0 —— 否则用户删到一半（清空输入框）预览会突然把该档
+   * 全算进来，看起来像「改动没生效」。
+   *
+   * ⚠️ 用同一个 `parseFloorInput`（纯函数、可单测），不要在这里内联正则：
+   * 两处同义判据必然漂移，且内联的跑不进单测。
+   */
+  const effectiveImminentFloor = resolveFloor(parsedImminentFloor, saved?.imminentFloor)
+  const effectiveExpiringFloor = resolveFloor(parsedExpiringFloor, saved?.expiringFloor)
+  /**
+   * ★ **覆盖数必须接阈值**（用户明确要求「改阈值立刻看到覆盖数变化」）。
+   * ⚠️ 后端也是 `> floor` 判档 —— 两边不同源的话覆盖数会**骗人**。
+   */
+  const coverage = computeCoverage(
+    accounts(),
+    effectiveWindow,
+    effectiveImminent,
+    Date.now(),
+    effectiveImminentFloor,
+    effectiveExpiringFloor,
+  )
   const ranges = windowRangeLabels(effectiveWindow, effectiveImminent)
   /**
    * 三档总额（进度条分母）与每档宽度百分比。
@@ -450,7 +510,18 @@ export function CreditWindowModal(props) {
    * ⚠️ 判据抽到 `credit-window-ui.js` 的 `isWindowDirty()` 里 ——
    * 内联在组件里就**测不到**（本仓教训：判据埋在装配层 = 没测试）。
    */
-  const dirty = isWindowDirty({ saved, draftWindow, draftImminent, subDraft })
+  const dirty = isWindowDirty({
+    saved,
+    draftWindow,
+    draftImminent,
+    subDraft,
+    /**
+     * ★ 两个阈值也要参与（2026-11-27）。
+     * ⚠️ 漏了它们的症状：用户只改阈值 ⇒ 保存按钮不亮 ⇒ **阈值静默改不掉**。
+     */
+    draftImminentFloor,
+    draftExpiringFloor,
+  })
 
   const onSave = async () => {
     if (windowInvalid || imminentInvalid) return
@@ -491,6 +562,35 @@ export function CreditWindowModal(props) {
       if (windowChanged) payload.windowDays = parsedWindow
       if (imminentChanged) payload.imminentDays = parsedImminent
       /**
+       * ★★★ **两个积分阈值**（2026-11-27 用户需求）。
+       *
+       * ## 与窗口天数**不同的两处语义**
+       *
+       * | 项 | 窗口天数 | 阈值 |
+       * |---|---|---|
+       * | `0` | 合法（关掉该档）| 合法（= 关闭阈值）|
+       * | 清空输入框 | **不传**（保持原值）| **传 `0`**（= 关掉阈值）|
+       *
+       * ⚠️⚠️ **清空必须传 `0`，不能「不传」**：用户把已设的阈值删掉，
+       *   意图是**关掉它**。若「不传 ⇒ 后端保持原值」，那个阈值会**永远关不掉**
+       *   —— 面板上明明空着，实际还在降级。这正是「保存了但没生效」的形态。
+       *
+       * ⚠️ 而窗口天数的清空是「不传」：因为 0 天窗口无意义，
+       *   用户清空更可能是「我想用默认」。**两者刻意不同，别为「一致性」合并。**
+       *
+       * ⚠️ 非法输入（`parsed === null`）⇒ **不传**（保留原值），
+       *   且 `saveDisabled` 会拦住保存（用户看得到「请输入 0-36500 的整数」）。
+       */
+      const normFloorForCompare = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0)
+      if (parsedImminentFloor !== null
+        && normFloorForCompare(parsedImminentFloor) !== normFloorForCompare(saved?.imminentFloor)) {
+        payload.imminentFloor = normFloorForCompare(parsedImminentFloor)
+      }
+      if (parsedExpiringFloor !== null
+        && normFloorForCompare(parsedExpiringFloor) !== normFloorForCompare(saved?.expiringFloor)) {
+        payload.expiringFloor = normFloorForCompare(parsedExpiringFloor)
+      }
+      /**
        * ★ **子代理设置**（2026-11-23）。
        *
        * ⚠️ 只在校验通过时带上；校验失败**不阻断**窗口天数的保存 ——
@@ -501,7 +601,8 @@ export function CreditWindowModal(props) {
       const subPayload = subInvalid.ok ? subagentPayloadOf(subDraft) : undefined
       if (subPayload !== undefined) payload.subagent = subPayload
       if (payload.windowDays === undefined && payload.imminentDays === undefined
-        && payload.subagent === undefined) {
+        && payload.subagent === undefined
+        && payload.imminentFloor === undefined && payload.expiringFloor === undefined) {
         // 没有任何真正的改动 ⇒ 不发请求（发出去会命中「两个都不传 ⇒ 删键」）。
         onClose()
         return
@@ -515,6 +616,8 @@ export function CreditWindowModal(props) {
       // 回填**服务端生效值**（可能被钳制过）—— 让用户看见实际结果
       setDraftWindow(String(res.windowDays))
       setDraftImminent(String(res.imminentDays))
+      setDraftImminentFloor(res.imminentFloor ? String(res.imminentFloor) : '')
+      setDraftExpiringFloor(res.expiringFloor ? String(res.expiringFloor) : '')
       /**
        * ★ **保存成功 ⇒ 自动关闭弹窗**（用户 2026-11-20 要求）。
        *
@@ -558,6 +661,8 @@ export function CreditWindowModal(props) {
       setSaved(res)
       setDraftWindow(String(res.windowDays))
       setDraftImminent(String(res.imminentDays))
+      setDraftImminentFloor(res.imminentFloor ? String(res.imminentFloor) : '')
+      setDraftExpiringFloor(res.expiringFloor ? String(res.expiringFloor) : '')
     } catch (caught) {
       setSaveError(caught instanceof Error ? caught.message : String(caught))
     } finally {
@@ -585,6 +690,44 @@ export function CreditWindowModal(props) {
         'aria-invalid': options.invalid ? 'true' : undefined,
       }),
       React.createElement('span', { className: 'dim-jh-windowUnit' }, '天'),
+      /**
+       * ★★★ **积分阈值输入**（2026-11-27 用户需求）。
+       *
+       * ## 用户原话
+       *
+       * > 「临期和短期窗口右侧，加上低于指定积分就算另一档位」
+       *
+       * ## 三条定稿排版（用户逐条确认过，别改）
+       *
+       * 1. **与窗口期同一行** —— `.dim-jh-windowLabel` 是 flex，本 span 直接跟在「天」后面；
+       * 2. **两个输入框都 52px** —— 共用 `.dim-jh-windowInput` 类（`text-align: center`）；
+       * 3. **覆盖徽标紧跟阈值** —— 下面的 `.dim-jh-windowCover` 是 `margin-left: 4px`
+       *   （**不是** `auto`，否则会被推到最右）。
+       *
+       * ## ⚠️ 关闭态用 `placeholder="0"` + 虚线框
+       *
+       * 空串 = 关闭（不降级）。虚线边框让用户一眼看出「这个没启用」——
+       * 实线 + 空白会被读成「正在加载」或「读取失败」。
+       *
+       * ⚠️ `maxLength=5`：上限 36500 是 5 位数，多一位必然是手误。
+       */
+      React.createElement('span', { className: 'dim-jh-windowUnit' }, '剩余<'),
+      React.createElement('input', {
+        type: 'number',
+        className: options.floorValue === ''
+          ? 'dim-jh-windowInput dim-jh-windowInputOff'
+          : 'dim-jh-windowInput',
+        min: 0,
+        step: 1,
+        maxLength: 5,
+        value: options.floorValue,
+        placeholder: '0',
+        onChange: (event) => options.onFloorChange(event.target.value),
+        'aria-label': options.floorAriaLabel,
+        'aria-invalid': options.floorInvalid ? 'true' : undefined,
+        title: '低于该积分就不算这一档（提前切换到下一档）。留空 = 不启用',
+      }),
+      React.createElement('span', { className: 'dim-jh-windowUnit' }, '积分'),
       React.createElement('span', {
         className: 'dim-jh-windowCover',
         'data-tone': options.tone,
@@ -632,8 +775,19 @@ export function CreditWindowModal(props) {
             value: draftImminent,
             invalid: imminentInvalid,
             onChange: setDraftImminent,
+            /**
+             * ★ **`floorValue` 必须传**（2026-11-27 上游审计 D2）。
+             * 漏了它 ⇒ `field()` 里 `options.floorValue` 恒 `undefined` ⇒
+             * 输入框**不受控、恒空白、永不进虚线态**（看起来像「没这个功能」）。
+             */
+            floorValue: draftImminentFloor,
+            floorInvalid: parsedImminentFloor === null,
+            onFloorChange: setDraftImminentFloor,
+            floorAriaLabel: '临期积分下限',
             count: coverage.imminentAccounts,
-            hint: `距过期 < ${effectiveImminent} 天 → 算「临期」。来源：${describeWindowSource(saved?.source, saved?.windowDays, saved?.imminentDays)}`,
+            hint: `距过期 < ${effectiveImminent} 天`
+              + (effectiveImminentFloor > 0 ? ` 且 剩余 ≥ ${effectiveImminentFloor} 积分` : '')
+              + ` → 算「临期」。来源：${describeWindowSource(saved?.source, saved?.windowDays, saved?.imminentDays)}`,
           }),
           field({
             tone: 'short',
@@ -642,16 +796,26 @@ export function CreditWindowModal(props) {
             value: draftWindow,
             invalid: windowInvalid,
             onChange: setDraftWindow,
+            /** ★ 短期档的积分下限（2026-11-27）。 */
+            floorValue: draftExpiringFloor,
+            floorInvalid: parsedExpiringFloor === null,
+            onFloorChange: setDraftExpiringFloor,
+            floorAriaLabel: '短期积分下限',
             count: coverage.shortTermAccounts,
-            hint: `距过期 ≤ ${effectiveWindow} 天 → 算「短期」（含上面的临期）。来源：${describeWindowSource(saved?.source, saved?.windowDays, saved?.imminentDays)}`,
+            hint: `距过期 ≤ ${effectiveWindow} 天`
+              + (effectiveExpiringFloor > 0 ? ` 且 剩余 ≥ ${effectiveExpiringFloor} 积分` : '')
+              + ` → 算「短期」（含上面的临期）。来源：${describeWindowSource(saved?.source, saved?.windowDays, saved?.imminentDays)}`,
             warn: clamped
               ? `⚠️ 临期窗口不能大于短期窗口，已按 ${effectiveWindow} 天计算`
               : '⚠️ 临期窗口必须 ≤ 短期窗口',
           }),
-          (windowInvalid || imminentInvalid)
+          (windowInvalid || imminentInvalid || parsedImminentFloor === null || parsedExpiringFloor === null)
             ? React.createElement('p', { className: 'dim-jh-modalHint dim-jh-windowInvalid' },
               windowInvalid ? '短期窗口' : '', windowInvalid && imminentInvalid ? ' 与 ' : '', imminentInvalid ? '临期窗口' : '',
-              ' 必须是 0 ~ 36500 之间的整数')
+              windowInvalid || imminentInvalid ? ' 必须是 0 ~ 36500 之间的整数' : '',
+              (parsedImminentFloor === null || parsedExpiringFloor === null)
+                ? `${windowInvalid || imminentInvalid ? '；' : ''}积分下限必须是 0 ~ 36500 之间的整数`
+                : '')
             : null,
 
           // ---- 实时预览 ----
@@ -840,7 +1004,14 @@ export function CreditWindowModal(props) {
            * `dirty` 这个变量原先**全文件只有定义、没有消费方**（死变量），
            * 于是「没改动也能点保存」⇒ 见 `onSave` 里那段缺陷说明。
            */
-          disabled: busy || windowInvalid || imminentInvalid || !dirty,
+          /**
+           * ★ **两个阈值非法也要禁用保存**（2026-11-27 上游审计 D2）。
+           * 漏了它们 ⇒ 用户输 `abc` 仍能点保存 ⇒ 后端拒绝（bad-request）⇒
+           * 用户看到一条「保存失败」却不知道是哪个框的问题。
+           */
+          disabled: busy || windowInvalid || imminentInvalid
+            || parsedImminentFloor === null || parsedExpiringFloor === null
+            || !dirty,
           onClick: () => void onSave(),
         }, busy ? '保存中…' : '保存'),
       ),
@@ -1731,7 +1902,7 @@ function AccountCard({ account, index, order, provider, onToggle, onDelete, onRe
   onOpenWebSession,
   // ⚠️ **本 fork 独有**（MonkeyCode 两站 / 百智云）：两个「改 Key」+ 一个「登录」。
   // 同为 props 存在性开关（而非 provider 硬判断），见各自按钮处注释。
-  onEditMonkeycodeKey, onEditBaizhiKey, onReadSession }) {
+  onEditMonkeycodeKey, onEditBaizhiKey, onReadSession, onEditTodayCookie }) {
   /**
    * 「这个号还能不能用」的判据全部收在 `account-status.js`（纯函数，有单测）：
    * 那里区分了**逐模型限流**（会自己好）与**账号级封禁**（只能重新登录），
@@ -2009,6 +2180,12 @@ function AccountCard({ account, index, order, provider, onToggle, onDelete, onRe
         disabled: busy,
         onClick: () => onReadSession(account.id),
       }, account.baizhiHasSession ? '重新登录' : '登录') : null,
+      onEditTodayCookie ? React.createElement('button', {
+        className: 'dim-jh-btn',
+        title: '更新该 Today 账号的浏览器 Cookie',
+        disabled: busy,
+        onClick: () => onEditTodayCookie(account.id),
+      }, '更新 Cookie') : null,
       // ⚠️ **只显示垃圾桶图标**（用户 2026-10-26 要求「删除按钮改为图标」）。
       //    ⚠️ 换成图标后有两处**必须**补上，否则是净损失：
       //    ① `title` —— 原按钮文案「删除」自带动作语义，图标不自解释；
@@ -4900,6 +5077,16 @@ function ProviderPanel({
    *   直接发起登录（见按钮的 `provider === 'zcode'` 分流与弹窗条件的第二道门）。
    */
   const [pendingLogin, setPendingLogin] = React.useState(undefined);
+  /**
+   * 豆包登录弹窗的状态（本 fork，2026-11-26）：`null` 或无：
+   * `{ importing, importError }`（只有 cookie 导入两件事，**没有**二维码了）。
+   *
+   * ⚠️ **独立于 `credentialModal`**：那套状态是「登录方式选择 / 粘贴凭据」的，
+   *    豆包这条腿只有一条路径、也没有方式可选 —— 硬塞进去会让 `credentialModal`
+   *    的语法（`provider` 字段 + 逐分支配对）多出第三种语义。
+   */
+  const [doubaoCookie, setDoubaoCookie] = React.useState(null);
+  const [todayModal, setTodayModal] = React.useState(null);
   // 正在进行的限流操作：null | 'one' | 'all'。用于禁用按钮并显示进度。
   const [probeBusy, setProbeBusy] = React.useState(null);
   // 上一次重测/重置的结果文案（成功或失败）。
@@ -6552,6 +6739,61 @@ function ProviderPanel({
       });
     }
   };
+  const submitTodayCookie = async (rawCookie, targetProvider, editAccountId) => {
+    const cookie = String(rawCookie == null ? '' : rawCookie).trim();
+    if (cookie === '') return;
+    setCreating(true);
+    try {
+      const res = editAccountId
+        ? await rpcCall(`${targetProvider}.setCookie`, { accountId: editAccountId, cookie })
+        : await rpcCall(`${targetProvider}.addAccount`, { cookie });
+      setTodayModal(null);
+      await loadAccounts();
+      await loadCredits(true);
+      setProbeNotice({
+        tone: 'ok',
+        text: editAccountId
+          ? '已更新 Today Cookie。'
+          : res && res.existed
+            ? '该 Today 账号已存在，已更新其 Cookie 凭据。'
+            : '已添加 Today 账号。',
+        details: [],
+      });
+    } catch (caught) {
+      const message = caught && caught.message ? caught.message : '未知错误';
+      setTodayModal((prev) => (prev ? { ...prev, error: message } : prev));
+    } finally {
+      setCreating(false);
+    }
+  };
+  const sendTodayOtp = async (email, targetProvider) => {
+    try {
+      await rpcCall(`${targetProvider}.sendOtp`, { email });
+    } catch (caught) {
+      const message = caught && caught.message ? caught.message : '发送验证码失败';
+      setTodayModal((prev) => (prev ? { ...prev, error: message } : prev));
+      throw caught;
+    }
+  };
+  const verifyTodayOtp = async (email, otp, targetProvider) => {
+    setCreating(true);
+    try {
+      const res = await rpcCall(`${targetProvider}.verifyOtp`, { email, otp });
+      setTodayModal(null);
+      await loadAccounts();
+      await loadCredits(true);
+      setProbeNotice({
+        tone: 'ok',
+        text: res && res.existed ? '该 Today 账号已存在，已刷新其会话 Cookie。' : '已通过邮箱验证码添加 Today 账号。',
+        details: [],
+      });
+    } catch (caught) {
+      const message = caught && caught.message ? caught.message : '邮箱验证码登录失败';
+      setTodayModal((prev) => (prev ? { ...prev, error: message } : prev));
+    } finally {
+      setCreating(false);
+    }
+  };
   const submitMagicrewLocalImport = async (provider, mode = 'local-browser') => {
     if (magicrewInFlightRef.current) return;
     magicrewInFlightRef.current = true;
@@ -6700,35 +6942,30 @@ function ProviderPanel({
       setCredentialModal({ provider, error: '' });
       return;
     }
-    // ⚠️ 豆包（Doubao，2026-11-03）：**扫码登录**——宿主起一个可见浏览器窗口，
-    //    用户用手机豆包 App 扫码；插件轮询 `sessionid` 落库后走 `login.poll`。
-    //    没有 OAuth 授权页、没有手机号密码 ⇒ 与 magicrew 的 `browser` 模式同型，
-    //    但只有一条路，直接发起（不再弹中间选择窗）。
+    /**
+     * ⚠️⚠️ **豆包（Doubao）只支持粘贴 Cookie 导入 —— 不发 RPC，只开弹窗**（2026-11-26）。
+     *
+     * 扫码登录（宿主取码 + 面板轮询）已**整条删除**：豆包 passport 在扫码之后
+     * 强制要求账号 SDK 现场算的 `sign` / `qs` / `a_bogus`（三者强绑定当次 query），
+     * 纯 HTTP 造不出来 ⇒ 恒 `error_code=2156 服务繁忙`，四种请求形态逐一实测全挂。
+     *
+     * ⇒ 把「授权」换成「用户在自己浏览器里登录一次，复制 Cookie 头贴进来」。
+     *    这条路不经过扫码换取环节，也不要求机器上有浏览器。
+     *
+     * ⚠️ 这一格**刻意不调 `account.create`**：真正的建号在 `importDoubaoCookie`
+     *    里发（`mode: 'cookie'`）。用户如果只是点了「+ 新建账号」看一眼就关掉，
+     *    池里不会多出一条永远登录不上的幽灵占位卡。
+     */
     if (provider === 'doubao') {
-      setCreating(true);
-      try {
-        const created = await rpcCall('account.create', { provider: 'doubao', mode: 'browser' });
-        const accountId = created && created.accountId ? created.accountId : '';
-        if (!accountId) {
-          setProbeNotice({ tone: 'err', text: '宿主未返回账号 id，请重试。', details: [] });
-          return;
-        }
-        setProbeNotice({
-          tone: 'ok',
-          text: '浏览器窗口已打开，请用手机豆包 App 扫码登录（完成后自动读取登录态）。',
-          details: [],
-        });
-        startLoginPoll({ accountId, provider: 'doubao' });
-      } catch (caught) {
-        setProbeNotice({
-          tone: 'err',
-          text: caught && caught.message ? caught.message : '豆包登录启动失败',
-          details: [],
-        });
-      } finally {
-        // ⚠️ 闸门无条件释放（`creating` 在登录轮询期间就该恢复 —— 等待由 login.poll 承担）。
-        if (mounted.current) setCreating(false);
-      }
+      setDoubaoCookie({ importing: false, importError: '' });
+      return;
+    }
+    if (provider === 'today') {
+      setTodayModal({ provider: 'today', error: '' });
+      return;
+    }
+    if (provider === 'todayintl') {
+      setTodayModal({ provider: 'todayintl', error: '' });
       return;
     }
 
@@ -7087,7 +7324,15 @@ function ProviderPanel({
       manualSubmitInFlightRef.current = false;
     }
   };
-  const startLoginPoll = ({ accountId, provider, loginWindow = null }) => {
+  /**
+   * @param {object} args
+   * @param {string} args.accountId
+   * @param {string} args.provider
+   * @param {Window|null} [args.loginWindow] 外部登录窗口（终态时关掉它）
+   * @param {(() => void)|null} [args.onSettled] 终态回调（**成功 / 失败 / 超时三条
+   *   出口都会调**）。豆包扫码弹窗靠它收口；其余 provider 不传，行为逐字不变。
+   */
+  const startLoginPoll = ({ accountId, provider, loginWindow = null, onSettled = null }) => {
     // ⚠️ 超时**不用**另起的 `setTimeout`，而是记 deadline 在轮询里判：这样全场只有
     //   一个句柄（pollRef），卸载清理与超时都不会漏掉第二个定时器。
     const deadline = Date.now() + 300000;
@@ -7097,8 +7342,17 @@ function ProviderPanel({
     //   超时时一并展示。
     let lastPollError = null;
     let pollErrorCount = 0;
+    /**
+     * ⚠️ **单飞闸门**（2026-11-26 连接池事故）：下面 `setInterval` 每秒一次、老写法
+     * 没有 in-flight 判断 ⇒ 只要宿主某一次 poll 慢（或被 `await` 挂住），请求就会
+     * 叠加，几拍之后把浏览器同源连接池（~6 条）吃干净，随后换码 / 模型列表全部
+     * 排队到超时，界面表现为「换码中…永不结束 + 查询失败」。
+     * ⇒ 上一拍没回来就不再发新的一拍。
+     */
+    let pollInFlight = false;
     pollRef.current = setInterval(async () => {
       if (!mounted.current) { stopPoll(); return; }
+      if (pollInFlight) return;
       if (Date.now() > deadline) {
         // ⚠️ 超时**必须给用户一句话**（Gitee issue IKLI7J 期望 3）。
         //   原先这里只是关窗 + 停表：用户看到「转圈 5 分钟后悄悄恢复」，
@@ -7119,8 +7373,10 @@ function ProviderPanel({
             : ''));
         setPhase('error');
         stopPoll();
+        if (onSettled) onSettled();
         return;
       }
+      pollInFlight = true;
       try {
         const pollRes = await rpcCall('login.poll', { accountId, provider });
         if (!mounted.current) return;
@@ -7137,6 +7393,7 @@ function ProviderPanel({
           setError(pollRes.error || '登录失败（宿主未给出原因），请重新点击「+ 新建账号」。');
           setPhase('error');
           stopPoll();
+          if (onSettled) onSettled();
           return;
         }
         if (!pollRes?.done) return;
@@ -7146,6 +7403,7 @@ function ProviderPanel({
         setManualCallback(null);
         await loadAccounts();
         stopPoll();
+        if (onSettled) onSettled();
       } catch (caught) {
         // ⚠️ **继续轮询**（宿主可能只是瞬时不可用），但必须留下痕迹：
         //   原先这里是裸 `catch {}`，于是 `login.poll` 自身报错（`ok:false`，
@@ -7153,9 +7411,45 @@ function ProviderPanel({
         //   5 分钟后那句泛化的「登录超时」（独立审计攻击 5d）。
         pollErrorCount += 1;
         lastPollError = caught && caught.message ? caught.message : String(caught);
+      } finally {
+        pollInFlight = false;
       }
     }, 1000);
   };
+
+  /**
+   * 豆包：粘贴 cookie 导入账号（2026-11-26）。
+   *
+   * 为什么只有这条路：扫码在**扫完之后**被 passport 强制要求 SDK 现场算的
+   * `sign/qs/a_bogus`（绑定当次 query），纯 HTTP 造不出来 ⇒ 无浏览器环境永远
+   * 卡在 `2156 服务繁忙`。粘 cookie 不经过那一道，是同一份登录态的另一入口。
+   *
+   * ⚠️ 成功后**必须把弹窗整块收掉**（`setDoubaoCookie(null)`）：宿主侧已按
+   * `sessionid` 判重并落库，弹窗留着只会让用户以为还没完成。
+   * ⚠️ 失败**保留输入框内容**（只写 `importError`）：cookie 串很长，清空了
+   * 用户就得重新去 Network 复制一遍。
+   */
+  const importDoubaoCookie = async (cookieText) => {
+    const text = String(cookieText == null ? '' : cookieText).trim();
+    if (text === '') return;
+    setDoubaoCookie((prev) => (prev ? { ...prev, importing: true, importError: '' } : prev));
+    try {
+      await rpcCall('account.create', { provider: 'doubao', mode: 'cookie', cookie: text });
+      if (!mounted.current) return;
+      setDoubaoCookie(null);
+      await loadAccounts();
+      // ⚠️ 文案要与代码一致（2026-11-26 双审 P2 的反面例）：签到腿已经是纯 HTTP
+      //    （bdms SDK 随包内置、沙箱签名），所以这里可以如实承诺「全部走纯 HTTP」。
+      //    反过来，如果哪天签到腿退回浏览器，这句必须同步改回去 —— 用户看到
+      //    「签到没问题」却在无桌面环境里永久失败，比不写更糟。
+      setProbeNotice({ tone: 'ok', text: '已用 cookie 导入豆包账号；余额、对话与每日签到全部走纯 HTTP。', details: [] });
+    } catch (caught) {
+      if (!mounted.current) return;
+      const message = caught && caught.message ? caught.message : 'cookie 导入失败';
+      setDoubaoCookie((prev) => (prev ? { ...prev, importing: false, importError: message } : prev));
+    }
+  };
+
 
   const toggleAccount = async (accountId, enabled) => {
     try {
@@ -8654,6 +8948,13 @@ function ProviderPanel({
                 // 与上面的「编辑 Key」是**两个方向**的凭据：这里只写
                 // `session_cookie`、绝不覆盖手填的 `sk-`。
                 ...provider === 'baizhi' ? { onReadSession: (id) => void startBaizhiSession(id) } : {},
+                ...(provider === 'today' || provider === 'todayintl') ? {
+                  onEditTodayCookie: (id) => setTodayModal({
+                    provider,
+                    accountId: id,
+                    error: '',
+                  })
+                } : {},
                 // 新手任务（仅 Loomy）：一次性 10000 分，每号只能领一次。
                 // 与「一键领取积分」（每日签到）是**不同**的操作，故独立按钮。
                 onClaimOnboarding: canClaimOnboarding
@@ -8871,6 +9172,27 @@ function ProviderPanel({
     // 理由见 `credentialModal` 的声明处。
     // ⚠️ 同样必须 `React.createElement` 而非直接调用组件函数：直接调用会把
     // 组件的 hook 算进 ProviderPanel（该文件头记录过 hook #310 事故，整页白屏）。
+    // ⚠️ 豆包登录弹窗（本 fork，2026-11-26）：**独立 state**（`doubaoCookie`），
+    //    不复用 `credentialModal` —— 那条状态机是"选登录方式 / 粘贴凭据"的语法，
+    //    而豆包只有「贴 cookie 导入」一条路、没有可选项。
+    //    组件同样必须走 `React.createElement`（直接调用会把 hook 算进 ProviderPanel）。
+    doubaoCookie ? React.createElement(DoubaoCookieModal, {
+      importing: !!doubaoCookie.importing,
+      importError: doubaoCookie.importError || '',
+      onImportCookie: (text) => void importDoubaoCookie(text),
+      onClose: () => setDoubaoCookie(null),
+    }) : null,
+    todayModal ? React.createElement(TodayCookieModal, {
+      provider: todayModal.provider,
+      editing: Boolean(todayModal.accountId),
+      busy: creating,
+      error: todayModal.error || '',
+      onSubmitCookie: (text) => void submitTodayCookie(text, todayModal.provider, todayModal.accountId),
+      onSendOtp: (email) => sendTodayOtp(email, todayModal.provider),
+      onVerifyOtp: (email, otp) => void verifyTodayOtp(email, otp, todayModal.provider),
+      onClose: () => setTodayModal(null),
+      onDismissError: () => setTodayModal((prev) => (prev ? { ...prev, error: '' } : prev)),
+    }) : null,
     credentialModal && credentialModal.provider === 'baizhi' ? React.createElement(BaizhiLoginModal, {
       error: credentialModal.error || '',
       busy: creating,
@@ -11112,6 +11434,7 @@ const AGG_WIRED_CHANNEL_IDS = [
   'monkeycode', 'monkeycodeintl', 'baizhi', 'marvis',
   'agnescode', 'agnescodeintl',
   'qwenworkintl',
+  'today', 'todayintl',
 ];
 
 /**

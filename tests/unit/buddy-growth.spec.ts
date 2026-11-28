@@ -1634,6 +1634,39 @@ describe('连登链（claimStreakExtras：补签/兑换/抽奖/首Buddy/礼包/�
     expect(calls.some((c) => c.url === `${EP}/activity/growth/lottery/draw`)).toBe(false)
     expect(calls.some((c) => c.url === `${WB}/billing/meter/claim-gift`)).toBe(false)
   })
+
+  /** ★★★ 缺陷二守卫（GitHub issue #156）：第 6 步 400 不得记为成功。 */
+  it('★★★ 保连胜失败必须如实标 ok:false（第 6 步 400 不得记为成功）', async () => {
+    const routes = streakRoutes().map((route) =>
+      route.match === `${EP}/v2/chat/completions`
+        ? { match: route.match, method: 'POST' as const, status: 400,
+            body: { code: 11102, msg: 'model [deepseek-v4.1-flash] service info not found' } }
+        : route)
+    const { fetcher } = routingFetcher(routes)
+    const report = await claimStreakExtras(CRED, PRODUCT, fetcher)
+    const keep = report.rows.find((r) => r.taskCode === '(保连胜)')
+    expect(keep, '第 6 步没有产出 (保连胜) 行').toBeDefined()
+    expect(keep?.ok, '保连胜失败却被记成成功（issue #156 缺陷二）').toBe(false)
+    expect(keep?.message).toContain('service info not found')
+    expect(report.expired, '400 模型错不该被判成凭据失效').toBe(false)
+    expect(report.credit).toBe(100 + 300 + 1500)
+    expect(report.claimedCount).toBe(3)
+    expect(report.ok).toBe(true)
+  })
+
+  /** ★★★ 修法「保留 markExpired」的那条腿也必须有牙。 */
+  it('★★★ 保连胜 401 时必须把账号标成凭据失效（expired 传播）', async () => {
+    const routes = streakRoutes().map((route) =>
+      route.match === `${EP}/v2/chat/completions`
+        ? { match: route.match, method: 'POST' as const, status: 401, text: 'Unauthorized' }
+        : route)
+    const { fetcher } = routingFetcher(routes)
+    const report = await claimStreakExtras(CRED, PRODUCT, fetcher)
+    expect(report.expired, '401 必须传播成凭据失效').toBe(true)
+    const keep = report.rows.find((r) => r.taskCode === '(保连胜)')
+    expect(keep?.ok).toBe(false)
+    expect(keep?.message).toContain('凭据已失效')
+  })
 })
 
 describe('collectBuddyGrowth 合并连登链结果', () => {
@@ -1679,6 +1712,55 @@ describe('collectBuddyGrowth 合并连登链结果', () => {
       expect(codes).toContain('(首Buddy)')
       expect(codes).toContain('(保连胜)')
       expect(outcome.ok).toBe(true)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('★★★ 连登链失败行必须计入 failed（顶行不得仍绿，issue #156 后续一格）', async () => {
+    // 与上一条同构，只把保连胜的 chat/completions 改成 400。
+    // 旧代码 `failed: expired ? 0 : report.failed` **完全忽略 extras 的 ok:false**
+    // ⇒ 逐项红、顶行绿（客户端 tone 只看 failed）。
+    const { fetcher } = routingFetcher([
+      { match: `${EP}/v2/activity/growth/tasks`, method: 'GET', body: EMPTY_TASKS },
+      { match: `${EP}/activity/growth/tasks`, method: 'GET', body: EMPTY_TASKS },
+      {
+        match: `${EP}/activity/growth/streak`, method: 'GET',
+        body: {
+          code: 0,
+          data: {
+            streak: { days: 9 },
+            makeup_cards: { balance: 0, max: 2 },
+            redemption_status: {
+              tier_7d_status: 'claimable',
+              tiers: [{ tier: '7d', days: 7, credit: 100, energy: 10, cards: 1, chances: 0 }],
+            },
+          },
+        },
+      },
+      { match: `${EP}/activity/growth/heatmap`, method: 'GET', body: { code: 0, data: { today: { date: '2026-11-05' }, cells: [] } } },
+      { match: `${EP}/activity/growth/redeem`, method: 'POST', body: { code: 0, data: {} } },
+      { match: `${EP}/activity/growth/lottery/summary`, method: 'GET', body: { code: 0, data: { chances: 0, module: { enabled: true } } } },
+      { match: `${EP}/activity/growth/buddy/agreement`, method: 'POST', body: { code: 0, data: {} } },
+      { match: `${EP}/activity/growth/buddy/first`, method: 'POST', body: { code: 0, data: { reward_credit: 300 } } },
+      { match: `${WB}/billing/meter/check-gift-claimed`, method: 'POST', body: { code: 0, data: { active: false, claimed: true, credit_num: 0 } } },
+      {
+        match: `${EP}/v2/chat/completions`, method: 'POST', status: 400,
+        body: { code: 11102, msg: 'model [deepseek-v4.1-flash] service info not found' },
+      },
+    ])
+    const stub = vi.stubGlobal('fetch', fetcher)
+    try {
+      const outcome = await collectBuddyGrowth(
+        CRED, PRODUCT,
+        { id: 'acct-9', nickname: '连登号', credentialRef: 'buddy:ref' } as never,
+        undefined, undefined,
+      )
+      const keep = (outcome.tasks ?? []).find((t) => t.taskCode === '(保连胜)')
+      expect(keep?.ok, '保连胜失败应如实标 false').toBe(false)
+      // ★ 本用例的核心：失败行必须进 failed（旧代码这里是 0）
+      expect(outcome.failed, '连登链失败行必须计入 failed（否则顶行仍绿）').toBeGreaterThanOrEqual(1)
+      expect(outcome.claimedCredit).toBe(100 + 300)
     } finally {
       vi.unstubAllGlobals()
     }
@@ -1777,5 +1859,47 @@ describe('生产口径锁定（2026-11-01 审计补）', () => {
     expect(result.ok).toBe(false)
     expect(result.message).toContain('task not completed')
     expect(calls.length).toBe(1)
+  })
+})
+
+/**
+ * ★★★ **保连胜的模型名必须是 `fast-model`，不能是 `default-model`**
+ *（GitHub issue #156，2026-11-25）。
+ *
+ * ## 缺陷
+ *
+ * `keepStreakActive` 内部写死了 `model: 'default-model'` —— 那是 **workbuddy
+ *（国际版）的虚拟路由别名**（`canonical-models.ts` 归类的「服务端抽象路由别名」）。
+ *
+ * **中国版 buddy（`copilot.tencent.com`）没有这个模型**：
+ *
+ * ```
+ * 400  {"code":11102,"msg":"model [default-model] service info not found"}
+ * ```
+ *
+ * ⇒ 保连胜**每轮必失败**，从接入生产以来**一次都没发出去过**。
+ *
+ * ## 为什么久未被发现
+ *
+ * `claimStreakExtras` 的失败分支**也写 `ok: true`** ⇒ 面板看起来是成功的（本文件
+ * 末尾那条用例守第二半）。
+ *
+ * ## 本用例
+ *
+ * 同文件 `:110` 的 `FAST_MODEL` 注释自己写着「**真实**模型 id（**非 `default-model`
+ * 虚拟路由别名**）」，且另有 5 处用它 —— 唯独这里写死别名。本用例锁住它。
+ */
+describe('保连胜的模型名（issue #156）', () => {
+  it('★★★ keepStreakActive 的请求体 model 必须是真实模型 id（不是别名）', async () => {
+    const { fetcher, calls } = recordingFetcher([{ body: {} }])
+    await keepStreakActive(CRED, PRODUCT, fetcher)
+    expect(calls.length, '没有发出请求').toBeGreaterThan(0)
+    const body = JSON.parse(String(calls[0].init?.body)) as { model?: string }
+    // ⚠️ 两个方向都断言：**必须是** fast-model、**不得是** default-model。
+    // ⚠️ 断言的是 `DEFAULT_CHAT_MODEL`（`:107` 的「真实模型 id」），**不是** `fast-model`
+    //    —— 后者与 `default-model` 同为服务端抽象路由（见 `canonical-models.ts`）。
+    expect(body.model, '中国版 buddy 没有 default-model（issue #156）').toBe('deepseek-v4.1-flash')
+    expect(body.model).not.toBe('default-model')
+    expect(body.model).not.toBe('fast-model')
   })
 })

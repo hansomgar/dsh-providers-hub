@@ -455,10 +455,27 @@ service.bat install -Mode bootstrap  -BundleDir <产物目录> -Profile prod   :
   忽略图片**（会把答案**幻觉**出来），插件因此按**逐模型**声明模态（`false` 写 `['text']`），
   把这类模型挡在选择器之外。
 - **思考档位**：多数渠道支持，档位名按各渠道自己的定义下发；未声明的渠道不发送该字段。
-- **`trae` 前缀缓存**：2026-10-26 起实测 `cache_read_input_tokens` 恒为 0（同前缀
-  连发两次、对照组 buddy 97.6%），插件侧请求形态无变化，判断为上游服务端变更。
-  影响是长上下文会话每一步都全量重算（实测单步可达数分钟），**不建议**把 `trae`
-  当长跑主力；目前**未找到**客户端修复：2026-11-03 e2e 已用原始 SSE 证实上游返回 0，且 `prompt_cache_key` 实测无效。
+- **`trae` 前缀缓存**：⚠️ **2026-11-27 更正** —— 界面显示「缓存命中 0%」是**上游不上报**，
+  **不是**「缓存没生效」，也**不是**「每步全量重算」。
+  2026-10-26 起 `cache_read_input_tokens` 实测恒为 0（同前缀连发、对照组 buddy 97.6%），
+  插件侧请求形态无变化 ⇒ 判断为**上游 SSE 的 `token_usage` 帧不透明该计数**
+  （`metadata.prompt_cache_pool_record` 被置 `null`）。
+
+  **但账本（Ground Truth）证明缓存与折扣实际生效**（issue #49，两拨人独立实测、相隔三周、
+  冷价吻合到 0.3%）：
+
+  | 观测 | 冷启动 | 同前缀复用 |
+  |---|---|---|
+  | 16.7k token 实扣积分 | 0.672 | **0.020 ~ 0.021** |
+  | 113k token 实扣积分 | 4.523 | **0.094**（11.9s → **1.7s**）|
+
+  ⇒ **能用、能省钱、长上下文不慢**。**不要**按「每步全量重算」判断成本。
+  ⚠️ 但**折扣率因模型而异**（实测 `deepseek-v4.1-flash` 0.029、`glm-5` 0.312、
+  `minimax-m3` **1.005 = 无折扣**）⇒ 不要按「统一 2%」预估成本。
+  详见 `docs/agent-notes/providers-trae.md` 的「前缀缓存」节。
+
+  ⚠️ 代码**刻意不动**：`traeUsageFromTokenUsage` 如实上报上游给的 0 是对的，
+  编一个数字才是错。要恢复面板显示需另接会话级接口（`get_session_usage`），属独立改动。
 - **`qoder` 多账号同机**：上游有**物理单设备每日限领锁** —— 同一台机器上第一个
   账号领完后，其余账号会收到 `SAME_PERSON_ALREADY_CLAIMED`（插件显示「同一设备
   今日已由其它 Qoder 账号领取」）。这不是登录失效，重登也无法绕过；多账号请分设备。
@@ -596,35 +613,26 @@ service.bat install -Mode bootstrap  -BundleDir <产物目录> -Profile prod   :
   ⚠️ **图片输入未实测**，面板会明确报「暂不支持图片输入」而不是静默丢掉。
   ⚠️ **该渠道不产生限流标记**（也不会被限流探针测出东西），故「重测 / 重置」这组
   按钮对它**整组不渲染** —— 渲染出来只会是点不动的死控件。
-- **`doubao`（豆包 / 字节）**：支持扫码登录、每日签到、额度查询和文本对话。
-  点「+ 新建账号」会打开一个**可见**的浏览器窗口，用手机豆包 App 扫码登录；
-  登录后可以在模型选择器里选豆包渠道。思考档位按模型目录提供，不默认开启；
-  只有上游返回思考正文时，DSH 才会单独显示思考。
-  ⚠️ **本机必须有 Chromium 内核浏览器**。候选链（Windows 专属项**只在 Windows 上**参与）：
-  `DSH_DOUBAO_BROWSER_PATH` → `C:\Program Files\Google\Chrome\Application\chrome.exe`
-  → `%ProgramFiles%\…\chrome.exe` → `%LOCALAPPDATA%\…\chrome.exe` →
-  `D:\Program File\Doubao\app\Doubao.exe`（豆包客户端内核）→ **跨平台自动探测**
-  （macOS 的 `/Applications` 与 `~/Applications` 下的 `.app` 包；Linux 的 `/usr/bin`、
-  `/opt` 与 snap/flatpak 的 `exports/bin/`；Windows 的 scoop / Edge / Chromium）。
-  ⚠️ 只有**绝对路径**才算命中 —— 相对路径交给 `existsSync` 会以当前工作目录为准。
-  ⚠️ 找不到时提示会**分平台**说人话、回显 `DSH_DOUBAO_BROWSER_PATH` 的当前值、
-  并逐条列出试过的路径（复用 `browserNotFoundMessage`，与其余五家一致）。
-  ✅ **2026-11-13 修（Gitee issue IKV5HC）**：修复前候选链**全是 Windows 路径**
-  （`C:\Program Files\…\chrome.exe`、`D:\Program File\Doubao\…`），于是 macOS /
-  Linux 上**必然**报「豆包登录需要本机有 Chromium 内核浏览器…未找到可执行文件」，
-  而用户的 Mac 上 Chrome 装得好好的。登录与签到**两个**函数都已接上跨平台探测
-  （只修一个会变成「扫码能进、签到照样报错」）。
+- **`doubao`（豆包 / 字节）**：粘一次浏览器 Cookie 即可登录；每日签到、额度查询与文本对话
+  全部走纯 HTTP，**不需要本机浏览器**。
+  登录：在已登录 `www.doubao.com` 的浏览器里复制整段 Cookie 头（`Cookie:` 前缀可有可无，
+  整条「复制为 cURL」也认），粘进面板的「粘贴 Cookie」框。`sessionid` 必填；重复粘同一账号
+  会按 sessionid 刷新原卡，不会挤成两张。
+  ⚠️ 扫码登录已移除：passport 在扫码成功那一刻要求页面 SDK 现场算 `sign` / `qs` / `a_bogus`
+  （绑定当次 query），纯 HTTP 复刻不出来。
+  签到：`a_bogus` 由**随包内置**的官方 bdms SDK 在 `node:vm` 沙箱里生成
+  （`src/assets/doubao-bdms-sdk.<hash>.js`，装载前逐字节校验 sha256，运行时零下载），
+  所以容器 / 无桌面服务器也能签到。
+  ⚠️ 签到**进每日自动链**（面板「豆包自动签到」那格，`doubaoCheckinEnabled()` 默认 `true`）。
+  2026-11-26 零浏览器化之后签到就是一条 POST（沙箱签名 + 直连），不再起浏览器进程树
+  ⇒ 自动跑不再有「用户只看到没到账、看不到原因」的代价。想手动控制请在面板关掉那格。
+  ⚠️ `PROVIDER_REGISTRY` 里**刻意不写** `autoCheckinExcluded`（见 `provider-registry.ts:1166` 的注释）——
+  这正是「默认进链」的实现方式，不是漏写。
+  额度：读 `POST /alice/commerce/sale/subscription/overview/`（面板同款接口），
+  金额是带千分位的字符串（`"4,003"`）、到期时间是毫秒；分类总额只在
+  「总额 − 已用 == 剩余」算术自洽时采用，否则明确标 `totalKnown: false`，不编分母。
   ⚠️ 设备身份由 `accountKey`（= `sessionid`）**确定性派生**出 19 位数字设备号
   ⇒ 多账号各自独立，不共享「每设备每天一次」的签到配额。
-  ⚠️ 自动点击页面上的「登录」按钮优先派发**受信任鼠标事件**
-  （CDP `Input.dispatchMouseEvent` 的 `mousePressed` + `mouseReleased`，
-  Chromium 会自行派生 `pointerdown` / `mousedown` / …）；以下三种情形退回
-  **合成事件序列**（`pointerdown → mousedown → pointerup → mouseup → click`）：
-  按钮拿不到可点盒子（`0×0`）、**被浮层盖住或在视口外**（`document.elementFromPoint`
-  命中的不是按钮 —— 受信任点击打在坐标上，会落到浮层上，按钮一个事件都收不到）、
-  按钮压根找不到。合成事件直接 `dispatchEvent` 到元素本身，能绕过遮挡。
-  ⚠️ 为什么不能只发 `click()`：豆包的处理器挂在 `pointerdown` / `mousedown` 上，
-  而 `HTMLElement.click()` **只发 `click`**，自动点击会静默失效、用户得手动点。
 
 ### 限流中断后自动继续
 
