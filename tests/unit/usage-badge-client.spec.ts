@@ -160,7 +160,7 @@ describe('用量徽标：槽位接线', () => {
      *   = 168.1px ⇒ 170px 刚好装下（余量 1.9px）。
      * 尾段 336.2px + 170px = 506.2px ≤ 内宽 514px（弹窗 535px）✅
      */
-    expect(idRule[1], '标识列必须固定 210px（完整显示「（无短临积分）」+ 明细右移 40px）').toMatch(/width:\s*210px/)
+    expect(idRule[1], '标识列必须固定 190px（完整显示「（无短临积分）」+ 明细右移 20px）').toMatch(/width:\s*190px/)
     expect(idRule[1], '标识列不得用 max-width（总积分起点会漂移）').not.toMatch(/max-width:/)
     expect(idRule[1], '标识列不得用百分比宽度').not.toMatch(/width:\s*\d+%/)
     expect(idRule[1], '超长必须省略').toMatch(/text-overflow:\s*ellipsis/)
