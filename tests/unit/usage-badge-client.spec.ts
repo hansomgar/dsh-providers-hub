@@ -158,9 +158,9 @@ describe('用量徽标：槽位接线', () => {
      *
      * 依据（12px 实测）：「位次 1 · 」41px + 「康娣 戚（无短临积分）」123.6px
      *   = 168.1px ⇒ 170px 刚好装下（余量 1.9px）。
-     * 尾段 336.2px + 170px = 506.2px ≤ 内宽 509px（弹窗 530px）✅
+     * 尾段 336.2px + 170px = 506.2px ≤ 内宽 514px（弹窗 535px）✅
      */
-    expect(idRule[1], '标识列必须固定 170px（完整显示「（无短临积分）」）').toMatch(/width:\s*170px/)
+    expect(idRule[1], '标识列必须固定 210px（完整显示「（无短临积分）」+ 明细右移 40px）').toMatch(/width:\s*210px/)
     expect(idRule[1], '标识列不得用 max-width（总积分起点会漂移）').not.toMatch(/max-width:/)
     expect(idRule[1], '标识列不得用百分比宽度').not.toMatch(/width:\s*\d+%/)
     expect(idRule[1], '超长必须省略').toMatch(/text-overflow:\s*ellipsis/)
@@ -1207,7 +1207,7 @@ describe('用量徽标：弹窗的紧凑布局（信息一项不少）', () => {
     expect(badge).not.toContain("'显示偏好'")
   })
 
-  it('浮层宽度 400px（四段分档）、双层柔和阴影', () => {
+  it('浮层宽度 535px（四段分档）、双层柔和阴影', () => {
     /**
      * ⚠️ 原为 280px。2026-11-18 用户要求加宽：
      * 「积分界面可能两行显示不全，那就把积分界面改宽度增加，反正就是不能再让
@@ -1219,7 +1219,7 @@ describe('用量徽标：弹窗的紧凑布局（信息一项不少）', () => {
      * ⚠️ 本用例锁的是「加宽这件事真的发生了」，不是锁具体数字 ——
      *    但数字必须写死：改成 280 会回到要换行的形态，那是功能回归。
      */
-    expect(styles).toMatch(/\.dim-jh-badgePop \{[^}]*width: 530px/)
+    expect(styles).toMatch(/\.dim-jh-badgePop \{[^}]*width: 535px/)
     // 双层柔和阴影
     expect(styles).toMatch(/\.dim-jh-badgePop \{[^}]*box-shadow: 0 1px 2px[^}]*0 8px 24px/)
   })
@@ -1307,7 +1307,7 @@ describe('用量徽标：弹窗的紧凑布局（信息一项不少）', () => {
    * | 对齐 | 实现 | 问题 |
    * |---|---|---|
    * | 右对齐（原状）| `right: 0` | 弹窗偏左，压住左侧模型选择器 |
-   * | 左对齐（中途）| `left: 0` | ⚠️ 胶囊在输入区最右，530px 必溢出窗口 |
+   * | 左对齐（中途）| `left: 0` | ⚠️ 胶囊在输入区最右，535px 必溢出窗口 |
    * | **居中（现在）** | `left: 50% + translateX(-50%)` | 两侧对称展开，视觉最平衡 |
    *
    * ⚠️ 居中后右侧可能溢出（取决于输入区宽度）⇒ 由 `useLayoutEffect` 收敛。
@@ -1368,8 +1368,8 @@ describe('用量徽标：弹窗的紧凑布局（信息一项不少）', () => {
     expect(css, '不得再有 right: 0（那会退回右对齐）').not.toMatch(/right: 0/)
     expect(css, '必须自带 -50% 位移').toMatch(/transform: translateX\(-50%\)/)
     // ⚠️ 2026-11-18 加宽 280 → 400（四段分档放不下，用户要求「加宽不加高」）
-    expect(css).toMatch(/width: 530px/)
-    expect(css).toMatch(/max-width: min\(530px, 92vw\)/)
+    expect(css).toMatch(/width: 535px/)
+    expect(css).toMatch(/max-width: min\(535px, 92vw\)/)
     expect(css).toMatch(/max-height: 58vh/)
     expect(css).toMatch(/overflow-y: auto/)
     expect(css).toMatch(/z-index: 40/)
@@ -1391,7 +1391,7 @@ describe('用量徽标：弹窗的紧凑布局（信息一项不少）', () => {
     expect(inline).not.toMatch(/(^|[^\w])maxWidth:/)
     // 窄屏规则必须还留在样式表里
     // ⚠️ 窄屏 220 → 300（220px 下四段必然折行 = 高度增长，用户明确不许）
-    expect(styles).toMatch(/@media \(max-width: 720px\) \{ \.dim-jh-badgePop \{[^}]*width: 400px/)
+    expect(styles).toMatch(/@media \(max-width: 720px\) \{ \.dim-jh-badgePop \{[^}]*width: 405px/)
   })
 
   /**

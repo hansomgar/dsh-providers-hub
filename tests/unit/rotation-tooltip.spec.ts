@@ -211,15 +211,15 @@ describe('起点两条提示：互斥 + 降档只占一行', () => {
      * ⚠️ **必须定位到 `return` 那一行**（不是注释）：
      * `badge-model.js` 的注释里也写着「已交回队列」，直接 `indexOf` 会命中注释。
      */
-    const returnIdx = badgeModelSource.indexOf('已交回队列`;')
+    const returnIdx = badgeModelSource.indexOf('已位于该档循环起点`;')
     expect(returnIdx, '找不到降档文案的 return 行').toBeGreaterThan(-1)
     const lineStart = badgeModelSource.lastIndexOf('\n', returnIdx) + 1
-    const line = badgeModelSource.slice(lineStart, returnIdx + '已交回队列`;'.length)
+    const line = badgeModelSource.slice(lineStart, returnIdx + '已位于该档循环起点`;'.length)
 
     // 该行必须是完整的一行（含三个关键事实）
     expect(line, '必须含「已用完」').toContain('已用完')
     expect(line, '必须含「现剩」').toContain('现剩')
-    expect(line, '必须含「已交回队列」（否则会被当成 bug）').toContain('已交回队列')
+    expect(line, '必须含「已位于该档循环起点」（否则会被当成 bug）').toContain('已位于该档循环起点')
     // ⚠️ 反向：不得出现「绕一圈后才轮到它」这类长解释（已移进 tooltip）
     expect(line, '长解释必须移进 tooltip，不得留在行内')
       .not.toContain('绕一圈后才轮到它')
@@ -253,35 +253,60 @@ describe('起点两条提示：互斥 + 降档只占一行', () => {
  *（渲染层「互斥」那条仍无行为级守卫 —— 需要真渲染组件，如实登记。）
  */
 describe('rotationTierShiftHint：真调用（行为级）', () => {
-  it('★★★ 降档（临期→短期）⇒ 只说「已交回队列」', () => {
+  it('★★★ 降档（临期→短期）⇒ 只说「已位于该档循环起点」', () => {
     const hint = rotationTierShiftHint('imminent', CREDIT_ORDER_TIER.expiring)
     expect(hint).not.toBeNull()
-    expect(hint, '降档必须告知「已交回队列」——那是用户最需要知道的事实').toContain('已交回队列')
+    expect(hint, '降档必须告知「已位于该档循环起点」——那是用户最需要知道的事实').toContain('已位于该档循环起点')
     expect(hint, '起点档位已用完的事实也要在').toContain('已用完')
   })
 
-  it('★★★ **升档（短期→永久）也必须说「已交回队列」**（P2 文案说谎的守卫）', () => {
+  it('★★★ **升档 ⇒ 说「优先级更高，仍优先使用」**（2026-11-30 语义反转）', () => {
     /**
-     * 判据是 `tierStillHeld` 的**精确等值**（`tierNow === tierAtSelection`）：
-     * 档位只要变了（升档也算）就交出首位。
-     * 旧文案写「重新优先消耗它」⇒ 与降档那条互相矛盾（正是本 PR 要消灭的形态）。
-     */
-    /**
-     * ⚠️ **方向别搞反**（我第一版就写错了）：rank 是
-     * `imminent:0 → expiring:1 → permanent:2 → none:3`，
+     * ## ⚠️⚠️ 本条在 2026-11-30 **语义反转**（用户三次确认的规则）
+     *
+     * ### 改前（S6，精确等值判据）
+     *
+     * `tierStillHeld = (tierNow === tierAtSelection)` ⇒ 档位只要**变了**（升档也算）
+     * 就交出首位 ⇒ 文案说「⇒ 已交回队列」是对的。
+     *
+     * ### 改后（S7，只有变差才交出）
+     *
+     * 用户原话：「**掉档是指档位变差，也就是优先级变差，
+     *          如果优先级变好，则还占首位**」
+     *
+     * ⇒ 升档时起点**仍占首位** ⇒ 文案必须说「仍优先使用」，
+     *   再说「已交回队列」就是**又说谎**（本仓红线）。
+     *
+     * ⚠️ **方向别搞反**：rank 是 `imminent:0 → expiring:1 → permanent:2 → none:3`，
      * **rank 变小 = 档位变好 = 升档**。
-     * 所以升档是 `permanent → expiring`（用户又充了短期积分），
-     * 而 `expiring → permanent` 的 rank 是**变大**、那是**降档**（第一版因此没测到升档分支）。
      */
     const hint = rotationTierShiftHint('permanent', CREDIT_ORDER_TIER.expiring)
+    console.log('  [升档] ' + JSON.stringify(hint))
     expect(hint).not.toBeNull()
-    expect(hint, '升档同样交出首位 —— 说「重新优先消耗它」是假话').toContain('已交回队列')
+    expect(hint, '★★★ 升档后起点仍占首位 ⇒ 必须说「仍优先使用」').toContain('仍优先使用')
+    expect(hint, '不得说「已位于该档循环起点」（那是降档的行为）').not.toContain('已位于该档循环起点')
     expect(hint, '不得再出现「重新优先」').not.toContain('重新优先')
   })
 
   it('★★★ 档位没变 ⇒ null（不得凭空冒出一条提示）', () => {
     expect(rotationTierShiftHint('expiring', CREDIT_ORDER_TIER.expiring)).toBeNull()
     expect(rotationTierShiftHint('permanent', CREDIT_ORDER_TIER.permanent)).toBeNull()
+    /** ★ 2026-11-30 新增：八档细分后，同子档也不该提示。 */
+    expect(rotationTierShiftHint('imminent1', [CREDIT_ORDER_TIER.imminent, 0])).toBeNull()
+    expect(rotationTierShiftHint('imminent2', [CREDIT_ORDER_TIER.imminent, 1])).toBeNull()
+  })
+
+  it('★★★ 八档细分：一档掉到二档 ⇒ 必须提示「已位于该档循环起点」（用户核心诉求）', () => {
+    /**
+     * ⚠️ 这是用户最在意的那一格：
+     * > 「它是从临期一档掉入临期二档，那就算掉档」
+     */
+    const hint = rotationTierShiftHint('imminent1', [CREDIT_ORDER_TIER.imminent, 1])
+    console.log('  [一档→二档] ' + JSON.stringify(hint))
+    expect(hint, '★★★ 一档 → 二档也算掉档').not.toBeNull()
+    expect(hint, '必须说清是哪一档掉到哪一档').toContain('临期一档')
+    expect(hint).toContain('临期二档')
+    expect(hint, '必须说「已位于该档循环起点」').toContain('已位于该档循环起点')
   })
 
   it('★★ 输入非法 ⇒ null（不猜）', () => {

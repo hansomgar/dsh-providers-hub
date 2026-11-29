@@ -56,10 +56,44 @@ import type {
   SubagentStartMode,
 } from './jet-hub-store.js'
 
-/** `tierRank` → `RotationStartTier`（与 `buddy-balance-rank.ts` 的枚举同值）。 */
-export function rotationStartTierOfRank(rank: number | undefined): RotationStartTier | undefined {
-  if (rank === 0) return 'imminent'
-  if (rank === 1) return 'expiring'
+/**
+ * `tierRank`（八档元组）→ `RotationStartTier`（2026-11-30 扩成八档细分）。
+ *
+ * ## ⚠️ 为什么必须细分到「一档/二档」
+ *
+ * 用户规则：「起点选定时绝对第一，**只有优先级变差才交出首位**」。
+ * 而「临期一档 → 临期二档」**是变差** ⇒ 快照必须能表达子档，
+ * 否则落盘 `'imminent'`、现算 `'imminent'` ⇒ 判不出变化、起点永不让位。
+ *
+ * | 元组 | 落盘值 |
+ * |---|---|
+ * | `[0,0]` | `'imminent1'` |
+ * | `[0,1]` | `'imminent2'` |
+ * | `[1,0]` / `[1,1]` | `'expiring1'` / `'expiring2'` |
+ * | `[2,0]` / `[2,1]` | `'permanent1'` / `'permanent2'`（长期一/二档）|
+ * | `[2,2]` | `'permanent'`（无到期日期的真永久）|
+ *
+ * ⚠️ 也接受**扁平数字**（老调用方 / `cachedTierOf` 仍回数字）⇒ 按「一档」折算
+ *   （宽松方向，见 `RotationStartTier` 的兼容表）。
+ */
+export function rotationStartTierOfRank(
+  rank: number | readonly [number, number] | undefined,
+): RotationStartTier | undefined {
+  if (Array.isArray(rank)) {
+    const tier = rank[0]
+    const sub = rank[1]
+    if (tier === 0) return sub === 1 ? 'imminent2' : 'imminent1'
+    if (tier === 1) return sub === 1 ? 'expiring2' : 'expiring1'
+    if (tier === 2) {
+      if (sub === 0) return 'permanent1'
+      if (sub === 1) return 'permanent2'
+      return 'permanent'
+    }
+    return undefined
+  }
+  /** 扁平数字（老调用方）：按一档折算。 */
+  if (rank === 0) return 'imminent1'
+  if (rank === 1) return 'expiring1'
   if (rank === 2) return 'permanent'
   return undefined
 }
@@ -77,6 +111,16 @@ export function rotationStartTierOfRank(rank: number | undefined): RotationStart
  */
 export interface TierProbe {
   cachedTierOf(account: { id: string }, allowPermanent: boolean): number | undefined
+  /**
+   * ★★★ **八档档位**（2026-11-30 新增）：有它就用它，没有则回落 `cachedTierOf`。
+   *
+   * ⚠️ 为什么需要**第二**条腿：`cachedTierOf` 为了与「落盘快照 / S6 现算」同源，
+   *   刻意返回**扁平档**（会把「临期二档」链式降级成 `expiring`）。
+   *   而本函数要写的快照必须能表达**子档** ⇒ 只能问元组那条腿。
+   *
+   * ⚠️ 可选（`?`）：老装配层 / 单测替身没有它 ⇒ 回落扁平（按一档折算，宽松）。
+   */
+  cachedTierRankOf?(account: { id: string }, allowPermanent: boolean): readonly [number, number] | undefined
   balanceOf?(account: { id: string }): Promise<unknown>
 }
 
@@ -92,16 +136,27 @@ export async function probeRotationStartTier(
 ): Promise<RotationStartTier | undefined> {
   if (probe === undefined || typeof probe.cachedTierOf !== 'function') return undefined
   const asAccount = { id: accountId }
+  /**
+   * ⚠️ **优先读八档元组**（能表达子档）；没有才回落扁平数字。
+   *   两者的取舍见 `TierProbe.cachedTierRankOf` 的注释。
+   */
+  const read = (): RotationStartTier | undefined => {
+    if (typeof probe.cachedTierRankOf === 'function') {
+      const r = probe.cachedTierRankOf(asAccount, true)
+      if (r !== undefined) return rotationStartTierOfRank(r)
+    }
+    const flat = probe.cachedTierOf(asAccount, true)
+    return flat === undefined ? undefined : rotationStartTierOfRank(flat)
+  }
   /** ① 先读缓存（绝大多数情况命中）。 */
-  const cached = probe.cachedTierOf(asAccount, true)
-  if (cached !== undefined) return rotationStartTierOfRank(cached)
+  const cached = read()
+  if (cached !== undefined) return cached
   /** ② 冷启动：查一次（`balanceOf` 内部会缓存结果，后续请求零成本）。 */
   if (typeof probe.balanceOf === 'function') {
     try {
       await probe.balanceOf(asAccount)
     } catch { return undefined }
-    const after = probe.cachedTierOf(asAccount, true)
-    if (after !== undefined) return rotationStartTierOfRank(after)
+    return read()
   }
   return undefined
 }

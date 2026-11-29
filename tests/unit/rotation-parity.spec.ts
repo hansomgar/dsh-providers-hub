@@ -114,6 +114,10 @@ function backendOrder(scenario: Scenario): string[] {
     ...(scenario.strictManualOrder === undefined
       ? {}
       : { strictManualOrder: scenario.strictManualOrder }),
+    /** ⚠️ 2026-11-30：与 clientOrder 同款 —— 起点占首位必须带快照。 */
+    ...(scenario.tierAtSelection === undefined
+      ? {}
+      : { rotationStartTier: scenario.tierAtSelection }),
   }
   const balances = scenario.accounts.map(backendBalance)
   const rankedByStrategy =
@@ -138,6 +142,13 @@ function clientOrder(scenario: Scenario): string[] {
     ...(scenario.strictManualOrder === undefined
       ? {}
       : { strictManualOrder: scenario.strictManualOrder }),
+    /**
+     * ⚠️ 2026-11-30：起点占首位必须带快照（新规则：无快照 ⇒ 按已掉档交首位）。
+     * 这条腿缺失会让所有「起点」场景退化成「不设起点」—— 对拍虽仍绿，但测不到分支。
+     */
+    ...(scenario.tierAtSelection === undefined
+      ? {}
+      : { tierAtSelection: scenario.tierAtSelection }),
   })
   return result.shown.map((row) => row.accountId)
 }
@@ -214,6 +225,13 @@ const PARITY: Scenario[] = [
     accounts: [mixedPool()[1]!, { id: 'E-empty', pkgs: [] }, mixedPool()[0]!],
     allowPermanent: false,
     rotationStartId: 'B-imminent',
+    /**
+     * ⚠️ 2026-11-30：**必须带快照**，否则新规则「无快照 ⇒ 按已掉档交出首位」
+     * 会让起点不占首位，这条「分组口径格」就测不到起点分支了。
+     *
+     * `B-imminent` 是 1 天后到期 ⇒ 临期一档 ⇒ 快照 `'imminent1'`。
+     */
+    tierAtSelection: 'imminent1',
   },
 
   // ---- 严格手动顺序 ----
@@ -315,12 +333,20 @@ describe('rotationOrderOptionsOf：起点参数的生产来源', () => {
      * 我第一版漏传，症状是「所有行判 none ⇒ 旋转不发生 ⇒ 静默返回原序」，
      * 红因不在被测分支上。
      */
+    /**
+     * ⚠️ 2026-11-30：**必须带快照**，否则新规则「无快照 ⇒ 按已掉档交出首位」
+     * 会让起点根本不占首位，这条「起点被封禁 ⇒ 从下一个开始」的分支测不到。
+     *
+     * `C-short` 是 10 天后到期 ⇒ 短期档 ⇒ 快照 `'expiring1'`。
+     * ⚠️ 但它不在候选里 ⇒ 实际锚点会落到「池位次 ≥ 2」的第一个候选 D-imminent。
+     */
     const { shown } = orderCreditRows(rows, {
       windowDays: WINDOW_DAYS,
       imminentDays: IMMINENT_DAYS,
       now: NOW,
       limit: 99,
       expanded: true,
+      tierAtSelection: 'expiring1',
       ...options,
     })
     // ⚠️ 客户端行的身份字段是 `accountId`（`clientRow()` 的产物），不是 `id`。

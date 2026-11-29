@@ -54,6 +54,16 @@
 
 import { isExclusiveCreditPool, type CreditBalance } from './credits.js'
 import type { RotationStartTier } from './jet-hub-store.js'
+/**
+ * ★ 档位名的双向折算（2026-11-30 八档细分）：
+ * - `rotationStartTierOfRank`：元组 → 落盘名（写快照）
+ * - `rotationStartTierRank`：落盘名 → 元组（判「是否变差」）
+ *
+ * ⚠️ 两者都是**纯函数**、放在 `subagent-first-start.ts` 与 `jet-hub-store.ts`
+ *   （避免本文件反向依赖它们）。
+ */
+import { rotationStartTierOfRank } from './subagent-first-start.js'
+import { rotationStartTierRank } from './jet-hub-store.js'
 
 /**
  * 「临时积分」的时间窗口：距扣费截止不足 **15 天**的积分算临时（会很快作废），
@@ -857,6 +867,27 @@ export function rotateFromPreferred<T extends BuddyAccountBalance>(
     ...options.expiringFloor === undefined ? {} : { expiringFloor: options.expiringFloor },
   })
   const anchorRank = tierRankOf(startAccount)
+  /**
+   * ★★★ **八档元组（`tierRankOf` 的细分版）** —— 只给「起点是否掉档」的判据用（2026-11-30）。
+   *
+   * ## 为什么不能直接把 `tierRankOf` 改成元组
+   *
+   * `tierRankOf` 有**三个**下游，其中两个必须保持扁平：
+   *
+   * | 下游 | 要求 |
+   * |---|---|
+   * | `:963` 按档分组（`byRank.get(rank)`）| 扁平数字（Map 键）|
+   * | `:1009` 档间排序 `tierRankOf(a) - tierRankOf(b)` | 扁平数字（元组相减 = `NaN`）|
+   * | **本处：起点掉档判据** | **元组**（要能分辨一档/二档）|
+   *
+   * ⇒ 新增本条腿，**共用同一份 floor 口径**，只影响判据那一格。
+   */
+  const tierTupleOf = (account: T): BuddyTierRank => buddyTierRank(account, {
+    allowPermanent: true,
+    ...options.imminentFloor === undefined ? {} : { imminentFloor: options.imminentFloor },
+    ...options.expiringFloor === undefined ? {} : { expiringFloor: options.expiringFloor },
+    ...options.longTermFloor === undefined ? {} : { longTermFloor: options.longTermFloor },
+  })
 
   /**
    * ★★★★ **S6：起点只在「还持有选定那一档」时占首位**（2026-11-20，第四次修订）。
@@ -879,15 +910,38 @@ export function rotateFromPreferred<T extends BuddyAccountBalance>(
    * S5 规则是「起点绝对第一，只要可用」⇒ 起点临期烧完后落到「短期」档
    * （**仍然可用**）⇒ 永远占第一位 ⇒ 继续烧自己的短期/永久。
    *
-   * ## 判据（这是本版全部逻辑）
+   /**
+   * ## ★★★ 判据（2026-11-30 三改：从「等值」改为「是否变差」）
+   *
+   * 用户原话（连续三次确认，最终版）：
+   *
+   * > 「起点绝对第一这个还是有效的，但是前提是**选择它时它是什么档位的，
+   * >   就使用它的档位**」
+   * >
+   * > 「选择时无论这个起点帐号是临期一档还是临期二档，都优先用它，
+   * >   但是**如果它是从临期一档掉入临期二档，那就算掉档**」
+   * >
+   * > 「**掉档是指档位变差，也就是优先级变差，如果优先级变好，则还占首位**」
    *
    * ```
-   * 起点当前档位 == 用户选定它时的档位  ⇒  起点绝对第一（S5 行为）
-   * 不等（= 那一档已烧完，档位下降）    ⇒  交出首位，回到档位排序
+   * 现在档位 <= 选定时档位（不变 / 变好）  ⇒  起点绝对第一（S5 行为）
+   * 现在档位  > 选定时档位（变差）          ⇒  交出首位，回到八档 + 位次排序
    * ```
    *
    * ⚠️ `tierAtSelection` 必须是**落盘的快照**，不能实时算 ——
    *    实时算等于「当前 == 当前」，恒成立，bug 依旧（见 `RotationStartTier` 注释）。
+   *
+   * ## ⚠️⚠️ 为什么三处都必须用**八档元组**
+   *
+   * 旧实现三处全是**扁平档**（`'imminent' | 'expiring' | 'permanent'`）：
+   *
+   * | 号（临期 4.18 / 阈值 5）| 八档（真实）| 扁平档（旧口径）|
+   * |---|---|---|
+   * | 起点 | 临期**二档** `[0,1]` | **`expiring`（短期）** ← 链式降级 |
+   *
+   * ⇒ 「临期一档 → 临期二档」这个**明确的变差**被压成「临期 → 短期」，
+   *   而「选定时二档 → 现在二档」也可能被判成「变了」。
+   *   用户要的细分粒度**在这条链路上完全丢失**。
    *
    * ## ⚠️ 2026-11-20 二改：不再有「无快照回落 S5」
    *
@@ -897,19 +951,23 @@ export function rotateFromPreferred<T extends BuddyAccountBalance>(
    * 那个回落会让老数据继续踩本 bug，正是要消除的行为。
    */
   const tierAtSelection = options.rotationStartTier
-  const tierNow = ((): RotationStartTier | undefined => {
-    const rank = tierRankOf(startAccount)
-    if (rank === BUDDY_BALANCE_TIER.imminent) return 'imminent'
-    if (rank === BUDDY_BALANCE_TIER.expiring) return 'expiring'
-    if (rank === BUDDY_BALANCE_TIER.permanent) return 'permanent'
-    return undefined
-  })()
+  /** 起点**此刻**的八档位（元组）。**必须**用 `tierTupleOf` 而不是扁平 `tierRankOf`。 */
+  const rankNow = tierTupleOf(startAccount)
+  const tierNow = rotationStartTierOfRank(rankNow)
   /**
    * ⚠️ `tierAtSelection === undefined` 只可能来自**直接调用本函数的测试/内部代码**
    *（生产链路由 `sanitizePreferredRotation` 保证有值）。那种情况按「档位已变」处理
    * ⇒ 起点交出首位。**不回落 S5** —— 那会让缺陷复现。
+   *
+   * ★ **判据 = 字典序比较**（`<=` 才算仍持有）：
+   * - 相等 ⇒ 仍持有；
+   * - 现在更小（优先级更好，如用户充值了）⇒ **仍持有**（2026-11-30 修）；
+   * - 现在更大（变差）⇒ 交出首位。
    */
-  const tierStillHeld = tierAtSelection !== undefined && tierNow === tierAtSelection
+  const selRank = rotationStartTierRank(tierAtSelection)
+  const tierStillHeld = selRank !== undefined
+    && rankNow !== undefined
+    && (rankNow[0] < selRank[0] || (rankNow[0] === selRank[0] && rankNow[1] <= selRank[1]))
 
   /**
    * ★★★ **`pinnedFirst`：无视档位变化的「绝对第一」**（2026-11-23）。
@@ -931,13 +989,39 @@ export function rotateFromPreferred<T extends BuddyAccountBalance>(
   const pinnedHeld = options.pinnedFirst === true
 
   // 按档分组（保持组内原序）
-  const byRank = new Map<number, T[]>()
+  /**
+   * ★★★ **分组键改用八档元组**（2026-11-30 修，与前端口径同源）。
+   *
+   * ## 缺陷（用户真实数据实测）
+   *
+   * 阈值「临期 < 5」下：
+   *
+   * | 位次 | 临期 | 八档（正确）| 扁平档（旧分组键）|
+   * |---|---|---|---|
+   * | 6 | 27.63 | 临期**一档** `[0,0]` | 0（临期）|
+   * | 3 | 3.82 | 临期**二档** `[0,1]` | **1（短期）** ← 链式降级 |
+   * | 7（起点）| 4.18 | 临期**二档** `[0,1]` | **1（短期）** ← 链式降级 |
+   *
+   * ⇒ 起点（位次7）被归进「短期组」，同组还有位次1、2、5、8（真短期）
+   * ⇒ 起点之后的「档内循环」按传入序走 ⇒ 下一个是位次1，而不是位次3（同档）。
+   *
+   * 用户原话：「要**严格按照先档次再位次的顺序**来排列」。
+   *
+   * ## 为什么键用字符串而不是数组
+   *
+   * `Map` 用数组做键时 `===` 恒假（引用比较）⇒ **每个号自成一档**，
+   * 起点分支的「档内循环」直接失效。⇒ 用 `"0,1"` 字符串键，排序时再拆回数字。
+   */
+  const rankKeyOf = (account: T): string => tierTupleOf(account).join(',')
+  const byRank = new Map<string, T[]>()
   for (const account of ranked) {
-    const rank = tierRankOf(account)
-    const group = byRank.get(rank)
-    if (group === undefined) byRank.set(rank, [account])
+    const key = rankKeyOf(account)
+    const group = byRank.get(key)
+    if (group === undefined) byRank.set(key, [account])
     else group.push(account)
   }
+  /** 起点所在档的**分组键**（不是扁平数字）。 */
+  const anchorRankKey = rankKeyOf(startAccount)
 
   /**
    * ★ **S6 交出首位后的排序**：从起点开始按池序循环，再按档位稳定排序。
@@ -969,24 +1053,108 @@ export function rotateFromPreferred<T extends BuddyAccountBalance>(
 
   if (!tierStillHeld && !pinnedHeld) {
     /**
-     * 起点已降档 ⇒ 交出首位。
+     * ★★★ **起点已掉档 ⇒ 交出首位 = 严格按「八档 → 位次」重排**（2026-11-30 修）。
      *
-     * ⚠️ `pinnedHeld` 时**不进本分支**：那是「固定帐号」语义，
-     * 要求无视档位变化恒排第一（见 `pinnedHeld` 的注释）。
+     * ## ⚠️ 旧实现错在哪
      *
-     * ⚠️ 排序必须**稳定**（`Array.prototype.sort` 在 ES2019+ 稳定），
-     * 且比较器只比档位、不掺下标 —— 这样同档内保持 `rotatedByPoolOrder`
-     * 的相对序（即「从起点往后数」的循环）。
+     * 旧代码是「**从起点开始按池序循环** → 再按**扁平档**稳定排序」：
+     *
+     * ```
+     * 用户数据（阈值 临期<5，起点 位次7 掉档）：
+     *   旧：6 → 7 → 8 → 1 → 2 → 3 → 5 → 4     🔴 位次7 还夹在第 2 位
+     *   新：6 → 3 → 7 → 8 → 1 → 2 → 5 → 4     ✅ 严格按档 + 位次
+     * ```
+     *
+     * 两个原因：
+     * 1. **池序循环**让起点仍排在「它原本位置附近」，而不是回到档位排序；
+     * 2. **扁平档**把「临期二档」（位次3、7）与「短期档」混成同一个键。
+     *
+     * ## 用户原话
+     *
+     * > 「当它掉档后，那就**按照排序来**交出首位」
+     * > 「要**严格按照先档次再位次的顺序**来排列」
+     *
+     * ## ★★★ 2026-11-30 二次修正：掉档后**起点仍是所在档的循环起点**
+     *
+     * 用户第三次澄清（原话）：
+     *
+     * > 「起点所在档，起点是一个档次内的起点，**以它为循环起点**」
+     * >
+     * > 「以图片为例，我希望的顺序是 **3 6 7 8 1 2 5 4**，其中 **7 8 1 2 5** 这样排序
+     * >   是因为短期档次还是要**以 7 为起点循环**，7 后面就是 8，然后才循环回到 1 2」
+     *
+     * ### 我前一版错在哪
+     *
+     * 前一版把掉档后的起点当**普通号**（完全按位次）：
+     *
+     * ```
+     * 短期档 [1,2,5,7,8] 按位次 ⇒ 1 → 2 → 5 → 7 → 8   🔴 起点淹没在中间
+     * ```
+     *
+     * 用户要的是**以起点为循环起点**：
+     *
+     * ```
+     * 短期档 [1,2,5,7,8] 从 7 开始绕 ⇒ 7 → 8 → 1 → 2 → 5   ✅
+     * ```
+     *
+     * ⇒ **起点永远是「它所在档的循环起点」**，只是掉档后不再**整表**第一。
+     *
+     * | 情形 | 起点位置 | 起点所在档的组内顺序 |
+     * |---|---|---|
+     * | 没掉档（不变/变好）| **整表第一** | 起点之后循环，绕回档首至起点之前 |
+     * | **掉档**（变差）| 按档序（更高档整档在前）| **以起点为循环起点**（起点、其后、绕回档首）|
      */
-    return [...rotatedByPoolOrder].sort(
-      (a, b) => tierRankOf(a) - tierRankOf(b),
-    )
+    void rotatedByPoolOrder
+    {
+      /** 按八档 + 位次先排出「无起点」的基准序。 */
+      const base = [...ranked]
+        .map((account, index) => ({ account, index, rank: tierTupleOf(account) }))
+        .sort((a, b) => compareBuddyTierRank(a.rank, b.rank) || (a.index - b.index))
+        .map((entry) => entry.account)
+      /**
+       * 再按「起点所在档 = 循环起点」重排：
+       * 逐个档处理，起点所在档从起点处切开并前置。
+       */
+      const keyRank = (key: string): number[] => key.split(',').map(Number)
+      const grouped = new Map<string, T[]>()
+      for (const account of base) {
+        const key = rankKeyOf(account)
+        const list = grouped.get(key)
+        if (list === undefined) grouped.set(key, [account])
+        else list.push(account)
+      }
+      const orderedKeys = [...grouped.keys()].sort((a, b) => {
+        const x = keyRank(a)
+        const y = keyRank(b)
+        return ((x[0] ?? 0) - (y[0] ?? 0)) || ((x[1] ?? 0) - (y[1] ?? 0))
+      })
+      const out: T[] = []
+      for (const key of orderedKeys) {
+        const group = grouped.get(key)!
+        if (key !== anchorRankKey) {
+          out.push(...group)
+          continue
+        }
+        /** ★ 起点所在档：**以起点为循环起点**（起点 → 其后 → 绕回档首）。 */
+        const posInTier = group.findIndex((a) => a.id === startAccount.id)
+        out.push(...(posInTier >= 0
+          ? [...group.slice(posInTier), ...group.slice(0, posInTier)]
+          : group))
+      }
+      return out
+    }
   }
 
   const result: T[] = [startAccount]
-  for (const rank of [...byRank.keys()].sort((a, b) => a - b)) {
+  const keyRank = (key: string): number[] => key.split(',').map(Number)
+  const sortedKeys = [...byRank.keys()].sort((a, b) => {
+    const x = keyRank(a)
+    const y = keyRank(b)
+    return ((x[0] ?? 0) - (y[0] ?? 0)) || ((x[1] ?? 0) - (y[1] ?? 0))
+  })
+  for (const rank of sortedKeys) {
     const group = byRank.get(rank)!
-    if (rank !== anchorRank) {
+    if (rank !== anchorRankKey) {
       // 其他档：整档原样（组内已排除起点？不 —— 起点只在 anchorRank 组里）
       result.push(...group)
       continue
@@ -998,8 +1166,9 @@ export function rotateFromPreferred<T extends BuddyAccountBalance>(
       : group
     result.push(...ordered)
   }
-  // ⚠️ `anchorTier` 只为可读性保留（真正的分组边界用 tierRankOf，见上方说明）
+  // ⚠️ `anchorTier` / `anchorRank` 只为可读性保留（真正的分组边界用 rankKeyOf）
   void anchorTier
+  void anchorRank
   return result
 }
 

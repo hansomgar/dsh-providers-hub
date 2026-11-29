@@ -351,7 +351,7 @@ export function supportsRotation(provider) {
 const ROTATION_REASON_TEXT = Object.freeze({
   'policy-blocked': '该账号被上游限制（异常行为）—— 需在面板「重置」后才能恢复',
   'rate-limited': '该账号在当前模型下被限流 —— 等解禁或换账号',
-  'no-expiring': '该账号没有「临期窗口内」到期的积分，而「锁定永久积分」已开启 —— 只会消耗永久积分，故跳过',
+  'no-expiring': '该账号没有「临期窗口内」到期的积分，而「锁定长期积分」已开启 —— 只会消耗长期/永久积分，故跳过',
 });
 
 /**
@@ -1612,7 +1612,7 @@ function UsageBadgeActive(props) {
         className: 'dim-jh-badgeReading',
         title: [
           `可用 ${availableReadingText}积分 / 总 ${view.reading}`,
-          '可用 = 短期 + 临期（锁定永久积分模式下只会消耗这两档）',
+          '可用 = 短期 + 临期（锁定长期积分模式下只会消耗这两档）',
           '不含：永久、长期、已过期',
           '未锁定时可用即等于总计，故不单独显示',
         ].join('\n'),
@@ -3174,7 +3174,7 @@ function UsageBadgeActive(props) {
               ? (quotaGroup === undefined ? '本渠道所有账号的可累加余额合计' : sum)
               : [
                 `可用 ${availableText}积分 / 总 ${sum}`,
-                '可用 = 短期 + 临期（锁定永久积分模式下只会消耗这两档）',
+                '可用 = 短期 + 临期（锁定长期积分模式下只会消耗这两档）',
                 '不含：永久、长期、已过期',
                 '未锁定时可用即等于总计，故不单独显示',
               ].join('\n'),

@@ -107,6 +107,16 @@ function makeEnv() {
      * - **子代理 → 恒 `undefined`**（没人能给它设起点）
      */
     preferredRotationFor: (_p, sid) => (sid === PARENT ? 'acc-imm1' : undefined),
+    /**
+     * ★★★ **2026-11-30 新增：起点档位快照**（生产链路由 `sanitizePreferredRotation`
+     * 保证有值，`credential-resolver` 用它判「起点是否掉档」）。
+     *
+     * ⚠️ 不提供它 ⇒ 按新规则「无快照 = 档位已变」⇒ **起点永远不占首位**
+     * ⇒ 本条「主代理用自己的起点」会拿到档内下一个号（RI2）而不是 RI1。
+     *
+     * `acc-imm1` 的余额是临期（`RI1` 那条包）⇒ 快照 `'imminent1'`。
+     */
+    rotationStartTierFor: (_p, sid) => (sid === PARENT ? 'imminent1' : undefined),
     subagentRotationFor: () => ({ startMode: 'sequence' }),
     /**
      * ⚠️ **必须让分配记录有 slot**，否则策略分支不进入。

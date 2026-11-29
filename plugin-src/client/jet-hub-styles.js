@@ -1647,6 +1647,31 @@ col.dim-jh-ledgerColAccount { width: 12.68%; }
  * 单个输入行：色点 + 标签 + 输入框 + 单位 + 覆盖徽标，**全部同一行**。
  * ⚠️ flex-wrap: nowrap：徽标掉到下一行会让两行的对齐关系变乱
  *    （用户要求「在红色框里面分别用红色和黄色写明覆盖多少个帐号」= 紧贴输入）。
+ *
+ * ★★★ **2026-11-30 改为三列栅格**（用户报障：长期行的阈值框与上面两行对不齐）
+ *
+ * ## 缺陷形态
+ *
+ * 改前是 flex，元素顺序 [色点][标签][天数框][天][剩余<][阈值框][积分][徽标]。
+ * 长期档**没有天数框和「天」**（hideDays）⇒ 它少了 52+5+11 = **68px**
+ * ⇒ 阈值框整体**左偏 68px**，与上面两行的阈值框不在同一列。
+ *
+ * ## 修法：三列栅格
+ *
+ * | 列 | 宽度 | 内容 |
+ * |---|---|---|
+ * | 列1 | 92px | 色点 + 标签 |
+ * | 列2 | 73px | 天数框+天 / **锁定按钮**（居中，实测两者都 68px 宽 ⇒ 逐像素重合）|
+ * | 列3 | 1fr | 剩余< + 阈值框 + 积分 + 覆盖徽标 |
+ *
+ * ⚠️ **列2 必须够宽容纳 68px 内容 + 居中余量**：实测天数组合（52+5+11）自身宽
+ *    **68px**，列宽取 73px ⇒ 居中后左右各 2.5px 余量，视觉不贴边。
+ *
+ * ⚠️ **列1 取 92px**：最长标签「锁定长期积分」6 字（约 69px）+ 色点 8px + gap 7px
+ *    ≈ 84px，留 8px 余量。
+ *
+ * ⚠️ **不能整行换行**（flex-wrap 时代的要求仍适用）：三列都在一行内，
+ *    列3 的 min-width: 0 让它可压缩，避免撑破弹窗宽度产生横向滚动条。
  */
 .dim-jh-windowField { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; }
 
@@ -1754,7 +1779,15 @@ col.dim-jh-ledgerColAccount { width: 12.68%; }
  * 定稿要求：**徽标降第二行，输入框不压缩**。
  * ⚠️ 不能改成「压缩输入框」—— 52px 已是「36500」的下限（内容区 38px），
  *   再压会把数字截断成「3650」，用户看不出自己设的是什么。 */
-.dim-jh-windowLabel { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; font-size: 11.5px; font-weight: 600; color: var(--dsw-alias-label-primary); }
+.dim-jh-windowLabel {
+  /* ★ 三列栅格（2026-11-30）：列1 标签 / 列2 天数框或锁定按钮 / 列3 阈值+徽标 */
+  display: grid;
+  grid-template-columns: 92px 73px minmax(0, 1fr);
+  align-items: center;
+  column-gap: 8px;
+  row-gap: 4px;
+  font-size: 11.5px; font-weight: 600; color: var(--dsw-alias-label-primary);
+}
 .dim-jh-windowDot { width: 8px; height: 8px; flex: none; border-radius: 999px; }
 .dim-jh-windowDot[data-tone="imminent"] { background: var(--dsw-alias-state-error-primary, #d93025); }
 .dim-jh-windowDot[data-tone="short"] { background: var(--dsw-alias-state-warn-primary, #b45309); }
@@ -1773,6 +1806,31 @@ col.dim-jh-ledgerColAccount { width: 12.68%; }
 .dim-jh-windowInputOff { border-style: dashed; color: var(--dsw-alias-label-tertiary); }
 .dim-jh-windowInputOff::placeholder { color: var(--dsw-alias-label-tertiary); opacity: .55; }
 .dim-jh-windowUnit { flex: none; font-size: 11px; color: var(--dsw-alias-label-tertiary); }
+/**
+ * ★ 三列栅格的列容器（2026-11-30）
+ *
+ * | 类 | 所在列 | 说明 |
+ * |---|---|---|
+ * | .dim-jh-windowTag | 列1 | 色点 + 标签，min-width: 0 允许长标签压缩 |
+ * | .dim-jh-windowDays | 列2 | 天数框 + 「天」，**居中** |
+ * | .dim-jh-windowFloor | 列3 | 剩余< + 阈值框 + 积分 + 徽标，min-width: 0 防撑破 |
+ *
+ * ⚠️ min-width: 0 是关键：grid 子项默认 min-width: auto，
+ *    内容宽时会**顶破列宽** ⇒ 弹窗出现横向滚动条（用户明确要求不许有）。
+ */
+.dim-jh-windowTag { display: inline-flex; align-items: center; gap: 7px; min-width: 0; }
+.dim-jh-windowTag > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dim-jh-windowDays { display: inline-flex; align-items: center; gap: 5px; justify-self: center; }
+.dim-jh-windowFloor { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+/**
+ * ★★★ **阈值框专用加宽**（2026-11-30 用户要求）
+ *
+ * 52px → **68px**：5 位数（如 36500）在 52px 下会被切掉最后一位。
+ *
+ * ⚠️ **天数框保持 52px**（它最多 5 位、且要留给「天」字），故**不共用**这个类 ——
+ *    两者共用 .dim-jh-windowInput 的边框/圆角/字号，只宽度不同。
+ */
+.dim-jh-windowInputFloor { width: 68px; }
 /* ★★★ 2026-11-27：覆盖徽标**紧跟阈值**，不再靠右。
  * 定稿实测：margin-left 用 auto 会把它推到整行最右（v4），
  * 而用户要求「紧跟阈值」（v5）⇒ 固定 4px。
@@ -1780,6 +1838,42 @@ col.dim-jh-ledgerColAccount { width: 12.68%; }
  *   用户会以为是「整行总数」而不是「这一档的覆盖数」。 */
 .dim-jh-windowCover { flex: none; display: inline-flex; align-items: center; gap: 3px; margin-left: 4px; padding: 1px 8px; border-radius: 999px; font-size: 10.5px; line-height: 1.7; white-space: nowrap; }
 .dim-jh-windowCover b { font-weight: 700; font-variant-numeric: tabular-nums; }
+/**
+ * ★★★ **锁定长期积分按钮**（2026-11-30 从账户卡片搬进本弹窗的列2）
+ *
+ * ## 为什么宽度写死 68px 而不是 100%
+ *
+ * 用户要求「按钮右边跟天字的右边对齐」+「列2 居中对齐」。
+ * 实测（headless 量的真实像素）：
+ *
+ * | 元素 | left | right | width |
+ * |---|---|---|---|
+ * | 天数组合（52 框 + 5 gap + 11「天」）| 159.5 | 227.5 | **68** |
+ * | 按钮（100% = 列宽 73）| 157 | 230 | 73 🔴 左右各多 2.5px |
+ * | **按钮（68px + 居中）** | **159.5** | **227.5** | **68** ✅ |
+ *
+ * ⇒ **68px + justify-self: center** 与天数组合**逐像素重合**（三行 L/R/W 全一致）。
+ *
+ * ⚠️ **不能用 100%**：那是列宽（73px），比天数组合宽 5px。
+ * ⚠️ text-overflow: ellipsis：按钮文字会在「点击锁定 / 已锁定 / 处理中…」之间变，
+ *    68px 放得下 4 字，但窄字体环境下兜底，避免撑出列2。
+ */
+.dim-jh-lockBtn {
+  display: flex; align-items: center; justify-content: center;
+  justify-self: center;
+  width: 68px; box-sizing: border-box;
+  height: 24px; padding: 0 4px;
+  border: .5px solid var(--dsw-alias-border-l2); border-radius: 6px;
+  background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-primary);
+  font: inherit; font-weight: 600; cursor: pointer;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.dim-jh-lockBtn[data-kind="primary"] {
+  border-color: var(--dsw-alias-brand-primary);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 16%, transparent);
+  color: var(--dsw-alias-brand-primary);
+}
+.dim-jh-lockBtn:disabled { opacity: .6; cursor: default; }
 .dim-jh-windowCover[data-tone="imminent"] { color: var(--dsw-alias-state-error-primary, #d93025); background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #d93025) 12%, transparent); border: .5px solid color-mix(in srgb, var(--dsw-alias-state-error-primary, #d93025) 25%, transparent); }
 .dim-jh-windowCover[data-tone="short"] { color: var(--dsw-alias-state-warn-primary, #b45309); background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #b45309) 12%, transparent); border: .5px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary, #b45309) 25%, transparent); }
 .dim-jh-windowHint { padding-left: 15px; font-size: 10px; line-height: 1.6; color: var(--dsw-alias-label-tertiary); }
@@ -2240,13 +2334,13 @@ col.dim-jh-ledgerColAccount { width: 12.68%; }
 /* ⚠️ 2026-11-18：right: 0（右对齐）→ left: 0（左对齐胶囊，用户要求）。
  * 居中后右侧必然溢出（胶囊贴输入区最右）⇒ 由 useLayoutEffect 做视口收敛。
  * ⚠️ 必须与内联的 POPOVER_ANCHOR_STYLE 逐字对拍：两处任一处写反都会错位。 */
-.dim-jh-badgePop { position: absolute; bottom: calc(100% + 8px); left: 50%; right: auto; transform: translateX(-50%); z-index: 40; width: 530px; max-width: min(530px, 92vw); max-height: 58vh; overflow-y: auto; display: flex; flex-direction: column; padding: 9px 10px 10px; border: .5px solid var(--dsw-alias-border-l2); border-radius: 11px; background: var(--dsw-alias-bg-layer-1); box-shadow: 0 1px 2px rgba(0, 0, 0, .06), 0 8px 24px rgba(0, 0, 0, .14); text-align: left; white-space: normal; }
+.dim-jh-badgePop { position: absolute; bottom: calc(100% + 8px); left: 50%; right: auto; transform: translateX(-50%); z-index: 40; width: 535px; max-width: min(535px, 92vw); max-height: 58vh; overflow-y: auto; display: flex; flex-direction: column; padding: 9px 10px 10px; border: .5px solid var(--dsw-alias-border-l2); border-radius: 11px; background: var(--dsw-alias-bg-layer-1); box-shadow: 0 1px 2px rgba(0, 0, 0, .06), 0 8px 24px rgba(0, 0, 0, .14); text-align: left; white-space: normal; }
 /* 窄屏时徽标只留状态点，弹窗也随之收窄（否则它会盖住模型选择器）。
  * 宽度写 min() 而非媒体查询覆盖：弹窗是 absolute，媒体查询命中时按钮虽已
  * 收窄，但弹窗仍按 400px 渲染会显得与触发点不匹配。
  * ⚠️ 窄屏降到 300px（原 220px）：四段分档在 220px 里必然换行 ⇒ 每个账号多一行
  *    ⇒ 高度暴涨。宁可窄屏也保留 300px 的单行能力，超出部分由 86vw/76vw 兜底。 */
-@media (max-width: 720px) { .dim-jh-badgePop { width: 400px; max-width: min(400px, 88vw); } }
+@media (max-width: 720px) { .dim-jh-badgePop { width: 405px; max-width: min(405px, 88vw); } }
 .dim-jh-badgeHead { display: flex; align-items: center; gap: 5px; padding-bottom: 7px; }
 .dim-jh-badgeTitle { flex: none; max-width: 118px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; font-weight: 600; color: var(--dsw-alias-label-primary); }
 .dim-jh-badgeAt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; color: var(--dsw-alias-label-tertiary); font-variant-numeric: tabular-nums; }
@@ -2465,20 +2559,25 @@ col.dim-jh-ledgerColAccount { width: 12.68%; }
 .dim-jh-badgeColId {
   display: inline-block;
   box-sizing: border-box;
-  /* ★ 2026-11-18 用户定稿：本列 170px + 弹窗 530px。
+  /* ★ 2026-11-30 用户要求：170 → **210px**（明细段右移 40px ≈ 3.3 个汉字）。
+  
+     ## 实测依据（headless 真实 DOM，弹窗 535px 不变）
      
-     依据（12px 字号实测）：
-       「位次 1 · 」前缀              = 41.0px
-       「康娣 戚（无短临积分）」名字    = 123.6px
-       ⇒ 完整标签「位次 1 · 康娣 戚（无短临积分）」= 168.1px
-       ⇒ 170px 列宽可**完整显示**「（无短临积分）」这 5 个字（余量 1.9px）。
+     | 位次列 | 最长行需求 | 内宽 | 余量 | 行溢出 | 位次列被截断 | 明细左端 |
+     |---|---|---|---|---|---|---|
+     | 170px（改前）| 431.6px | 535px | 103.4px | 0/8 | 🔴 **1/8** | 198.2px |
+     | **210px（改后）**| 471.6px | 535px | **63.4px** | 0/8 | ✅ **0/8** | **238.2px** |
      
-     尾段最大需求（总+长/短/临+点号）= 336.2px，
-     弹窗内宽 530 − 21 = 509px ⇒ 170 + 336.2 = 506.2px ≤ 509px ✅
-     （500px 时会差 25.3px、那 5 个字必被截断 —— 这就是加宽到 530 的原因）
+     ⇒ **顺带修好了一个既有缺陷**：170px 时
+     「位次 4 · 134****6411（无短临积分）」这行**被省略号截断**
+     （需要 173px+，而列宽只有 170px）；210px 后完整显示。
      
-     ⚠️ 宽度与字号强耦合：改字号必须重算本值（12px→336px 尾段，11px→318px）。 */
-  width: 170px;
+     ## ⚠️ 旧的「170px 推导」已过时，别据此改回
+     
+     下方保留的是 2026-11-18 的原始测算（尾段 336.2px）。那个数字是**当时**的
+     最长明细；实测现在最长行只需 261.6px 明细宽 ⇒ 有大量余量。
+     ⇒ 若将来明细变长（如加了新字段），**重新实测**而不是套用这里的旧值。 */
+  width: 210px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

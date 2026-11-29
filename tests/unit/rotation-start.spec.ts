@@ -254,21 +254,34 @@ describe('★★ 起点被封禁 / 被限流（不在候选集里）⇒ 循环�
   const candidates = [mk('a', 100, 0), mk('c', 100, 0), mk('e', 100, 0)]
 
   it('★ 选被封禁的 b ⇒ 从 c 开始（而不是回落默认的 a）', () => {
-    const out = rotateFromPreferred(candidates, { rotationStartId: 'b', enabledAccountIds: pool })
+    const out = rotateFromPreferred(candidates, {
+      rotationStartId: 'b',
+      enabledAccountIds: pool,
+      // ⚠️ 2026-11-30：起点占首位必须有快照（否则按「已掉档」交出）。
+      rotationStartTier: 'expiring1',
+    })
     // 错的实现（找不到就原样）会得到 ['a', 'c', 'e'] —— 正是用户想避开的。
     // S4：锚点 = c（同档内循环）⇒ 候选 [a, c, e] 全同档 ⇒ c → e → a
     expect(ids(out), 'S4：c 开始循环').toEqual(['c', 'e', 'a'])
   })
 
   it('选被封禁的 d ⇒ 从 e 开始', () => {
-    const out = rotateFromPreferred(candidates, { rotationStartId: 'd', enabledAccountIds: pool })
+    const out = rotateFromPreferred(candidates, {
+      rotationStartId: 'd',
+      enabledAccountIds: pool,
+      rotationStartTier: 'expiring1',
+    })
     // S4：锚点 = e，全同档 ⇒ e → a → c
     expect(ids(out), 'S4：e 开始循环').toEqual(['e', 'a', 'c'])
   })
 
   it('起点在候选里 ⇒ 仍按候选直接命中（本修法不改变既有语义）', () => {
-    const out = rotateFromPreferred(candidates, { rotationStartId: 'e', enabledAccountIds: pool })
-    // e 本就在候选末位 ⇒ S2 提到最前
+    const out = rotateFromPreferred(candidates, {
+      rotationStartId: 'e',
+      enabledAccountIds: pool,
+      rotationStartTier: 'expiring1',
+    })
+    // e 本就在候选末位 ⇒ S5 提到最前
     expect(ids(out)).toEqual(['e', 'a', 'c'])
   })
 
@@ -284,7 +297,11 @@ describe('★★ 起点被封禁 / 被限流（不在候选集里）⇒ 循环�
 
   it('★ 起点之后那个候选也不可用 ⇒ 继续向后绕（跳过 none 档）', () => {
     const mixed = [mk('a', 100, 0), mk('c', 0, 0), mk('e', 100, 0)]
-    const out = rotateFromPreferred(mixed, { rotationStartId: 'b', enabledAccountIds: pool })
+    const out = rotateFromPreferred(mixed, {
+      rotationStartId: 'b',
+      enabledAccountIds: pool,
+      rotationStartTier: 'expiring1',
+    })
     // b 不在候选 ⇒ 从「池位次 ≥ 1」的第一个候选 c 起；c 是 none 档 ⇒ 继续到 e
     expect(ids(out)).toEqual(['e', 'a', 'c'])
   })

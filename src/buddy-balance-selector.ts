@@ -540,11 +540,109 @@ export class BuddyBalanceSelector<
        *    但要彻底对齐需把 `buddy-balance-rank.ts` 的 `tierRankOf` / `tierNow`
        *    一并改成元组 —— 那是同一批改动，不应只改本条腿。
        */
-      return buddyBalanceTier(entry, {
+      const flat = buddyBalanceTier(entry, {
         allowPermanent,
         imminentFloor: resolved.imminentFloor,
         expiringFloor: resolved.expiringFloor,
       })
+      /**
+       * ★★★ **「锁定 + 长期二档」这一格必须用元组复核**（2026-11-30 实测修）。
+       *
+       * ## 缺陷（实机验出来的，不是推测）
+       *
+       * ```
+       * 号 D：长期 50，longTermFloor=100，锁定
+       *   select()               ⇒ ok，选中 D        ← 主代理会真的烧它
+       *   cachedTierOf(D,false)  ⇒ 3 (none)          🔴 子代理看不到它
+       * ```
+       *
+       * ⇒ 子代理的 `bestTierAnchorId` / `sameTierAsMainStart` 把 D 滤掉
+       * ⇒ **只有「长期二档」可用的渠道，子代理永远选不到号**（报「没有可用账号」）。
+       * 而用户定案明确：**长期二档锁定后仍可用**。
+       *
+       * ## 为什么只在这一格切元组（不能整条腿都换）
+       *
+       * 上面那段注释解释了：整条腿改用元组会让落盘快照与 `tierNow` 分叉
+       * ⇒ `tierStillHeld` 恒假 ⇒ 起点永远提前交出首位。那更严重。
+       *
+       * ⇒ **只在「扁平档已判 `none`」时复核**：
+       * - 正常路径（扁平档可用）**逐字节不变**；
+       * - 被判 `none` 的号原本就不参与起点比对 ⇒ 改它的返回值不破坏那条不变式。
+       */
+      if (flat === BUDDY_BALANCE_TIER.none) {
+        const rank = buddyTierRank(
+          {
+            expiringBalance: entry.expiringBalance,
+            imminentBalance: entry.imminentBalance,
+            longTermBalance: entry.longTermBalance,
+            permanentBalance: entry.permanentBalance,
+          },
+          {
+            allowPermanent,
+            imminentFloor: resolved.imminentFloor,
+            expiringFloor: resolved.expiringFloor,
+            longTermFloor: resolved.longTermFloor,
+          },
+        )
+        /** 元组判「可用」⇒ 折算成四档数字（`sub=1` 的二档仍属该 tier）。 */
+        if (rank[0] !== BUDDY_BALANCE_TIER.none) return rank[0]
+      }
+      return flat
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * ★★★ **缓存命中时的八档档位（元组）**（2026-11-30 新增）。
+   *
+   * ## 为什么需要它（`cachedTierOf` 不够）
+   *
+   * `cachedTierOf` 刻意返回**扁平档**（与 `classify` 的 `entry.tier` /
+   * `rotateFromPreferred` 的 `tierNow` 同源，理由见那里的长注释）。
+   * 但「轮换起点档位快照」必须能表达**子档**：
+   *
+   * | 用户规则 | 需要的精度 |
+   * |---|---|
+   * | 起点选定时绝对第一 | 任意 |
+   * | **只有优先级变差才交出首位** | **必须区分一档/二档** |
+   *
+   * 扁平档把「临期二档」链式降级成 `expiring` ⇒ 与「临期一档」落成同一个值
+   * ⇒ 判不出「一档 → 二档」这个**明确的变差**。
+   *
+   * ⇒ 新增本条腿，**专供 `probeRotationStartTier` 写快照**。
+   *   它与 `cachedTierOf` **不是**同一语义的两种实现：
+   *   - `cachedTierOf`：扁平档，「这个号还能不能用 / 属于哪一大类」；
+   *   - `cachedTierRankOf`：八档元组，「这个号现在具体在第几档」。
+   *
+   * ⚠️ 两者**都必须**从同一份 `classify()` 产物算出（共用缓存），否则又分叉。
+   *
+   * @returns `[tier, sub]`；缓存未命中 / 解析失败 ⇒ `undefined`
+   */
+  cachedTierRankOf(
+    account: BuddyCandidateAccount,
+    allowPermanent: boolean,
+  ): readonly [number, number] | undefined {
+    try {
+      const cached = this.cache.get(account.id)
+      if (cached === undefined) return undefined
+      const now = this.deps.now?.() ?? Date.now()
+      const entry = this.classify(account.id, cached.source, now)
+      const resolved = this.resolvedWindow()
+      return buddyTierRank(
+        {
+          expiringBalance: entry.expiringBalance,
+          imminentBalance: entry.imminentBalance,
+          longTermBalance: entry.longTermBalance,
+          permanentBalance: entry.permanentBalance,
+        },
+        {
+          allowPermanent,
+          imminentFloor: resolved.imminentFloor,
+          expiringFloor: resolved.expiringFloor,
+          longTermFloor: resolved.longTermFloor,
+        },
+      )
     } catch {
       return undefined
     }

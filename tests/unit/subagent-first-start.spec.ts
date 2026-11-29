@@ -349,7 +349,7 @@ describe('T8：档位读取（缓存优先，冷启动回查）', () => {
       cachedTierOf: () => 0, // imminent
       balanceOf: async () => { balanceCalls += 1 },
     }
-    expect(await probeRotationStartTier(probe, 'acc-1')).toBe('imminent')
+    expect(await probeRotationStartTier(probe, 'acc-1')).toBe('imminent1')
     expect(balanceCalls, '★★★ 命中缓存时**不得**回查上游').toBe(0)
   })
 
@@ -359,7 +359,7 @@ describe('T8：档位读取（缓存优先，冷启动回查）', () => {
       cachedTierOf: () => cached,
       balanceOf: async () => { cached = 1 }, // 回查后变成 expiring
     }
-    expect(await probeRotationStartTier(probe, 'acc-1')).toBe('expiring')
+    expect(await probeRotationStartTier(probe, 'acc-1')).toBe('expiring1')
   })
 
   it('★★★ 回查后仍读不到 ⇒ undefined（**不写盘**）', async () => {
@@ -375,8 +375,8 @@ describe('T8：档位读取（缓存优先，冷启动回查）', () => {
   })
 
   it('★★ tiers 枚举映射与后端同值', () => {
-    expect(rotationStartTierOfRank(0)).toBe('imminent')
-    expect(rotationStartTierOfRank(1)).toBe('expiring')
+    expect(rotationStartTierOfRank(0)).toBe('imminent1')
+    expect(rotationStartTierOfRank(1)).toBe('expiring1')
     expect(rotationStartTierOfRank(2)).toBe('permanent')
     expect(rotationStartTierOfRank(3)).toBeUndefined()
     expect(rotationStartTierOfRank(undefined)).toBeUndefined()

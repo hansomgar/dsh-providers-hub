@@ -310,25 +310,101 @@ export type CreditWindowMap = Record<string, CreditWindowSetting>
  *
  * 用户需求：「起点临期已耗尽、但还有短期/永久时，不再排第一，回归默认策略顺序」
  *
- * 判据是「**起点当前档位 == 用户选定它时的档位** ⇒ 才占首位」。
+ * 判据是「**起点当前档位是否比选定时更差** ⇒ 才交出首位」。
  * 若实时算（拿当前档位和当前档位比）**恒成立** ⇒ 那个 bug 依旧存在。
  * ⇒ 必须把「选它那一刻的档位」落盘。
  *
- * ⚠️ 档位只会**下降**（临期 → 短期 → 永久 → none），不会上升
- * （除非用户又充了积分），故「当前 < 选定时」就等于「那一档已烧完」。
+ * ## ★★★ 2026-11-30：扩成**八档细分** + 判据从「等值」改「变差」
+ *
+ * ### 用户原话（两次确认）
+ *
+ * > 「起点绝对第一这个还是有效的，但是前提是**选择它时它是什么档位的，
+ * >   就使用它的档位**。比如我选择位次7时，它是临期档的（**不区分临期一档和临期二档**），
+ * >   则肯定是优先使用它呀，然后当它使用临期积分后跌入临期二档
+ * >   （要注意，这里它在使用过程掉档了，不是我把它重新选择的）了，
+ * >   那么，肯定要先切换其他临期一档的帐号呀」
+ *
+ * > 「选择时无论这个起点帐号是临期一档还是临期二档，都优先用它，
+ * >   但是**如果它是从临期一档掉入临期二档，那就算掉档**」
+ *
+ * > 「掉档是指档位变差，也就是**优先级变差**，如果优先级变好，则还占首位」
+ *
+ * ### 两条规则（缺一不可）
+ *
+ * | 情形 | 起点位置 |
+ * |---|---|
+ * | 现在档位**不变** | **占首位** |
+ * | 现在档位**变好**（用户充值了）| **仍占首位** ← 2026-11-30 修：旧实现会错误地交出 |
+ * | 现在档位**变差** | **交出首位**，按八档 + 位次重排 |
+ *
+ * ### ⚠️ 为什么必须是**八档细分**而不是三个大类
+ *
+ * 旧值只有 `'imminent' | 'expiring' | 'permanent'` 三类 ⇒
+ * 「临期一档 → 临期二档」**看不出变化**，而用户明确要求它算掉档。
+ *
+ * ### ⚠️ 老数据兼容
+ *
+ * 升级用户的 `state.json` 里是三类旧值。若直接丢弃 ⇒ **静默丢用户数据**
+ *（本仓反复记录过）。⇒ 旧值继续可读，按「一档」解释：
+ *
+ * | 旧值 | 读作 |
+ * |---|---|
+ * | `'imminent'` | `'imminent1'`（宽松：把「临期」当成临期一档）|
+ * | `'expiring'` | `'expiring1'` |
+ * | `'permanent'` | `'permanent'`（永久不分子档，原样保留）|
  */
-export type RotationStartTier = 'imminent' | 'expiring' | 'permanent'
+export type RotationStartTier =
+  /* ── 八档细分（2026-11-30 起写入这些）── */
+  | 'imminent1' | 'imminent2'
+  | 'expiring1' | 'expiring2'
+  | 'permanent1' | 'permanent2'
+  /* ── 永久档：长期一/二档之外，还有「无到期日期」的真永久 ── */
+  | 'permanent'
+  /* ── 老数据（≤2026-11-29 落盘），读时按一档解释 ── */
+  | 'imminent' | 'expiring'
 
 /** {@link RotationStartTier} 的全部合法取值（校验用，避免手写枚举漂移）。 */
 export const ROTATION_START_TIERS: readonly RotationStartTier[] = Object.freeze([
+  'imminent1',
+  'imminent2',
+  'expiring1',
+  'expiring2',
+  'permanent1',
+  'permanent2',
+  'permanent',
+  // 老值：继续可读（写时不再产生）
   'imminent',
   'expiring',
-  'permanent',
 ])
 
 /** 判定任意值是否是合法档位（`sanitize` 与 RPC 校验共用同一份）。 */
 export function isRotationStartTier(value: unknown): value is RotationStartTier {
   return typeof value === 'string' && (ROTATION_START_TIERS as readonly string[]).includes(value)
+}
+
+/**
+ * ★★★ **把落盘的档位名折算成排序键 `[tier, sub]`**（2026-11-30）。
+ *
+ * 判据「是否变差」要比**八档元组**，而落盘是字符串 ⇒ 需要这一个折算点。
+ *
+ * ⚠️ **老值按「一档」解释**（见 {@link RotationStartTier} 的兼容表）：
+ * 这是**宽松**方向 —— 老用户若起点现在是二档，会被判成「变差」并交出首位。
+ * 那正是新规则期望的行为，且只影响一次（之后的写入就是精确值）。
+ *
+ * @returns 元组；非法值 `undefined`
+ */
+export function rotationStartTierRank(tier: RotationStartTier | undefined): [number, number] | undefined {
+  if (tier === undefined) return undefined
+  switch (tier) {
+    case 'imminent1': case 'imminent': return [0, 0]
+    case 'imminent2': return [0, 1]
+    case 'expiring1': case 'expiring': return [1, 0]
+    case 'expiring2': return [1, 1]
+    case 'permanent1': return [2, 0]
+    case 'permanent2': return [2, 1]
+    case 'permanent': return [2, 2]
+    default: return undefined
+  }
 }
 
 /**

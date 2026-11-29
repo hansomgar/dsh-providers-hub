@@ -1166,6 +1166,51 @@ export function rotationStartHint(tierOrRank) {
 }
 
 /**
+ * ★★★ **落盘档位名 → 八档排序键 `[tier, sub]`**（2026-11-30）。
+ *
+ * 与后端 `jet-hub-store.ts` 的 `rotationStartTierRank` **逐格同构**
+ *（`rotation-parity.spec.ts` 会跨侧对拍）。
+ *
+ * ## 为什么需要它
+ *
+ * 判据从「等值」改成了「**优先级变差**」（用户三次确认的规则）：
+ *
+ * ```
+ * rank(现在) <= rank(选定时)  ⇒ 起点占首位
+ * rank(现在)  > rank(选定时)  ⇒ 交出首位
+ * ```
+ *
+ * ⇒ 必须把**字符串**快照折算成可比大小的元组。
+ *
+ * ## ⚠️ 老值按「一档」解释（向后兼容）
+ *
+ * | 旧值（≤2026-11-29）| 读作 |
+ * |---|---|
+ * | `'imminent'` | `[0,0]`（临期一档，宽松）|
+ * | `'expiring'` | `[1,0]` |
+ * | `'permanent'` | `[2,2]`（真永久）|
+ *
+ * 宽松方向的后果：老用户若起点现在是二档 ⇒ 判成「变差」⇒ 交出首位。
+ * **那正是新规则期望的行为**，且只影响一次（之后写入的就是精确值）。
+ *
+ * @param {string|undefined} tier
+ * @returns {[number, number]|undefined} 元组；非法值 `undefined`
+ */
+export function rotationStartTierRank(tier) {
+  if (typeof tier !== 'string' || tier.length === 0) return undefined;
+  switch (tier) {
+    case 'imminent1': case 'imminent': return [CREDIT_ORDER_TIER.imminent, 0];
+    case 'imminent2': return [CREDIT_ORDER_TIER.imminent, 1];
+    case 'expiring1': case 'expiring': return [CREDIT_ORDER_TIER.expiring, 0];
+    case 'expiring2': return [CREDIT_ORDER_TIER.expiring, 1];
+    case 'permanent1': return [CREDIT_ORDER_TIER.permanent, 0];
+    case 'permanent2': return [CREDIT_ORDER_TIER.permanent, 1];
+    case 'permanent': return [CREDIT_ORDER_TIER.permanent, 2];
+    default: return undefined;
+  }
+}
+
+/**
  * 「已是二档」的补充说明（起点提示用）。
  *
  * ⚠️ 单独抽成常量而不是内联两遍：这句话出现在短期/长期两条分支里，
@@ -1221,11 +1266,59 @@ export function rotationTierShiftHint(selectionTier, currentTierOrRank) {
       : currentTier === CREDIT_ORDER_TIER.permanent
         ? 'permanent'
         : 'none';
-  if (nowTier === selectionTier) return null;
-  const rank = { imminent: 0, expiring: 1, permanent: 2, none: 3 };
-  const from = labelOf(selectionTier);
-  const to = labelOf(nowTier);
-  if (rank[nowTier] > rank[selectionTier]) {
+  /**
+   * ★★★ **判据 = 优先级是否变差**（2026-11-30，用户三次确认的规则）
+   *
+   * ```
+   * rank(现在) <= rank(选定时)  ⇒ 仍占首位
+   * rank(现在)  > rank(选定时)  ⇒ 已交出首位
+   * ```
+   *
+   * ⚠️ 旧实现判「**精确不等**」⇒ 升档（用户充值了）也提示「已交回队列」，
+   *   而 2026-11-30 起升档起点**仍占首位** ⇒ 文案必须跟着改，否则又说谎。
+   *
+   * 用户原话：「**如果优先级变好，则还占首位**」。
+   */
+  const selRank = rotationStartTierRank(selectionTier);
+  if (selRank === undefined) return null;
+  /**
+   * ⚠️ **老值 `'permanent'` 归一成 `[2,0]`**（不是 `[2,2]`）。
+   *
+   * ## 为什么（真 bug，实测抓到）
+   *
+   * 扁平档时代「长期/永久」只有 `permanent` 一个值，调用方传的 `currentTier`
+   * 也是扁平 `2` ⇒ `nowSub` 恒 0。若把老快照映射成 `[2,2]`，
+   * 则「扁平 2（sub=0） vs 老快照 [2,2]」会被判成「**变好**」⇒
+   * **凭空冒出一条「优先级更高」提示**（档位其实没变）。
+   *
+   * ⇒ `'permanent'` 按**大类**对齐到 `[2,0]`；精确的永久用 `'permanent2'` 表达。
+   */
+  const selNorm = selRank[0] === CREDIT_ORDER_TIER.permanent && selectionTier === 'permanent'
+    ? [CREDIT_ORDER_TIER.permanent, 0]
+    : selRank;
+  const nowSub = Array.isArray(currentTierOrRank) ? currentTierOrRank[1] : 0;
+  const nowRank = [currentTier, nowSub];
+  const worse = nowRank[0] > selNorm[0] || (nowRank[0] === selNorm[0] && nowRank[1] > selNorm[1]);
+  const better = nowRank[0] < selNorm[0] || (nowRank[0] === selNorm[0] && nowRank[1] < selNorm[1]);
+  if (!worse && !better) return null;
+  /**
+   * ★ **子档名**（一档/二档/永久）。
+   *
+   * ⚠️ `'permanent'` 这个**老值**要特别处理：它既是「长期/永久」的**大类名**
+   *（扁平档时代只有这一个值），也可能是八档里的 `[2,2]`「真永久」。
+   *
+   * ⇒ 判等时按**大类**比（见下面的 `nowSub` 归一），文案也统一说「永久」——
+   *   否则一个扁平入参 `2` + 老快照 `'permanent'` 会被判成「永久一档 ⇒ 永久」，
+   *   凭空冒出一条提示（真 bug，实测抓到）。
+   */
+  const subLabelOf = (tier, sub) => {
+    if (tier === 'none') return '不可用';
+    if (tier === 'permanent' && (sub === 2 || sub === 0)) return '永久';
+    return `${labelOf(tier)}${sub === 1 ? '二档' : '一档'}`;
+  };
+  const from = subLabelOf(selectionTier.replace(/\d$/, ''), /2$/.test(selectionTier) ? 1 : 0);
+  const to = subLabelOf(nowTier, nowSub);
+  if (worse) {
     /**
      * 降档：起点那一档烧完了。
      *
@@ -1247,7 +1340,7 @@ export function rotationTierShiftHint(selectionTier, currentTierOrRank) {
      * ⚠️ 不要为了「一行」删掉「已交回队列」—— 那是用户最需要知道的事实
      *（不解释会被当成 bug，本仓有用户把正确行为当缺陷报障的先例）。
      */
-    return `ℹ️ 起点「${from}」已用完，现剩「${to}」⇒ 已交回队列`;
+    return `ℹ️ 起点「${from}」已用完，现剩「${to}」⇒ 已位于该档循环起点`;
   }
   /**
    * 升档（用户又充了积分）。
@@ -1269,7 +1362,7 @@ export function rotationTierShiftHint(selectionTier, currentTierOrRank) {
    * 而且与降档那条（「已交回队列」）**互相矛盾** —— 恰是本 PR 要消灭的那类矛盾，
    * 只是换了个方向。
    */
-  return `ℹ️ 起点现有「${from}」积分（原为「${to}」）⇒ 已交回队列`;
+  return `ℹ️ 起点现升为「${to}」（原为「${from}」）⇒ 优先级更高，仍优先使用`;
 }
 
 /**
@@ -1714,6 +1807,41 @@ export function orderCreditRows(rows, options = {}) {
      */
     return backendOrderTier(split, true, imminentFloor, expiringFloor);
   };
+  /**
+   * ★★★ **分组专用的八档元组**（恒解锁口径）—— 2026-11-30 新增。
+   *
+   * ## 为什么需要它
+   *
+   * `rotateRows` 的「起点档内循环」用**分组键**，而分组键必须是八档：
+   *
+   * | 位次 | 临期 | 八档（正确）| 扁平档 |
+   * |---|---|---|---|
+   * | 6 | 27.63 | 临期一档 `[0,0]` | 0 |
+   * | 3 | 3.82 | 临期二档 `[0,1]` | **1（短期）** ← 降级 |
+   * | 7（起点）| 4.18 | 临期二档 `[0,1]` | **1（短期）** ← 降级 |
+   *
+   * ⇒ 用扁平档分组会把「临期二档」混进「短期组」
+   * ⇒ 起点之后的下一个是真短期号，而不是同档的位次3。
+   *
+   * ## ⚠️ 为什么是 `true`（恒解锁）而不是用户的 `allowPermanent`
+   *
+   * 必须与后端 `tierTupleOf` **逐格同构**（它也传 `allowPermanent: true`）：
+   *
+   * | 号（锁定态）| 用户口径 | 恒解锁口径 |
+   * |---|---|---|
+   * | 只有长期 `[2,0]` | `[3,0]` none | `[2,0]` 长期 |
+   *
+   * ⇒ 用用户口径会让「只剩长期」与「查不到余额」归进同一组（前后端分叉，
+   *   `rotation-parity.spec.ts` 当场打红）。
+   */
+  const groupRankOf = (row) => {
+    const packages = row?.balance?.packages;
+    if (!Array.isArray(packages)) return [CREDIT_ORDER_TIER.none, 0];
+    const unit = packages.find((pkg) => pkg && pkg.unit)?.unit;
+    if (unit === QUOTA_UNIT) return [CREDIT_ORDER_TIER.none, 0];
+    const split = splitCreditsByExpiry(packages, windowDays, now, imminentDays);
+    return backendTierRank(split, true, imminentFloor, expiringFloor, longTermFloor);
+  };
   const enabledAccountIds = Array.isArray(options.enabledAccountIds)
     ? options.enabledAccountIds
     : [];
@@ -1734,6 +1862,21 @@ export function orderCreditRows(rows, options = {}) {
        * `undefined` / `null` ⇒ 老数据 ⇒ 保持 S5。
        */
       typeof options.tierAtSelection === 'string' ? options.tierAtSelection : undefined,
+      /**
+       * ★★★ **八档元组**（2026-11-30 新增第 7 参）：只给「起点是否掉档」的判据用。
+       *
+       * ⚠️ 不能把上面的 `flatOf` 换成它：`flatOf` 同时被「可用性」与「锚点循环」用，
+       *   那两处必须与后端扁平口径同源（见 `flatOf` 的长注释）。
+       *   ⇒ 判据单独走一条腿，与后端 `tierTupleOf` 同构。
+       */
+      rankOf,
+      /**
+       * ★ **分组用的八档元组（恒解锁口径）** —— 第 8 参。
+       *
+       * ⚠️ 与 `rankOf` 的区别只在 `allowPermanent`：本参恒 `true`，
+       *   与后端 `tierTupleOf` 逐格同构（见上面 `groupRankOf` 的定义处）。
+       */
+      groupRankOf,
     )
     : orderedByStrategy;
   const hidden = Math.max(0, ordered.length - limit);
@@ -1778,7 +1921,7 @@ export function orderCreditRows(rows, options = {}) {
  *   用元组替换任一处，弹窗的旋转顺序就与真实选号分叉
  *   （探针实测：混合场景下 67/216 格不一致）。
  */
-function rotateRows(rows, startId, flatOf, flatGroupOf, enabledAccountIds, tierAtSelection) {
+function rotateRows(rows, startId, flatOf, flatGroupOf, enabledAccountIds, tierAtSelection, rankOf, groupRank) {
   /**
    * ## ⚠️⚠️ 2026-11-18 对拍实测：本函数曾与后端 `rotateFromPreferred` **三处分叉**
    *
@@ -1823,63 +1966,188 @@ function rotateRows(rows, startId, flatOf, flatGroupOf, enabledAccountIds, tierA
   const startTier = flatGroupOf(startRow);
 
   /**
-   * ★★ **S6：起点降档则交出首位**（与后端逐字节同构）。
+   * ★★ **分组键（八档元组 + 恒解锁口径）** —— 2026-11-30 前移到此处。
    *
-   * `tierAtSelection` 是**用户选定起点那一刻**的档位（服务端落盘）。
-   * `undefined` ⇒ 老数据 / 老客户端 ⇒ 保持 S5。
+   * ⚠️ 原来定义在函数**后半段**，而「掉档分支」在**前半段**就要用它
+   * ⇒ ReferenceError: Cannot access groupKeyOf before initialization
+   *  （`const` 的 TDZ，实测抓到）。
    *
-   * ⚠️ 判据是**扁平档位的精确等值**（不是元组）：落盘类型
-   *   `RotationStartTier` 只有 `'imminent' | 'expiring' | 'permanent'`、没有子档，
-   *   而后端 `tierNow` 也是扁平 ⇒ 用元组会让「临期一档 → 临期二档」被误判成
-   *   「档位变了」，起点被提前交出首位。
+   * ⚠️ 为什么不能用上面的 `rankOf`：它用**用户锁定口径**，而后端 `tierTupleOf`
+   *   用 `allowPermanent: true`（恒解锁）。两者在「只剩长期」的号上不同：
+   *   | 号（锁定态）| 用户口径 | 恒解锁口径 |
+   *   |---|---|---|
+   *   | 只有长期 `[2,0]` | `[3,0]` none | `[2,0]` 长期 |
+   *   ⇒ 用用户口径会让「只剩长期」与「查不到余额」归进同一组，前后端顺序分叉。
    */
-  const tierNow = (() => {
-    if (startTier === CREDIT_ORDER_TIER.imminent) return 'imminent';
-    if (startTier === CREDIT_ORDER_TIER.expiring) return 'expiring';
-    if (startTier === CREDIT_ORDER_TIER.permanent) return 'permanent';
-    return undefined;
-  })();
+  const groupRankOf = typeof groupRank !== 'function'
+    ? (row) => [CREDIT_ORDER_TIER.none, 0]
+    : groupRank
+  const groupKeyOf = (row) => groupRankOf(row).join(',');
+  const keyRankOf = (key) => key.split(',').map(Number);
+
   /**
-   * ⚠️ 2026-11-20：不再有「无快照回落 S5」—— 缺档位一律按「已变」处理
-   * (生产链路由 sanitizePreferredRotation 保证有值；缺值只可能是直接调用)。
+   * ★★★ **S7：起点「优先级变差」才交出首位**（2026-11-30，与后端逐字节同构）。
+   *
+   * ## 用户规则（连续三次确认，最终版）
+   *
+   * > 「起点绝对第一这个还是有效的，但是前提是**选择它时它是什么档位的，
+   * >   就使用它的档位**」
+   * >
+   * > 「选择时无论这个起点帐号是临期一档还是临期二档，都优先用它，
+   * >   但是**如果它是从临期一档掉入临期二档，那就算掉档**」
+   * >
+   * > 「**掉档是指档位变差，也就是优先级变差，如果优先级变好，则还占首位**」
+   *
+   * ```
+   * rank(现在) <= rank(选定时)  ⇒ 起点绝对第一（S5 行为）
+   * rank(现在)  > rank(选定时)  ⇒ 交出首位，按八档 + 位次重排
+   * ```
+   *
+   * ## ⚠️ 为什么必须用元组（旧实现用扁平档）
+   *
+   * | 号（临期 4.18 / 阈值 5）| 八档（真实）| 扁平档（旧口径）|
+   * |---|---|---|
+   * | 起点 | 临期**二档** `[0,1]` | **`expiring`（短期）** ← 链式降级 |
+   *
+   * ⇒ 「临期一档 → 临期二档」这个**明确的变差**被压成「临期 → 短期」，
+   *   而「选定时二档 → 现在二档」也可能被判成「变了」。细分粒度完全丢失。
+   *
+   * ⚠️ 分组（`byTier`）仍用 `flatGroupOf`（扁平）—— 那个 Map 的键是数字，
+   *   与后端 `byRank` 同构；**只有判据这一格**改用元组。
    */
-  const tierStillHeld = tierAtSelection !== undefined && tierNow === tierAtSelection;
+  const startRank = (typeof rankOf === 'function' ? rankOf : () => [CREDIT_ORDER_TIER.none, 0])(startRow);
+  const selRank = rotationStartTierRank(tierAtSelection);
+  const tierStillHeld = selRank !== undefined
+    && (startRank[0] < selRank[0] || (startRank[0] === selRank[0] && startRank[1] <= selRank[1]));
 
   if (!tierStillHeld) {
     /**
-     * 交出首位：**从起点开始按池序循环** → 再按档位稳定排序。
+     * ★★★ **掉档后：起点仍是「它所在档」的循环起点**（2026-11-30 第三次修正）。
      *
-     * 用户要求「回到默认策略顺序」= 从起点之后继续循环，**不是**回到位次 1。
-     * ⚠️ 与后端同构：池序缺失时退化为「档内原序」。
+     * ## 用户第三次澄清（原话）
+     *
+     * > 「起点所在档，起点是一个档次内的起点，**以它为循环起点**」
+     * >
+     * > 「以图片为例，我希望的顺序是 **3 6 7 8 1 2 5 4**，其中 **7 8 1 2 5**
+     * >   这样排序是因为短期档次还是要**以 7 为起点循环**，7 后面就是 8，
+     * >   然后才循环回到 1 2」
+     *
+     * ## 我前一版错在哪
+     *
+     * 把掉档后的起点当**普通号**（完全按位次）：
+     *
+     * ```
+     * 短期档 [1,2,5,7,8] 按位次 ⇒ 1 → 2 → 5 → 7 → 8    🔴 起点淹没在中间
+     * ```
+     *
+     * 用户要的是**以起点为循环起点**：
+     *
+     * ```
+     * 短期档 [1,2,5,7,8] 从 7 开始绕 ⇒ 7 → 8 → 1 → 2 → 5    ✅
+     * ```
+     *
+     * ⇒ **起点永远是「它所在档的循环起点」**，掉档只影响「是否整表第一」：
+     *
+     * | 情形 | 起点位置 | 起点所在档的组内顺序 |
+     * |---|---|---|
+     * | 没掉档（不变/变好）| **整表第一** | 起点之后循环，绕回档首至起点之前 |
+     * | **掉档**（变差）| 按档序（更高档整档在前）| **以起点为循环起点** |
      */
-    const ids = Array.isArray(enabledAccountIds) ? enabledAccountIds : [];
-    let rotated = [...rows];
-    if (ids.length > 0) {
-      const posOf = (id) => {
-        const at = ids.indexOf(id);
-        return at < 0 ? Number.MAX_SAFE_INTEGER : at;
-      };
-      rotated = [...rows].sort((a, b) => posOf(a?.accountId) - posOf(b?.accountId));
-      const startAt = rotated.findIndex((row) => row?.accountId === startRow?.accountId);
-      if (startAt >= 0) rotated = [...rotated.slice(startAt), ...rotated.slice(0, startAt)];
+    /** 按八档 + 位次先排基准序。 */
+    const base = [...rows]
+      .map((row, index) => ({ row, index, rank: rankOf(row) }))
+      .sort((a, b) => compareTierRank(a.rank, b.rank) || (a.index - b.index))
+      .map((entry) => entry.row);
+    /** 再按「起点所在档 = 循环起点」重排。 */
+    const grouped = new Map();
+    for (const row of base) {
+      const key = groupKeyOf(row);
+      const list = grouped.get(key);
+      if (list === undefined) grouped.set(key, [row]);
+      else list.push(row);
     }
-    // ⚠️ 稳定排序（ES2019+ 保证）⇒ 同档内保持上面旋转后的相对序。
-    return rotated.sort((a, b) => flatGroupOf(a) - flatGroupOf(b));
+    const orderedKeys = [...grouped.keys()].sort((a, b) => {
+      const x = keyRankOf(a);
+      const y = keyRankOf(b);
+      return ((x[0] || 0) - (y[0] || 0)) || ((x[1] || 0) - (y[1] || 0));
+    });
+    const anchorKey = groupKeyOf(startRow);
+    const result = [];
+    for (const key of orderedKeys) {
+      const group = grouped.get(key);
+      if (key !== anchorKey) {
+        result.push(...group);
+        continue;
+      }
+      /** ★ 起点所在档：**以起点为循环起点**（起点 → 其后 → 绕回档首）。 */
+      const posInTier = group.findIndex((row) => row?.accountId === startRow?.accountId);
+      result.push(...(posInTier >= 0
+        ? [...group.slice(posInTier), ...group.slice(0, posInTier)]
+        : group));
+    }
+    return result;
   }
 
   // 按档分组（保持组内原序）
+  /**
+   * ★★★ **分组键改用八档元组**（2026-11-30 修）。
+   *
+   * ## 缺陷（用户真实数据实测）
+   *
+   * 阈值「临期 < 5」下：
+   *
+   * | 位次 | 临期 | 八档（正确）| 扁平档（旧分组键）|
+   * |---|---|---|---|
+   * | 6 | 27.63 | 临期**一档** `[0,0]` | 0（临期）|
+   * | 3 | 3.82 | 临期**二档** `[0,1]` | **1（短期）** ← 被降级 |
+   * | 7（起点）| 4.18 | 临期**二档** `[0,1]` | **1（短期）** ← 被降级 |
+   *
+   * ⇒ 起点（位次7）被归进「短期组」，同组的还有位次1、2、5、8（真短期）
+   * ⇒ 起点之后的「循环」按传入序走 ⇒ 下一个是位次1，而不是位次3（同档）。
+   *
+   * 用户原话：「要**严格按照先档次再位次的顺序**来排列」。
+   *
+   * ## 修法
+   *
+   * 分组键改成**元组字符串**（Map 的键不能用数组 —— 数组的 `===` 恒假，
+   * 会让每个号自成一档）。用 `"0,1"` 这样的字符串键，再按元组数值排序。
+   */
+  /**
+   * ★★★ **分组专用：恒解锁的八档元组**（2026-11-30 修）。
+   *
+   * ## ⚠️ 为什么不能直接用 `rankOf`
+   *
+   * `rankOf` 用的是**用户锁定口径**（`allowPermanent`），而后端的
+   * `tierTupleOf` 用的是 **`allowPermanent: true`（恒解锁）**：
+   *
+   * | 号（锁定态）| `rankOf`（用户口径）| `tierTupleOf`（恒解锁）|
+   * |---|---|---|
+   * | 只有长期 `[2,0]` | **`[3,0]` none** | **`[2,0]` 长期** |
+   * | 查不到余额 | `[3,0]` | `[3,0]` |
+   *
+   * ⇒ 用 `rankOf` 分组会让「只剩长期」的号与「查不到余额」的号**归进同一组**，
+   *   而恒解锁口径下它们分属「长期组」与「none 组」⇒ **前后端顺序分叉**
+   *（`rotation-parity.spec.ts` 的对拍当场打红）。
+   *
+   * ⚠️ 与后端注释同一条理由：「`none` 档在锁定态可能是『只剩永久』，会混淆分组」。
+   */
   const byTier = new Map();
   for (const row of rows) {
-    const t = flatGroupOf(row);
+    const t = groupKeyOf(row);
     const group = byTier.get(t);
     if (group === undefined) byTier.set(t, [row]);
     else group.push(row);
   }
   const out = [startRow];
-  const tiers = [...byTier.keys()].sort((a, b) => a - b);
+  const startKey = groupKeyOf(startRow);
+  const tiers = [...byTier.keys()].sort((a, b) => {
+    const x = keyRankOf(a);
+    const y = keyRankOf(b);
+    return (x[0] - y[0]) || (x[1] - y[1]);
+  });
   for (const tier of tiers) {
     const group = byTier.get(tier);
-    if (tier !== startTier) {
+    if (tier !== startKey) {
       out.push(...group);
       continue;
     }

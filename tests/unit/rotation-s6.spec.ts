@@ -130,8 +130,12 @@ describe('S6：起点降档后交出首位（前后端同构）', () => {
     // 客户端：a4 的临期包到期时间改成「8 天后」= 短期档（> 5 天临期窗口、≤ 15 天）
     const rowsAfter = rows.map((r) =>
       r.accountId === 'a4' ? clientRow('a4', 0, 8, 3796) : r)
-    expectBoth(afterBurn, rowsAfter, 'a4', 'imminent',
-      ['a5', 'a6', 'a7', 'a1', 'a2', 'a3', 'a4'])
+    /**
+     * ★ 2026-11-30：掉档后**严格按八档 + 位次**重排（旧语义是「从起点按池序循环」）。
+     * a4 掉到短期档 ⇒ 其余六个都是一档 ⇒ 按位次 a1,a2,a3,a5,a6,a7，a4 沉底。
+     */
+    expectBoth(afterBurn, rowsAfter, 'a4', 'imminent1',
+      ['a1', 'a2', 'a3', 'a5', 'a6', 'a7', 'a4'])
   })
 
   it('★★ 情况3：起点临期+短期都烧完，只剩永久 ⇒ 落永久组', () => {
@@ -139,8 +143,9 @@ describe('S6：起点降档后交出首位（前后端同构）', () => {
       a.id === 'a4' ? backendAccount('a4', 0, 0, 3796) : a)
     const rowsDrained = rows.map((r) =>
       r.accountId === 'a4' ? clientRow('a4', 0, 0, 3796) : r)
-    expectBoth(drained, rowsDrained, 'a4', 'imminent',
-      ['a5', 'a6', 'a7', 'a1', 'a2', 'a3', 'a4'])
+    /** ★ 同上：a4 只剩永久 ⇒ 落永久组，沉底。 */
+    expectBoth(drained, rowsDrained, 'a4', 'imminent1',
+      ['a1', 'a2', 'a3', 'a5', 'a6', 'a7', 'a4'])
   })
 
   it('★ 情况4：全场只有起点 1 个号 ⇒ 恒第一（逐档往下烧，自然结果）', () => {

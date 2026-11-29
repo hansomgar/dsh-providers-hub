@@ -800,85 +800,119 @@ export function CreditWindowModal(props) {
     }
   }
 
-  /** 单个字段行（含覆盖账号数徽标）。 */
+  /**
+   * 单个字段行（含覆盖账号数徽标）。
+   *
+   * ★★★ **2026-11-30 改为三列栅格**（用户报障：长期行的阈值框与上面两行对不齐）
+   *
+   * ## 三列结构
+   *
+   * | 列 | 宽 | 内容 |
+   * |---|---|---|
+   * | 列1 | 92px | `.dim-jh-windowTag`（色点 + 标签）|
+   * | 列2 | 73px | `.dim-jh-windowDays`（天数框+天）**或** 锁定按钮 |
+   * | 列3 | 1fr | `.dim-jh-windowFloor`（剩余< + 阈值 + 积分 + 徽标）|
+   *
+   * ⚠️ **列2 三行必须都有内容**，否则栅格塌陷：长期行放锁定按钮，
+   *   「有锁定能力但没有？」的家放空占位 span（见下面的 `options.lockSlot`）。
+   */
   const field = (options) => React.createElement('div', { className: 'dim-jh-windowField' },
     React.createElement('div', { className: 'dim-jh-windowLabel' },
-      React.createElement('span', {
-        className: 'dim-jh-windowDot',
-        'data-tone': options.tone,
-      }),
-      React.createElement('span', null, options.label),
-      /**
-       * ⚠️ **`hideDays` 时不渲染天数框**（2026-11-29 八档）。
-       *
-       * 长期档的边界**完全由短期窗口决定**（超出短期窗口的就是长期），
-       * 故它没有「长期窗口天数」这个概念 —— 那一格只该有**阈值**输入。
-       *
-       * ⚠️ 用「条件渲染整个 input + 后面的『天』单位」而不是 `disabled`：
-       *   禁用的输入框仍然占位且会误导用户以为「这里本该填天数」。
-       */
-      options.hideDays === true
-        ? null
-        : React.createElement('input', {
+      /* ---- 列1：色点 + 标签 ---- */
+      React.createElement('span', { className: 'dim-jh-windowTag' },
+        React.createElement('span', {
+          className: 'dim-jh-windowDot',
+          'data-tone': options.tone,
+        }),
+        React.createElement('span', null, options.label),
+      ),
+      /* ---- 列2：天数框 + 天 ／ 或调用方给的锁定按钮 ---- */
+      options.lockSlot !== undefined
+        ? options.lockSlot
+        : React.createElement('span', { className: 'dim-jh-windowDays' },
+          /**
+           * ⚠️ **`hideDays` 时不渲染天数框**（2026-11-29 八档）。
+           *
+           * 长期档的边界**完全由短期窗口决定**（超出短期窗口的就是长期），
+           * 故它没有「长期窗口天数」这个概念。
+           *
+           * ⚠️ 用「条件渲染」而不是 `disabled`：禁用的输入框仍然占位且会
+           *   误导用户以为「这里本该填天数」。
+           *
+           * ⚠️ **但列2 不能空着**：`hideDays` 且无锁定按钮时渲染空占位，
+           *   否则栅格列数塌陷、列3 的阈值框会跳到列2 的位置。
+           */
+          options.hideDays === true
+            ? null
+            : React.createElement('input', {
+              type: 'number',
+              className: 'dim-jh-windowInput',
+              min: 0,
+              step: 1,
+              value: options.value,
+              // ⚠️ 允许空串（= 用默认）；`type=number` 的原生上下箭头仍可用
+              onChange: (event) => options.onChange(event.target.value),
+              'aria-label': options.ariaLabel,
+              'aria-invalid': options.invalid ? 'true' : undefined,
+            }),
+          options.hideDays === true
+            ? React.createElement('span', { className: 'dim-jh-windowDaysPlaceholder' })
+            : React.createElement('span', { className: 'dim-jh-windowUnit' }, '天'),
+        ),
+      /* ---- 列3：剩余< + 阈值 + 积分 + 覆盖徽标 ---- */
+      React.createElement('span', { className: 'dim-jh-windowFloor' },
+        /**
+         * ★★★ **积分阈值输入**（2026-11-27 用户需求）。
+         *
+         * ## 用户原话
+         *
+         * > 「临期和短期窗口右侧，加上低于指定积分就算另一档位」
+         *
+         * ## 排版定稿（2026-11-30 三列栅格版）
+         *
+         * 1. **与窗口期同一行** —— 三列栅格的第 3 列，三行**同一 X 起点**；
+         * 2. **阈值框 68px**（`.dim-jh-windowInputFloor`），天数框仍 52px；
+         * 3. **覆盖徽标紧跟阈值** —— `margin-left: 4px`（**不是** `auto`，
+         *    否则会被推到最右、与阈值脱离）。
+         *
+         * ## ⚠️ 关闭态用 `placeholder="0"` + 虚线框
+         *
+         * 空串 = 关闭（不降级）。虚线边框让用户一眼看出「这个没启用」——
+         * 实线 + 空白会被读成「正在加载」或「读取失败」。
+         *
+         * ⚠️ `maxLength=5`：上限 36500 是 5 位数，多一位必然是手误。
+         */
+        React.createElement('span', { className: 'dim-jh-windowUnit' }, '剩余<'),
+        React.createElement('input', {
           type: 'number',
-          className: 'dim-jh-windowInput',
+          className: options.floorValue === ''
+            ? 'dim-jh-windowInput dim-jh-windowInputFloor dim-jh-windowInputOff'
+            : 'dim-jh-windowInput dim-jh-windowInputFloor',
           min: 0,
           step: 1,
-          value: options.value,
-          // ⚠️ 允许空串（= 用默认）；`type=number` 的原生上下箭头仍可用
-          onChange: (event) => options.onChange(event.target.value),
-          'aria-label': options.ariaLabel,
-          'aria-invalid': options.invalid ? 'true' : undefined,
+          maxLength: 5,
+          value: options.floorValue,
+          placeholder: '0',
+          onChange: (event) => options.onFloorChange(event.target.value),
+          'aria-label': options.floorAriaLabel,
+          'aria-invalid': options.floorInvalid ? 'true' : undefined,
+          title: '低于该积分就不算这一档（提前切换到下一档）。留空 = 不启用',
         }),
-      options.hideDays === true
-        ? null
-        : React.createElement('span', { className: 'dim-jh-windowUnit' }, '天'),
-      /**
-       * ★★★ **积分阈值输入**（2026-11-27 用户需求）。
-       *
-       * ## 用户原话
-       *
-       * > 「临期和短期窗口右侧，加上低于指定积分就算另一档位」
-       *
-       * ## 三条定稿排版（用户逐条确认过，别改）
-       *
-       * 1. **与窗口期同一行** —— `.dim-jh-windowLabel` 是 flex，本 span 直接跟在「天」后面；
-       * 2. **两个输入框都 52px** —— 共用 `.dim-jh-windowInput` 类（`text-align: center`）；
-       * 3. **覆盖徽标紧跟阈值** —— 下面的 `.dim-jh-windowCover` 是 `margin-left: 4px`
-       *   （**不是** `auto`，否则会被推到最右）。
-       *
-       * ## ⚠️ 关闭态用 `placeholder="0"` + 虚线框
-       *
-       * 空串 = 关闭（不降级）。虚线边框让用户一眼看出「这个没启用」——
-       * 实线 + 空白会被读成「正在加载」或「读取失败」。
-       *
-       * ⚠️ `maxLength=5`：上限 36500 是 5 位数，多一位必然是手误。
-       */
-      React.createElement('span', { className: 'dim-jh-windowUnit' }, '剩余<'),
-      React.createElement('input', {
-        type: 'number',
-        className: options.floorValue === ''
-          ? 'dim-jh-windowInput dim-jh-windowInputOff'
-          : 'dim-jh-windowInput',
-        min: 0,
-        step: 1,
-        maxLength: 5,
-        value: options.floorValue,
-        placeholder: '0',
-        onChange: (event) => options.onFloorChange(event.target.value),
-        'aria-label': options.floorAriaLabel,
-        'aria-invalid': options.floorInvalid ? 'true' : undefined,
-        title: '低于该积分就不算这一档（提前切换到下一档）。留空 = 不启用',
-      }),
-      React.createElement('span', { className: 'dim-jh-windowUnit' }, '积分'),
-      React.createElement('span', {
-        className: 'dim-jh-windowCover',
-        'data-tone': options.tone,
-        title: `当前窗口下，本渠道有 ${options.count} 个账号的「${options.label.replace('窗口', '')}」积分`,
-      },
-        '覆盖 ',
-        React.createElement('b', null, options.count),
-        ' 个账号',
+        React.createElement('span', { className: 'dim-jh-windowUnit' }, '积分'),
+        /**
+         * ⚠️ 覆盖徽标：`options.showCover === false` 时不渲染（锁定行不需要）。
+         */
+        options.showCover === false
+          ? null
+          : React.createElement('span', {
+            className: 'dim-jh-windowCover',
+            'data-tone': options.tone,
+            title: `当前窗口下，本渠道有 ${options.count} 个账号的「${options.label.replace('窗口', '')}」积分`,
+          },
+            '覆盖 ',
+            React.createElement('b', null, options.count),
+            ' 个账号',
+          ),
       ),
     ),
     React.createElement('div', { className: 'dim-jh-windowHint' }, options.hint),
@@ -962,23 +996,56 @@ export function CreditWindowModal(props) {
               : '⚠️ 临期窗口必须 ≤ 短期窗口',
           }),
           /**
-           * ★★★ **长期档的积分下限**（2026-11-29 八档需求）。
+           * ★★★ **长期档的积分下限 + 锁定按钮**（2026-11-30 合并成同一行）
            *
-           * ⚠️ 它**没有窗口天数输入**（长期 = 超出短期窗口的那部分），故这一行
-           *   只有阈值框 —— 靠 `hideDays: true` 关掉天数框与「天」单位。
+           * ## 布局（用户逐版确认后的定稿）
            *
-           * ⚠️ **判据是 `options.hideDays === true`，与 `value` 无关**（`field()` 见上）。
-           *   `value` 仍照常传（受控输入），只是那一格不渲染。
+           * ```
+           * ● 长期档        [ 已锁定 ]        剩余< [ 0 ] 积分   ● 覆盖 8 个账号
+           *    ↑列1 标签      ↑列2 锁定按钮     ↑列3 阈值（与上面两行同 X）
+           * ```
+           *
+           * ## ⚠️ 为什么锁定按钮放在**列2**（天数框的位置）
+           *
+           * 用户要求：「锁定按钮要跟长期阈值在同一行，左边是锁定按钮，右边是长期阈值」，
+           * 并且「按钮长度要跟临期和短期的列2 长度一样，左右都对齐」。
+           *
+           * 列2 在天数行里装的是「天数框 52 + gap 5 + 天 11 = **68px**」，
+           * ⇒ 按钮也取 68px 并居中 ⇒ 三行**逐像素重合**（实测 L/R/W 全一致）。
+           *
+           * ## ⚠️ `hideDays: true` 仍要传
+           *
+           * 列2 的**内容**由 `lockSlot` 顶替，但 `hideDays` 让 `field()` 不渲染
+           * 「天数框 + 天」那一套 —— 两者配合：`lockSlot` 占列2、`hideDays` 关掉默认内容。
            */
           field({
             tone: 'long',
             label: '长期档',
             ariaLabel: '长期积分下限',
-            /**
-             * ⚠️ **不渲染天数框**：长期档的边界完全由「短期窗口」决定
-             *（超出短期窗口的就是长期），故这里没有「长期窗口天数」这个概念。
-             */
             hideDays: true,
+            /**
+             * ★ 锁定按钮坐进**列2**（`lockSlot`）。
+             *
+             * ⚠️ **不支持锁定的家**（`codearts`/`doubao`/`today`/`todayintl`）
+             * 传空占位 span 占住列2，否则栅格塌陷、列3 阈值框会左移到列2 位置。
+             */
+            lockSlot: canLockPermanent
+              ? React.createElement('button', {
+                className: 'dim-jh-lockBtn',
+                'data-kind': permanentLocked ? 'primary' : undefined,
+                'aria-label': permanentLocked ? '解锁长期积分' : '锁定长期积分',
+                /**
+                 * ⚠️ **`title` 必须给**（2026-11-30）：
+                 * ① 按钮上只有「已锁定 / 点击锁定」四字，**完整规则**（留什么、烧什么、
+                 *   烧完怎样）只能靠 tooltip 说清 —— 那是 `permanentLockCopy` 的整句；
+                 * ② `jet-hub-panel-wiring.spec.ts` 有一条真渲染守卫断言
+                 *   `typeof button.props.title === 'string'` 且非空。
+                 */
+                title: permanentLocked ? lockCopy.lockedTitle : lockCopy.lockTitle,
+                disabled: lockBusy,
+                onClick: () => void togglePermanentLock(),
+              }, lockBusy ? '处理中…' : (permanentLocked ? '已锁定' : '点击锁定'))
+              : React.createElement('span', { className: 'dim-jh-windowDaysPlaceholder' }),
             floorValue: draftLongTermFloor,
             floorInvalid: parsedLongTermFloor === null,
             onFloorChange: setDraftLongTermFloor,
@@ -1002,50 +1069,20 @@ export function CreditWindowModal(props) {
             : null,
 
           /**
-           * ★★★ **锁定长期积分开关**（2026-11-29 用户要求：从账户卡片搬到这里）。
+           * ★ **锁定结果提示**（成功 / 失败各一句）。
            *
-           * ## 为什么与阈值同屏
+           * ⚠️ 锁定按钮本身已**合并进上面「长期档」那一行的列2**（2026-11-30），
+           * 这里只留提示文案 —— 它有自己的整行宽度，不适合塞进三列栅格的列3。
            *
-           * 它们是**同一件事的三个旋钮**：窗口/阈值决定「按哪一档排队」，
-           * 锁定决定「哪些档**不参与**排队」。分居两处会让用户设完阈值
-           * 还得回卡片底部找那个锁按钮。
-           *
-           * ## ⚠️ 文案是「长期」而不是「永久」（用户定案）
-           *
-           * 内部字段名仍是 `permanentLock`（不改，避免存储/备份兼容问题），
-           * 但用户可见说法是「锁定长期积分」—— 实际锁的是
-           * **长期一档（> 长期阈值）+ 永久**（见 `buddyTierRank`）。
-           *
-           * | 长期阈值 | 锁定效果 |
-           * |---|---|
-           * | `0`（未设）| 锁**全部**长期 + 永久（= 八档前的现行为）|
-           * | `> 0` | 锁长期一档 + 永久；**长期二档仍可用** |
+           * ⚠️ `lockNotice === null` 时不占位（零高度）⇒ 不把弹窗撑高。
            */
-          canLockPermanent
-            ? React.createElement('div', { className: 'dim-jh-windowField' },
-              React.createElement('div', { className: 'dim-jh-windowLabel' },
-                React.createElement('span', {
-                  className: 'dim-jh-windowDot',
-                  'data-tone': 'permanent',
-                }),
-                React.createElement('span', null, '锁定长期积分'),
-                React.createElement('button', {
-                  className: 'dim-jh-btn dim-jh-iconTextBtn',
-                  'data-kind': permanentLocked ? 'primary' : undefined,
-                  'data-loading': lockBusy ? 'true' : undefined,
-                  'aria-label': permanentLocked ? '解锁长期积分' : '锁定长期积分',
-                  title: permanentLocked ? lockCopy.lockedTitle : lockCopy.lockTitle,
-                  disabled: lockBusy,
-                  onClick: () => void togglePermanentLock(),
-                }, lockBusy ? '处理中…' : (permanentLocked ? '已锁定' : '点击锁定'))),
-              lockNotice === null
-                ? null
-                : React.createElement('p', {
-                  className: lockNotice.tone === 'error'
-                    ? 'dim-jh-modalHint dim-jh-windowInvalid'
-                    : 'dim-jh-modalHint',
-                }, lockNotice.text))
-            : null,
+          lockNotice === null
+            ? null
+            : React.createElement('p', {
+              className: lockNotice.tone === 'error'
+                ? 'dim-jh-modalHint dim-jh-windowInvalid'
+                : 'dim-jh-modalHint',
+            }, lockNotice.text),
 
           // ---- 实时预览 ----
           React.createElement('div', { className: 'dim-jh-windowPreview' },
@@ -8351,7 +8388,7 @@ function ProviderPanel({
               'data-kind': strictManualOrder ? 'primary' : undefined,
               'aria-pressed': String(strictManualOrder),
               title: strictManualOrder
-                ? '当前：完全按拖拽顺序选号。档位只用于判断「这个号还能不能用」（锁定永久积分时只剩永久积分的号仍被跳过）。点击回到「余额分档优先」。'
+                ? '当前：完全按拖拽顺序选号。档位只用于判断「这个号还能不能用」（锁定长期积分时只剩长期/永久的号仍被跳过）。点击回到「余额分档优先」。'
                 : '当前：先按积分到期档位排序，拖拽顺序只在同档内生效'
                   + ' ⇒ 某号没有临期积分时会被排到后面，看起来像「拖拽没生效」。'
                   + '点击改为完全按拖拽顺序选号。',
