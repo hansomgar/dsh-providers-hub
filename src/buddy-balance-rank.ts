@@ -1318,8 +1318,32 @@ export function rankBuddyAccountsByManualOrder<T extends BuddyAccountBalance>(
     .map((account, index) => ({
       account,
       index,
-      // ⚠️ 关键：只保留「可用 / 不可用」这一层，**不保留三档的先后**。
-      unusable: buddyTierUsable(buddyBalanceTier(account, options)) ? 0 : 1,
+      /**
+       * ⚠️ 关键：只保留「可用 / 不可用」这一层，**不保留三档的先后**。
+       *
+       * ★★★ **2026-11-29 八档：可用性判据必须走元组**（审核抓到的真缺陷）。
+       *
+       * 原先这里用扁平 `buddyBalanceTier`，而 `select()` 的锁定门与 `definitive` 判
+       * 已改用元组 `buddyTierRank`。两者在「二档 + 锁定」上**必然相反**：
+       *
+       * | 号（长期 50 ≤ 阈值 100，锁定）| 扁平 `buddyBalanceTier` | 元组 `buddyTierRank` |
+       * |---|---|---|
+       * | | `none`（不可用）| `[2,1]` 长期二档（**可用**）|
+       *
+       * ⇒ 后果依赖**账号位次**（实测）：
+       *
+       * ```
+       * 严格序 [empty, long2] ⇒ exhausted     🔴 明明有可用号
+       * 严格序 [long2, empty] ⇒ ok            ← 换个位次就好了
+       * 非严格序              ⇒ ok
+       * ```
+       *
+       * ⚠️ 表现是向用户报「积分都已用尽」（`quota-exceeded`，会推用户去解锁），
+       *   比「少用一个号」重一档 ⇒ 必须与 `select()` 同源。
+       *
+       * ⚠️ **零回归**：三个阈值全 0 时元组退化成扁平（`sub` 全 0）⇒ 判据不变。
+       */
+      unusable: buddyTierUsable(buddyTierRank(account, options)[0]) ? 0 : 1,
     }))
     .sort((a, b) => (a.unusable - b.unusable) || (a.index - b.index))
     .map((entry) => entry.account)
@@ -1342,7 +1366,22 @@ export function describeBuddyCreditSplit(
 ): string {
   if (split === undefined) return '余额查询失败'
   const expiring = roundCreditsInline(split.expiring)
-  const permanent = roundCreditsInline(split.permanent)
+  /**
+   * ★★★ **八档（2026-11-29）：`permanent` 拆桶后这里必须合并**。
+   *
+   * 拆桶后 `split.permanent` **只装「无到期日期」**那部分，`≥ windowMs`（且有日期）
+   * 的进了 `split.longTerm`。
+   *
+   * ⚠️⚠️ **漏了这一合并是实测过的真缺陷**：
+   *
+   * | 输入 | 修前输出 |
+   * |---|---|
+   * | `{expiring:0, permanent:0, longTerm:1000}`（只有长期 1000 分）| **「无可用积分」** 🔴 |
+   * | `{expiring:0, permanent:800, longTerm:1000}`（共 1800）| 「永久 **800**」🔴 漏算 1000 |
+   *
+   * ⇒ 与 `buddyBalanceTier` 的末行判据同一条理由：**四档语义里它们是同一档**。
+   */
+  const permanent = roundCreditsInline(split.permanent + positiveOrZero(split.longTerm))
   const imminent = roundCreditsInline(split.imminent ?? 0)
   if (expiring <= 0 && permanent <= 0) return '无可用积分'
   /**

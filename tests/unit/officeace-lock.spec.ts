@@ -81,7 +81,9 @@ describe('splitOfficeAceCreditsByExpiry（分桶判据，与 buddy 系逐格同�
       { remaining: 500, expiresAt: FAR },
     ]), NOW, WINDOW, IMMINENT)
     // ⚠️ SOON = 3 天后 ⇒ 既是「15 天内」（expiring 母量）又是「5 天内」（imminent 子量）。
-    expect(split).toEqual({ expiring: 1000, permanent: 500, imminent: 1000 })
+    // ⚠️ **2026-11-29 八档**：窗口外且**有 expiresAt** 的 500 现在进 `longTerm`
+    //    （`permanent` 只装「无到期时间」那部分 —— 用户定案「无日期算永久」）。
+    expect(split).toEqual({ expiring: 1000, permanent: 0, imminent: 1000, longTerm: 500 })
   })
 
   it('② 边界方向与 buddy 一致：**恰好 15 天**归永久，少 1ms 归临期', () => {
@@ -90,7 +92,8 @@ describe('splitOfficeAceCreditsByExpiry（分桶判据，与 buddy 系逐格同�
     const at = splitOfficeAceCreditsByExpiry(summary([
       { remaining: 100, expiresAt: new Date(NOW + WINDOW).toISOString() },
     ]), NOW, WINDOW, IMMINENT)
-    expect(at).toEqual({ expiring: 0, permanent: 100 })
+    // ⚠️ 八档：恰好 15 天（有 expiresAt）⇒ `longTerm`，不是 `permanent`
+    expect(at).toEqual({ expiring: 0, permanent: 0, longTerm: 100 })
     const just = splitOfficeAceCreditsByExpiry(summary([
       { remaining: 100, expiresAt: new Date(NOW + WINDOW - 1).toISOString() },
     ]), NOW, WINDOW, IMMINENT)
@@ -147,11 +150,16 @@ describe('splitOfficeAceCreditsByExpiry（分桶判据，与 buddy 系逐格同�
       { remaining: 200, expiresAt: new Date(NOW + 10 * DAY).toISOString() },  // 短期
       { remaining: 1000, expiresAt: FAR },                                     // 长期
     ]), NOW, WINDOW, IMMINENT)
-    expect(split).toEqual({ expiring: 300, permanent: 1000, imminent: 100 })
+    // ⚠️ 八档：1000 那笔有 expiresAt（FAR = 400 天后）⇒ 进 `longTerm`，不是 `permanent`
+    expect(split).toEqual({ expiring: 300, permanent: 0, imminent: 100, longTerm: 1000 })
     // 不变量：0 <= imminent <= expiring
     expect(split.imminent!).toBeLessThanOrEqual(split.expiring)
-    // 守恒：imminent 已含在 expiring 内，不得重复计
-    expect(split.imminent! + split.permanent).toBe(1100)
+    /**
+     * 守恒：`imminent` 已含在 `expiring` 内（不得重复计），
+     * 而「窗口外」= `permanent + longTerm`。
+     * ⇒ 100（imminent）+ 1000（longTerm）= 1100。
+     */
+    expect(split.imminent! + split.permanent + (split.longTerm ?? 0)).toBe(1100)
   })
 
   it('★★ ⑦ 边界方向与 buddy 一致：正好 5 天 ⇒ 短期（不是临期），少 1ms ⇒ 临期', () => {
@@ -212,11 +220,24 @@ describe('splitOfficeAceCreditsByExpiry（分桶判据，与 buddy 系逐格同�
         { expiring: officeAce.expiring, imminent: officeAce.imminent },
         `${days} 天后到期时两份 splitter 的「窗口内」必须同判`,
       ).toEqual({ expiring: buddy!.expiring, imminent: buddy!.imminent })
+      /**
+       * ★★★ **2026-11-29 八档：两份 splitter 现在都有 `longTerm` 桶，必须逐桶相等。**
+       *
+       * ⚠️ 本用例原先是「officeAce **没有** longTerm ⇒ 应等于 buddy 的
+       *   `permanent + longTerm`」。八档把 officeace 那份也拆了桶
+       *   （「只有一个实现的守卫」正是本仓记过的漏改形态，见
+       *   `eight-tier-officeace-split.spec.ts` 的头注释）。
+       * ⇒ 断言改为**四个桶逐个相等** —— 比原来的「合计相等」**更严**
+       *   （合计相等允许「你多我少」互相抵消，逐桶相等不允许）。
+       */
       expect(
         officeAce.permanent,
-        `${days} 天后到期时「窗口外」的集合必须同判`
-        + `（officeAce 无 longTerm 桶 ⇒ 应等于 buddy 的 permanent + longTerm）`,
-      ).toBe((buddy!.permanent ?? 0) + (buddy!.longTerm ?? 0))
+        `${days} 天后到期时 \`permanent\`（无日期那部分）必须同判`,
+      ).toBe(buddy!.permanent)
+      expect(
+        officeAce.longTerm ?? 0,
+        `★★★ ${days} 天后到期时 \`longTerm\` 必须同判（八档后两份实现都要拆桶）`,
+      ).toBe(buddy!.longTerm ?? 0)
     }
   })
 })

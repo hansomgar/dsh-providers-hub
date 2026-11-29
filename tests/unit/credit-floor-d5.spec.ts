@@ -38,7 +38,31 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 const SRC = join(HERE, '../../plugin-src/client')
 
 const DAY = 86_400_000
-const NOW = Date.UTC(2026, 10, 27, 0, 0, 0)
+/**
+ * ★★★ **时间夹具必须用相对时间，不能写死日期**（2026-11-29 修）。
+ *
+ * ## 为什么改（这是一个真实的「夹具腐化」缺陷）
+ *
+ * 原值是 `Date.UTC(2026, 10, 27)`（2026-11-27），配合下面 `row()` 里
+ * `deductionEndTime: NOW + 2 * DAY` 造出「2 天后到期」的临期包。
+ *
+ * ⚠️ 但 `sumAvailableCredits` **内部用的是真实时钟**（它没有 `now` 入口）
+ * ⇒ 一旦真实时间越过 `NOW + 2 天`（2026-11-29T00:00Z），那个包就变成
+ * **已过期** ⇒ `split.imminent` 归 0 ⇒ 断言 `expect(off).toBe(5)` 拿到 0 ⇒ **必红，且永远红下去**。
+ *
+ * 实测（2026-11-29 14:36 UTC）：
+ * ```
+ * 夹具 NOW = 2026-11-27T00:00Z
+ * 真实 now = 2026-11-29T14:36Z   ← 相差 2.61 天，包的到期时刻已过去
+ * ```
+ *
+ * ## ⚠️ 副作用（审核指出，也一并修掉）
+ *
+ * 原用例 `expect(on).toBe(0)`（阈值 20 ⇒ 那 5 分不算可用）在腐化后是**碰巧**成立的
+ * —— 因为**全部过期**了，不是因为阈值生效 ⇒ 它对被测行为**零判别力**。
+ * 现在 `off`/`on` 两边都重新有了意义。
+ */
+const NOW = Date.now()
 
 /** 一个账号行：`imminent` 落在临期窗口、`permanent` 远期。 */
 function row(id: string, imminent: number, permanent: number) {
@@ -70,11 +94,34 @@ function opts(extra: Record<string, unknown> = {}) {
   return { windowDays: 15, imminentDays: 5, now: NOW, limit: 99, ...extra }
 }
 
-describe('★★★ (D5-1) sumAvailableCredits：可用积分不得含已降档部分', () => {
-  it('★★★ 临期 5（阈值 20 ⇒ 降档）⇒ 可用积分应为 **0**', () => {
+describe('★★★ (D5-1) sumAvailableCredits：可用积分必须与选号层同源', () => {
+  it('★★★ 临期 5（阈值 20 ⇒ 临期二档）在锁定态**仍算可用**（八档定案 2026-11-29）', () => {
     /**
-     * 语义：锁定永久积分时「实际还能用多少」= 短期 + 临期。
-     * 设阈值后被降档的部分在锁定态**真的不能用**（`none`）⇒ 不能算进来。
+     * ## ⚠️ 本条在八档（2026-11-29）**语义反转**，用户明确拍板
+     *
+     * ### 改前（D5 时代，四档）
+     *
+     * 「临期 5 / 阈值 20」⇒ 降级到 `permanent` 档 ⇒ 锁定门判 `none`
+     * ⇒ 那 5 分**真的不能烧** ⇒ 不计入可用积分（`on` 应为 0）。
+     *
+     * ### 改后（八档）
+     *
+     * 低于阈值的临期**不再并入短期/永久**，而是**单独成「临期二档」`[0,1]`**，
+     * 且在**锁定门之前**判定 ⇒ 锁定态**照样能烧**。
+     *
+     * | 判据 | 结果 |
+     * |---|---|
+     * | 八档 `backendTierRank` | `[0,1]` 临期二档 ⇒ **可用** |
+     * | 扁平 `backendOrderTier` | `none` ⇒ 不可用（**只用于落盘快照 / S6**）|
+     *
+     * ⇒ 用户的定案是「**按八档来，算可用**」：
+     *
+     * > 「临期二档是要比短期档优先使用的」（第一条定案）
+     *
+     * ⚠️ 若这里仍算 0，就会与选号层分叉 —— 徽标说「可用 0」而 `select()`
+     * 真的会发请求烧掉那 5 分。**这是 D5 当初要消灭的「数字骗人」，只是方向反了。**
+     *
+     * ⚠️ **零回归**：阈值关闭（= 0）时仍算 5（那时它是临期一档）。
      */
     const accounts = [row('a', 5, 800)]
     const off = sumAvailableCredits(accounts, { locked: true, windowDays: 15, imminentDays: 5 })
@@ -82,8 +129,11 @@ describe('★★★ (D5-1) sumAvailableCredits：可用积分不得含已降档�
       locked: true, windowDays: 15, imminentDays: 5, imminentFloor: 20,
     })
     console.log('  [可用积分] 阈值关=' + String(off) + '  阈值20=' + String(on))
-    expect(off, '★ 阈值关闭 ⇒ 5 分可用').toBe(5)
-    expect(on, '★★★ 阈值 20 ⇒ 那 5 分不算可用').toBe(0)
+    expect(off, '★ 阈值关闭 ⇒ 临期一档 ⇒ 5 分可用').toBe(5)
+    expect(
+      on,
+      '★★★ 阈值 20 ⇒ 临期**二档**（不是降级到永久）⇒ 锁定态仍可烧 ⇒ 必须算 5',
+    ).toBe(5)
   })
 
   it('★★ 反向对照：充足的不受影响', () => {
@@ -92,6 +142,28 @@ describe('★★★ (D5-1) sumAvailableCredits：可用积分不得含已降档�
       locked: true, windowDays: 15, imminentDays: 5, imminentFloor: 20,
     })
     expect(on, '★★ 500 > 20 ⇒ 全额可用').toBe(500)
+  })
+
+  it('★★★ 长期一档（长期 500 / 阈值 100）在锁定态**不计入**', () => {
+    /**
+     * ⚠️ 与上一条**方向相反**，这是八档的核心增量：
+     * 长期一档（> 阈值）**会被锁住**，长期二档（≤ 阈值）才仍可用。
+     */
+    const accounts = [row('a', 0, 500)]
+    const on = sumAvailableCredits(accounts, {
+      locked: true, windowDays: 15, imminentDays: 5, longTermFloor: 100,
+    })
+    console.log('  [长期500 / 阈值100] 可用 = ' + String(on))
+    expect(on, '★★★ 长期一档锁住 ⇒ 不计入').toBe(0)
+  })
+
+  it('★★★ 长期二档（长期 50 / 阈值 100）在锁定态**仍计入**', () => {
+    const accounts = [row('a', 0, 50)]
+    const on = sumAvailableCredits(accounts, {
+      locked: true, windowDays: 15, imminentDays: 5, longTermFloor: 100,
+    })
+    console.log('  [长期50 / 阈值100] 可用 = ' + String(on))
+    expect(on, '★★★ 长期二档锁定后仍可用 ⇒ 必须计入').toBe(50)
   })
 })
 

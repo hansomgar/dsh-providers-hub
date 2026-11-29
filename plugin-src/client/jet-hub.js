@@ -361,6 +361,20 @@ export function CreditWindowModal(props) {
    * 有的渠道有分档但没有永久锁。⇒ 弹窗里必须**再判一次**，不能假设「能开弹窗就能锁」。
    */
   const canLockPermanent = supportsPermanentLock(provider)
+  /**
+   * ★★★ **弹窗内也必须自己判一次 `usesExpiryWindow`**（2026-11-29 审核修的**崩溃级**缺陷）。
+   *
+   * ## 缺陷形态（实测 `ReferenceError: supportsExpiryWindow is not defined`）
+   *
+   * 我给「窗口那几行」加了 `...supportsExpiryWindow ? [...] : []` 的门控，
+   * 但那个标识符**定义在 `ProviderPanel` 里**（另一个组件），本组件作用域内不存在
+   * ⇒ 弹窗一渲染就抛 `ReferenceError` ⇒ 宿主错误边界拦下 ⇒ **整个设置页白屏**。
+   *
+   * ⚠️ 这正是本仓 2026-10-22 白屏事故的同型（`TS2304` 在 `.js` 里不报错，
+   * 只在**运行时**炸）。`credits-capabilities.spec.ts` 的「未声明变量」静态检查
+   * 和 `jet-hub-panel-wiring.spec.ts` 的真渲染**两条都抓到了**它。
+   */
+  const supportsExpiryWindow = usesExpiryWindow(provider)
   const [permanentLocked, setPermanentLocked] = React.useState(false)
   const [lockBusy, setLockBusy] = React.useState(false)
   const [lockNotice, setLockNotice] = React.useState(null)
@@ -454,7 +468,6 @@ export function CreditWindowModal(props) {
          */
         setDraftImminentFloor(res.imminentFloor ? String(res.imminentFloor) : '')
         setDraftExpiringFloor(res.expiringFloor ? String(res.expiringFloor) : '')
-      setDraftLongTermFloor(res.longTermFloor ? String(res.longTermFloor) : '')
         /**
          * ★ **长期阈值也要回填**（2026-11-29 八档）。
          *
@@ -897,6 +910,15 @@ export function CreditWindowModal(props) {
         ? React.createElement('div', { className: 'dim-jh-modalBody' },
           React.createElement('p', { className: 'dim-jh-modalHint' }, `读取当前设置失败：${loadError}`))
         : React.createElement('div', { className: 'dim-jh-modalBody' },
+          /**
+           * ⚠️⚠️ **窗口那两行必须按 `usesExpiryWindow` 门控**（2026-11-29 审核修）。
+           *
+           * 弹窗入口已放宽成「窗口 ∪ 锁定」（`supportsCreditWindowEntry`）——
+           * 因为 `loomy` 只有锁定能力、没有窗口。**但弹窗内容要各自按需**：
+           * 否则 loomy 会看到「临期窗口 N 天 / 短期窗口 N 天」两个**对它毫无作用**
+           * 的输入框（它根本没有「按到期分桶」的概念），用户会以为能设。
+           */
+          ...supportsExpiryWindow ? [
           // ★ 临期在上、短期在下（与预览的三档顺序一致）
           field({
             tone: 'imminent',
@@ -942,10 +964,11 @@ export function CreditWindowModal(props) {
           /**
            * ★★★ **长期档的积分下限**（2026-11-29 八档需求）。
            *
-           * ⚠️ 它**没有窗口天数输入**（长期 = 超出短期窗口的那部分），
-           *   故这一行只有阈值框 —— `field()` 的 `value` 传空串并置 `readonly`
-           *   语义（本仓的 `field()` 以「有没有传 `value`」决定是否渲染天数框，
-           *   这里传 `''` + `hideDays` 表达「只有阈值」）。
+           * ⚠️ 它**没有窗口天数输入**（长期 = 超出短期窗口的那部分），故这一行
+           *   只有阈值框 —— 靠 `hideDays: true` 关掉天数框与「天」单位。
+           *
+           * ⚠️ **判据是 `options.hideDays === true`，与 `value` 无关**（`field()` 见上）。
+           *   `value` 仍照常传（受控输入），只是那一格不渲染。
            */
           field({
             tone: 'long',
@@ -966,8 +989,10 @@ export function CreditWindowModal(props) {
                 + `，≤ ${effectiveLongTermFloor} 算「长期二档」（锁定后仍可用）`
               : '未设阈值 ⇒ 长期不分子档；锁定长期积分 = 锁全部长期 + 永久',
           }),
-          (windowInvalid || imminentInvalid || parsedImminentFloor === null
-            || parsedExpiringFloor === null || parsedLongTermFloor === null)
+          ] : [],
+          (supportsExpiryWindow
+            && (windowInvalid || imminentInvalid || parsedImminentFloor === null
+              || parsedExpiringFloor === null || parsedLongTermFloor === null))
             ? React.createElement('p', { className: 'dim-jh-modalHint dim-jh-windowInvalid' },
               windowInvalid ? '短期窗口' : '', windowInvalid && imminentInvalid ? ' 与 ' : '', imminentInvalid ? '临期窗口' : '',
               windowInvalid || imminentInvalid ? ' 必须是 0 ~ 36500 之间的整数' : '',
@@ -6080,6 +6105,30 @@ function ProviderPanel({
    * 两处各写一份 Set 是「一文件两套同义判据」的经典形态（本仓有明令）。
    */
   const supportsExpiryWindow = usesExpiryWindow(provider);
+  /**
+   * ★★★ **「档次窗口」弹窗的入口判据 = 两个能力的并集**（2026-11-29 审核修的阻断级回归）。
+   *
+   * ## 为什么不能只用 `usesExpiryWindow`
+   *
+   * 2026-11-29 把「锁定长期积分」开关从账户卡片搬进了这个弹窗（用户要求）。
+   * 于是**弹窗成了那个开关的唯一入口** —— 而两个能力集合**并不重合**：
+   *
+   * | 集合 | 家数 | 说明 |
+   * |---|---|---|
+   * | `usesExpiryWindow` | 19 | 有窗口可设 |
+   * | `permanentLock` | 16 | 有锁定开关 |
+   * | **只有 `permanentLock`（无窗口）** | **1（`loomy`）** | 🔴 搬家后**彻底没有入口** |
+   * | 只有 `usesExpiryWindow`（无锁） | 4（`codearts` / `doubao` / `today` / `todayintl`）| 弹窗里不渲染锁行（`canLockPermanent` 为假），正确 |
+   *
+   * ⚠️ **后果比「少个按钮」重**：后端 `credential-resolver.ts` 仍按
+   * `pool.permanentLocked('loomy')` 执行锁定 ⇒ 用户**永远解锁不了**，
+   * 而 UI 上毫无痕迹（`loomy-client.spec.ts` 当时只断言源码文本，照旧全绿）。
+   *
+   * ⇒ 判据取**并集**：任一个能力为真就要有入口。
+   *   ⚠️ 弹窗内部对两者**各自再判一次**（窗口那几行看 `usesExpiryWindow`、
+   *   锁那一行看 `canLockPermanent`）—— 入口宽、内容按需，这正是想要的。
+   */
+  const supportsCreditWindowEntry = supportsExpiryWindow || canLockPermanent;
   // 窗口天数用上面与余额共用的 `expiryWindowDays`（两个来源同值，互为备份）。
   // ⚠️ 文案必须用它渲染：窗口可被 `DSH_BUDDY_EXPIRING_WINDOW_DAYS` 覆盖，
   // 前端写死 15 就会出现「提示说只烧 15 天内的、实际按 31 天筛号」。
@@ -6099,6 +6148,24 @@ function ProviderPanel({
     let alive = true;
     void (async () => {
       try {
+        /**
+         * ⚠️⚠️ **`permanentLocked` 在这里已无消费者**（2026-11-29 按钮搬进档次窗口弹窗后）。
+         *
+         * ## 为什么仍保留这次 RPC（不是死代码）
+         *
+         * 同一个响应还带 `windowDays` / `imminentDays` —— 它们被下面的
+         * `expiryWindowDays` / `imminentWindowDays` 消费（积分行分桶展示要用）。
+         * 删掉整个 effect 会让面板退化成「三段」，且**不会有任何报错**。
+         *
+         * ## ⚠️ 已知代价：同一 provider 会发**两次** `credits.permanentLock` 读
+         *
+         * 一次在这里（为了窗口天数），一次在 `CreditWindowModal` 里（为了锁定态）。
+         * 两者**生命周期不同**：卡片常驻、弹窗只在打开时挂载 ⇒ 不能简单合并。
+         *
+         * ⇒ 如实登记为已知冗余（一次额外只读 RPC，无副作用）。
+         *   将来若要合并，正确做法是把窗口天数上提到 `ProviderPanel` 后经 props 下发，
+         *   而不是删这里的 effect。
+         */
         const res = await rpcCall('credits.permanentLock', { provider });
         if (!alive) return;
         setPermanentLocked(res?.locked === true);
@@ -8385,9 +8452,25 @@ function ProviderPanel({
          * 用户原话：「把锁定永久积分按钮开关搬到档次窗口里面」——
          * 它与窗口/阈值是同一件事的三个旋钮，分居两处会让人设完阈值还要回卡片找锁。
          *
-         * ⚠️ **本处的 state / effect / toggle 仍保留**（不删）：`permanentLocked`
-         * 还被下方「锁定文案」与分档展示多处读取。只把**按钮本身**移走，
-         * 避免删出「读了没定义」的连锁改动。
+         * ⚠️⚠️ **搬家的连带约束（2026-11-29 审核抓到的阻断级回归）**：
+         * 弹窗的入口按钮原先只按 `usesExpiryWindow` 门控，而 **`loomy` 有
+         * `permanentLock` 却 `usesExpiryWindow === false`** ⇒ 搬过去之后
+         * **loomy 的锁定开关彻底没有入口了**（后端仍按锁定执行 ⇒ 已锁定的用户
+         * **永远解锁不了**）。修法见上方 `supportsCreditWindowEntry`（取并集）。
+         *
+         * ## ⚠️ 本处遗留的 symbol（如实登记，不是「有用」）
+         *
+         * `permanentLocked` / `setPermanentLocked` / `lockBusy` / `lockNotice` /
+         * `togglePermanentLock` / `lockCopy` 六个符号在本组件里**已无消费者**
+         *（审核实测：渲染树里零读取，`togglePermanentLock` 是纯死函数）。
+         *
+         * ⚠️ 但**上面那个 `credits.permanentLock` 的 effect 必须留**：同一个响应里的
+         * `windowDays` / `imminentDays` 被 `setExpiryWindowDays` / `setImminentWindowDays`
+         * 消费（积分行分桶展示要用）。删掉整个 effect 会让面板退化成三段且**无报错**。
+         *
+         * ⇒ 那六个符号是**已知的死代码**，删除会牵动同一个 effect 的写入，
+         *   风险大于收益，故保留并登记。将来重构的正确做法是把 `permanentLocked`
+         *   一并从这次响应里摘掉，只留两个窗口天数。
          */
         null,
         provider === 'qoder' || provider === 'qodercn'
@@ -8396,11 +8479,11 @@ function ProviderPanel({
         /**
          * ★ **分档窗口按钮**（2026-11-19，用户指定位置：永久积分 与 模型 之间）。
          *
-         * ⚠️ 只在 `usesExpiryWindow` 的渠道渲染：没有「按到期分桶」概念的渠道
-         *（如纯 token 余额、百分比配额）没有窗口可设，渲染一个点了没用的按钮
-         * 比不渲染更糟（本仓记过同型教训）。
+         * ⚠️ 门控是 {@link supportsCreditWindowEntry}（**不是**裸 `usesExpiryWindow`）：
+         * 锁定开关搬进弹窗后，`permanentLock` 但**无窗口**的家（当前是 `loomy`）
+         * 也必须有入口，否则它的锁开关彻底不可达 —— 已锁定的用户永远解锁不了。
          */
-        supportsExpiryWindow
+        supportsCreditWindowEntry
           ? React.createElement('button', {
               className: 'dim-jh-btn dim-jh-iconTextBtn',
               title: `设置本渠道的积分分档窗口（距过期多少天算「临期」/「短期」）。`

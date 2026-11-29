@@ -842,22 +842,39 @@ export function sumAvailableCredits(accounts, opts) {
      */
     const usableShort = backendOrderTier(split, false, imminentFloor, expiringFloor) !== CREDIT_ORDER_TIER.none;
     /**
-     * ★★★ **长期二档是唯一「扁平档看不见、八档却可用」的额度**（2026-11-29）。
+     * ★★★ **临期二档 / 短期二档也是「扁平档看不见、八档却可用」的额度**（2026-11-29 审核修）。
      *
-     * 用户定案：`longTermFloor > 0` 时锁定只锁**长期一档 + 永久**，
-     * **长期二档（`0 < 长期 ≤ 阈值`）仍可用** ⇒ 它必须计入「可用积分」，
-     * 否则一个「锁了长期但留有少量长期」的号会被算成可用 0，
-     * 而选号层的 `buddyTierRank` 会继续用它（`src/buddy-balance-selector.ts`
-     * 的锁定门已改用元组）—— 又是同一个「数字骗人」。
+     * ## ⚠️ 这是一个真实的判断标准自相矛盾（同一个函数里两种语义）
      *
-     * ⚠️ **零回归**：`longTermFloor` 缺省 `0` 时 `0 < 长期 ≤ 0` 恒假 ⇒ 本段不发生。
+     * `usableShort` 用的是**扁平** `backendOrderTier`（链式降级）⇒ 它把
+     * 「临期 5 / 阈值 20」判成 `perm`→**锁定态 `none`** ⇒ 那 5 点**不计入**。
+     * 而选号层的锁定门用的是**元组** `buddyTierRank` ⇒ 判成临期二档 `[0,1]`、
+     * **会真的烧掉那 5 点**。
+     *
+     * | 号 | 八档档位（阈值 20）| 锁定态实际 | 修前累加 | 本实现 |
+     * |---|---|---|---|---|
+     * | 临期 5 / 长期 800 | 临期二档 `[0,1]` = 可用 | 能烧那 5 点 | **0** 🚨 | 5 ✅ |
+     *
+     * ⇒ 徽标写「可用 0」，请求却发出去了 —— 正是 D5 当初要消灭的「数字骗人」，
+     *   只是方向从「多算」变成「少算」。
+     *
+     * ## 修法：二档的可用性一律走**元组**（与选号层同源）
+     *
+     * ⚠️ 但**不能整个换掉** `usableShort`：它还要判「窗口内总共有多少」，
+     * 而扁平档在那里是对的（S6 落盘快照 / `tierNow` 都用扁平，见上方长注释）。
+     * ⇒ 保留 `usableShort` 判「该号是否可用」，另加 `tierRank` 判「二档额度」。
+     */
+    const tierRank = backendTierRank(split, false, imminentFloor, expiringFloor, longTermFloor);
+    const rankUsable = backendTierRankIsUsable(tierRank);
+    if (!usableShort && !rankUsable) continue;
+    // ⚠️ 只累加「短期 + 临期」：不含长期一档、不含永久、不含已过期
+    if (usableShort || rankUsable) total += positiveAmount(split.shortTerm) + positiveAmount(split.imminent);
+    /**
+     * ⚠️ 长期二档（`0 < 长期 ≤ longTermFloor`）：锁定态仍可用 ⇒ 计入。
+     * 走元组判（`[2,1]`），与上面 `rankUsable` 同一口径。
      */
     const longTerm = positiveAmount(split.longTerm);
-    const longTermSecond = longTermFloor > 0 && longTerm > 0 && longTerm <= longTermFloor;
-    if (!usableShort && !longTermSecond) continue;
-    // ⚠️ 只累加「短期 + 临期」：不含长期一档、不含永久、不含已过期
-    if (usableShort) total += positiveAmount(split.shortTerm) + positiveAmount(split.imminent);
-    if (longTermSecond) total += longTerm;
+    if (tierRank[0] === CREDIT_ORDER_TIER.permanent && tierRank[1] === 1) total += longTerm;
   }
   return seen ? total : null;
 }
