@@ -78,6 +78,23 @@ function backendSplit(packages: CreditPackage[], windowDays = WINDOW_DAYS, now =
  * 两者的**共同维度**是 `expiring`（必须逐分不差）；而前端的
  * `permanent + longTerm` 恰好等于后端的 `permanent`（同一个集合的两种切法）。
  * 故对账时按此归约 —— 这样「前端多算/少算临时积分」这类真实漂移仍会被抓住。
+ *
+ * ★★★ **2026-11-29 八档改造：后端也有 `longTerm` 了 ⇒ 归约口径必须跟着改**
+ *
+ * 改前：后端「窗口外」是**一个**桶（`permanent`），前端是**两个**（`permanent` +
+ * `longTerm`）⇒ 归约方向是「前端合并成一个」。
+ *
+ * 改后：**两边都是两个桶**，而且判据同源（有日期 ⇒ `longTerm`，无日期 ⇒ `permanent`）
+ * ⇒ 归约方向反过来变成「**后端合并成一个**」（把后端的 `longTerm` 并回 `permanent`）。
+ *
+ * ⚠️ 为什么保留归约而不直接逐键比：`expired` 那个键两边都有，但**前端恒有**
+ * `longTerm` / `permanent` 两键而后端**只在 `> 0` 时给键**（既有约定，
+ * 见 `splitBuddyCreditsByExpiry` 的返回注释）⇒ 形状本来就不同。
+ * 归约把两边都归一成「三键形状」，随后仍是**逐键全量 `toEqual`**（不是 `toMatchObject`）。
+ *
+ * ⚠️ 这样还**更严**了：改前若后端把「有日期」误判进 `permanent`、前端判 `longTerm`，
+ * 归约后两者仍然相等 ⇒ **测不出来**。现在后端的那两桶也参与对账，
+ * 落错桶会精确变红（见 `backendSplit` 下方新增的 `longTerm` 断言）。
  */
 function reduceFrontendToBackend(frontend: { expiring: number; longTerm: number; permanent: number; expired?: number }) {
   // ⚠️ `expired` 也要带过去（2026-11-02）：两边都把它从 `expiring` 摘出来了，
@@ -86,8 +103,30 @@ function reduceFrontendToBackend(frontend: { expiring: number; longTerm: number;
   //    语义仍等于后端 `expiring`（15 天内全部）⇒ 本条归约**无需改动**。
   return {
     expiring: frontend.expiring,
-    permanent: frontend.permanent + frontend.longTerm,
+    longTerm: frontend.longTerm,
+    permanent: frontend.permanent,
     ...frontend.expired === undefined ? {} : { expired: frontend.expired },
+  }
+}
+
+/**
+ * 把**后端**八档的拆分结果归约成与前端同形的三桶口径。
+ *
+ * ⚠️ 后端 `longTerm` / `imminent` / `expired` 都是**可选键**（`> 0` 才出现），
+ * 前端恒有这些键 ⇒ 必须补齐形状再比，否则「键多一个」会假红。
+ */
+function reduceBackendToThree(split: {
+  expiring: number
+  permanent: number
+  longTerm?: number
+  imminent?: number
+  expired?: number
+}) {
+  return {
+    expiring: split.expiring,
+    longTerm: split.longTerm ?? 0,
+    permanent: split.permanent,
+    ...split.expired === undefined ? {} : { expired: split.expired },
   }
 }
 
@@ -562,14 +601,28 @@ describe('与后端 splitBuddyCreditsByExpiry 对账', () => {
       expect(frontend).not.toBeNull()
       /**
        * ⚠️ 后端返回里带可选键 `imminent`（前端三档引入后新增），而
-       * `reduceFrontendToBackend` 只归约**两桶**（`expiring` / `permanent` /
-       * `expired`）⇒ 直接 `toEqual` 会因「后端多一个键」假红。
+       * `reduceFrontendToBackend` 只归约**三桶**（`expiring` / `longTerm` /
+       * `permanent` / `expired`）⇒ 直接 `toEqual` 会因「后端多一个键」假红。
        * 临期子量**单独对账**（下面那条），故这里先把它从后端结果里剔掉。
        * ⚠️ 不要因此改成 `toMatchObject`：那会让「某键消失」也变绿（假绿）。
        */
       const backend = backendSplit(packages, days, NOW)
-      const { imminent: _backendImminent, ...backendTwo } = backend as Record<string, unknown>
-      expect(reduceFrontendToBackend(frontend!)).toEqual(backendTwo)
+      const { imminent: _backendImminent, ...backendRest } = backend as Record<string, unknown>
+      /**
+       * ★★★ **2026-11-29 八档：后端也有了 `longTerm`，两边同形后逐键全量对账**
+       *
+       * 改前这里比的是「前端 `permanent + longTerm`」对「后端 `permanent`」。
+       * 改后两边都按「有日期 ⇒ `longTerm` / 无日期 ⇒ `permanent`」拆
+       * ⇒ 直接比三桶（`longTerm` 也参与），落错桶会精确变红。
+       */
+      expect(reduceFrontendToBackend(frontend!)).toEqual(reduceBackendToThree(
+        backendRest as unknown as {
+          expiring: number
+          permanent: number
+          longTerm?: number
+          expired?: number
+        },
+      ))
       /**
        * ★★ **临期子量也必须逐分对账**（2026-11-17 三档）。
        *
@@ -596,12 +649,12 @@ describe('与后端 splitBuddyCreditsByExpiry 对账', () => {
   it('时间前进后两侧同步越线', () => {
     const packages = [pkg({ remaining: 100, deductionEndTime: NOW + 15 * DAY + 30_000 })]
     const before = splitCreditsByExpiry(packages, WINDOW_DAYS, NOW, IMMINENT_DAYS)
-    expect(reduceFrontendToBackend(before!)).toEqual(backendSplit(packages, WINDOW_DAYS, NOW, IMMINENT_DAYS))
+    expect(reduceFrontendToBackend(before!)).toEqual(reduceBackendToThree(backendSplit(packages, WINDOW_DAYS, NOW, IMMINENT_DAYS)))
     // 40 秒后越过 15 天线
     const later = NOW + 40_000
     const after = splitCreditsByExpiry(packages, WINDOW_DAYS, later, IMMINENT_DAYS)
     expect(after).toEqual(expectSplit({ expiring: 100, longTerm: 0, permanent: 0, earliestExpiringAt: NOW + 15 * DAY + 30_000, earliestExpiringAmount: 100 }, { shortTerm: 100, earliestShortTermAt: NOW + 15 * DAY + 30_000 }))
-    expect(reduceFrontendToBackend(after!)).toEqual(backendSplit(packages, WINDOW_DAYS, later))
+    expect(reduceFrontendToBackend(after!)).toEqual(reduceBackendToThree(backendSplit(packages, WINDOW_DAYS, later)))
   })
 
   /**
@@ -639,8 +692,16 @@ describe('与后端 splitBuddyCreditsByExpiry 对账', () => {
     // 前端三档归约成后端两档后必须逐分不差。
     const frontend = splitCreditsByExpiry(traePackages, WINDOW_DAYS, base, IMMINENT_DAYS)
     const backend = backendSplit(traePackages, WINDOW_DAYS, base)
-    const { imminent: _beImminent, ...backendTwo } = backend as Record<string, unknown>
-    expect(reduceFrontendToBackend(frontend!)).toEqual(backendTwo)
+    const { imminent: _beImminent, ...backendRest } = backend as Record<string, unknown>
+    // ★ 八档：三桶逐键全量对账（`longTerm` 现在两边都有，落错桶会精确变红）。
+    expect(reduceFrontendToBackend(frontend!)).toEqual(reduceBackendToThree(
+      backendRest as unknown as {
+        expiring: number
+        permanent: number
+        longTerm?: number
+        expired?: number
+      },
+    ))
     expect(frontend!.imminent, '临期子量也必须与后端同判').toBe(backend.imminent ?? 0)
   })
 })

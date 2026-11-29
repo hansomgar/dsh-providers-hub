@@ -104,6 +104,7 @@ export function computeCoverage(
   now,
   imminentFloor = 0,
   expiringFloor = 0,
+  longTermFloor = 0,
 ) {
   const empty = {
     imminentAccounts: 0,
@@ -114,6 +115,20 @@ export function computeCoverage(
     imminentAmount: 0,
     shortTermAmount: 0,
     permanentAmount: 0,
+    /**
+     * ★★★ **八档新增的覆盖数**（2026-11-29）。
+     *
+     * | 字段 | 含义 |
+     * |---|---|
+     * | `imminentLowAccounts` | 临期二档（0 < 临期 ≤ `imminentFloor`）|
+     * | `shortTermLowAccounts` | 短期二档（0 < 纯短期 ≤ `expiringFloor`）|
+     * | `longTermAccounts` | 长期一档（长期 > `longTermFloor`）|
+     * | `longTermLowAccounts` | 长期二档（0 < 长期 ≤ `longTermFloor`）|
+     */
+    imminentLowAccounts: 0,
+    shortTermLowAccounts: 0,
+    longTermAccounts: 0,
+    longTermLowAccounts: 0,
   }
   if (!Array.isArray(accounts)) return empty
   /**
@@ -123,6 +138,7 @@ export function computeCoverage(
   const floorOf = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0)
   const iFloor = floorOf(imminentFloor)
   const eFloor = floorOf(expiringFloor)
+  const lFloor = floorOf(longTermFloor)
   const out = { ...empty, totalAccounts: accounts.length }
   for (const account of accounts) {
     const packages = account?.packages
@@ -157,6 +173,15 @@ export function computeCoverage(
      * 且**不会报任何错** —— 用户会以为窗口设置坏了。
      */
     const permanent = (Number(split.permanent) || 0) + (Number(split.longTerm) || 0)
+    /**
+     * ★ **八档：长期量**（2026-11-29）。
+     *
+     * ⚠️ 与上面的 `permanent` **不同源**：`permanent` 是「永久档」的**展示口径**
+     *（= `permanent + longTerm`，与后端 `buddyBalanceTier` 的 per-package 语义对齐）；
+     *   而 `longTermAmount` 只取 `longTerm`（= 有日期但超出短期窗口那部分），
+     *   专供「长期一/二档」计数 —— 两者刻意分开，别合并。
+     */
+    const longTermAmount = Number(split.longTerm) || 0
     // ⚠️ `expired` 是已作废的包，不参与任何档（它在 split 里是独立字段）
     const expired = Number(split.expired) || 0
     /**
@@ -180,6 +205,15 @@ export function computeCoverage(
      */
     const countsImminent = imminent > iFloor
     const countsShortTerm = shortTerm > eFloor
+    /**
+     * ★ **八档：长期也要分一/二档**（2026-11-29）。
+     *
+     * ⚠️ 前端 `longTerm` = 后端「≥ 短期窗口 **且有日期**」那部分
+     *（对照见上面那张表）；后端 `permanent` 只装「无日期」。
+     * ⇒ 这里 `longTerm` 一个变量就够，不用再拆。
+     */
+    const countsLongTerm = longTermAmount > lFloor
+    const countsLongTermLow = longTermAmount > 0 && longTermAmount <= lFloor
     // ⚠️ 金额按档累加（同一账号的两档互不重叠，故金额可以直接相加）
     out.imminentAmount += imminent
     out.shortTermAmount += shortTerm
@@ -193,6 +227,11 @@ export function computeCoverage(
     if (countsImminent) out.imminentAccounts += 1
     if (countsShortTerm) out.shortTermAccounts += 1
     if (permanent > 0) out.permanentAccounts += 1
+    /** ★ 八档：二档覆盖数（「不足阈值但 > 0」的那部分）。 */
+    if (imminent > 0 && imminent <= iFloor) out.imminentLowAccounts += 1
+    if (shortTerm > 0 && shortTerm <= eFloor) out.shortTermLowAccounts += 1
+    if (countsLongTerm) out.longTermAccounts += 1
+    if (countsLongTermLow) out.longTermLowAccounts += 1
     // ⚠️ 「无可用积分」判据要含 `expired`：只有作废包的账号确实没有可用积分
     if (imminent <= 0 && shortTerm <= 0 && permanent <= 0 && expired <= 0) {
       out.noCreditAccounts += 1
@@ -534,6 +573,8 @@ export function isWindowDirty(input) {
   }
   if (normFloor(saved.imminentFloor) !== normFloor(src.draftImminentFloor)) return true
   if (normFloor(saved.expiringFloor) !== normFloor(src.draftExpiringFloor)) return true
+  /** ★ 长期阈值（2026-11-29 八档）：同一条归一化规则。 */
+  if (normFloor(saved.longTermFloor) !== normFloor(src.draftLongTermFloor)) return true
   const subDraft = src.subDraft
   if (subDraft === null || typeof subDraft !== 'object') return false
   const savedSub = saved.subagent

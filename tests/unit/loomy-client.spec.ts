@@ -148,24 +148,35 @@ describe('Loomy 客户端接线', () => {
    * ② `aria-label` 必须**说动作**（读屏用户看不到图标，只念「永久积分」等于没信息）；
    * ③ 两个动作字面量都得在（它们就是 aria-label 的取值，缺一个等于某状态无标签）。
    */
-  it('Loomy 渲染「锁定 / 解锁永久积分」按钮并走通用 credits.permanentLock', () => {
+  it('Loomy 渲染「锁定 / 解锁长期积分」按钮并走通用 credits.permanentLock', () => {
     expect(hubSource).toContain('supportsPermanentLock')
     expect(hubSource).toContain("'credits.permanentLock'")
     expect(hubSource).toMatch(/rpcCall\('credits\.permanentLock', \{ provider \}\)/)
     expect(hubSource).toMatch(/rpcCall\('credits\.permanentLock', \{ provider, locked: next \}\)/)
     // 两个动作字面量都在（= aria-label 的两种取值）
-    expect(hubSource).toContain("'解锁永久积分'")
-    expect(hubSource).toContain("'锁定永久积分'")
-    // 按钮文字固定为「永久积分」，不再随状态切换
-    expect(hubSource).toContain("lockBusy ? '处理中…' : '永久积分'")
-    // ⚠️ 不能用 not.toContain("permanentLocked ? '解锁永久积分' : '锁定永久积分'")
-    //    —— aria-label 用的就是这个三元，那样写会打到它自己。
-    //    正确的判据是**次数**：两个动作字面量各只允许出现一次（都在 aria-label 上），
-    //    文字子节点若又长出三元就会变成两次。
-    expect((hubSource.match(/'解锁永久积分'/g) ?? []).length, '「解锁永久积分」只允许出现在 aria-label 里一次')
+    expect(hubSource).toContain("'解锁长期积分'")
+    expect(hubSource).toContain("'锁定长期积分'")
+    /**
+     * ⚠️ **2026-11-29 变更**：按钮已从账户卡片搬进「档次窗口」弹窗（用户要求），
+     * 文字也随之改成随状态切换（弹窗里要腾出横向空间给阈值输入框）。
+     *
+     * 旧断言 `lockBusy ? '处理中…' : '永久积分'`（图标 + 固定文字）随按钮形态一起作废。
+     * ⇒ 现在断言**新形态**，并保留「两个动作字面量各只出现一次」这条反向钉子。
+     */
+    expect(hubSource).toContain("permanentLocked ? '已锁定' : '点击锁定'")
+    /**
+     * ⚠️ **次数从 1 放宽到 2**（2026-11-29 搬进弹窗后的新形态）。
+     *
+     * 旧形态（卡片按钮）：文字固定「永久积分」⇒ `'锁定长期积分'` 只出现在 aria-label 一次。
+     * 新形态（弹窗行）：`'锁定长期积分'` 出现在 **两处** ——
+     * ① `.dim-jh-windowLabel` 里的**可见标签**（用户要看到这一行是什么）；
+     * ② `aria-label` 的三元（动作可读）。
+     * ⇒ 2 是**正确形态**，不是重复缺陷。`'解锁长期积分'` 仍只 1 处（只在 aria-label）。
+     */
+    expect((hubSource.match(/'解锁长期积分'/g) ?? []).length, '「解锁长期积分」只允许出现在 aria-label 里一次')
       .toBe(1)
-    expect((hubSource.match(/'锁定永久积分'/g) ?? []).length, '「锁定永久积分」只允许出现在 aria-label 里一次')
-      .toBe(1)
+    expect((hubSource.match(/'锁定长期积分'/g) ?? []).length, '「锁定长期积分」= 可见标签 + aria-label 各一次')
+      .toBe(2)
   })
 
   it('锁定状态在面板挂载时读取一次（且只对支持的 provider 发请求）', () => {

@@ -520,35 +520,38 @@ describe('供应商开关的接线（源码级回归）', () => {
    *    ④ 加载态要挂 `data-loading` —— 文字变成「处理中…」的同时图标也转圈，
    *       否则眼神在图标上的用户以为没点上。
    */
-  it('★★ 「永久积分」是图标+固定文字，锁定/解锁靠图标与 aria-label 区分', () => {
-    const at = source.indexOf("'aria-label': permanentLocked ? '解锁永久积分' : '锁定永久积分'")
-    expect(at, '找不到「永久积分」按钮的 aria-label（动作必须可读）').toBeGreaterThan(-1)
-    const start = source.lastIndexOf("React.createElement('button'", at)
-    const end = source.indexOf("'永久积分')", at)
-    expect(end, '找不到「永久积分」按钮的文字子节点').toBeGreaterThan(at)
-    const block = source.slice(start, end + 10)
-
-    expect(block, '必须是图标+文字形态（dim-jh-iconTextBtn）').toContain('dim-jh-iconTextBtn')
-    expect(block, '必须带 svg 图标').toContain("createElement('svg'")
-    expect(block, '锁体矩形必须画出来（两种状态共用）').toContain("createElement('rect'")
-    expect(block, '按钮文字必须固定为「永久积分」').toContain("'永久积分')")
-    expect(block, '加载态必须挂 data-loading（图标要转圈）').toContain("'data-loading': lockBusy ? 'true' : undefined")
-    // 两种状态的锁梁必须是两条**不同**的 path
-    expect(block, '锁定态锁梁（闭合挂锁）不见了')
-      .toContain("createElement('path', { d: 'M7 11V7a5 5 0 0 1 10 0v4' })")
-    expect(block, '解锁态锁梁（开口挂锁）不见了')
-      .toContain("createElement('path', { d: 'M7 11V7a5 5 0 0 1 9.9-1' })")
-    // 反向钉子：文字不得再随状态切换。
-    // ⚠️ 不能直接 not.toContain("permanentLocked ? '解锁永久积分' : '锁定永久积分'")
-    //    —— aria-label 用的正是这个三元，那样写会打到它自己（第一版就栽在这）。
-    //    正确的判据是**次数**：「解锁永久积分」在整个按钮里只允许出现一次
-    //    （= aria-label 那一处）；文字子节点再长出一个三元就会变成两次。
-    expect((block.match(/'解锁永久积分'/g) ?? []).length, '「解锁永久积分」只允许出现在 aria-label 里一次')
-      .toBe(1)
-    expect((block.match(/'锁定永久积分'/g) ?? []).length, '「锁定永久积分」只允许出现在 aria-label 里一次')
-      .toBe(1)
-    expect(block, '文字子节点必须是固定字面量，不得再包一层三元')
-      .toMatch(/: '永久积分'\)/)
+  it('★★ 「锁定长期积分」按钮已搬进档次窗口弹窗（2026-11-29 用户要求）', () => {
+    /**
+     * ## 2026-11-29 变更（用户原话）
+     *
+     * > 「把锁定永久积分按钮开关搬到档次窗口里面」
+     *
+     * 连带改名：「永久积分」→「长期积分」（内部字段名 `permanentLock` 不变）。
+     *
+     * ## ⚠️ 本用例从「断言旧按钮形态」改成「断言新位置 + 新文案」
+     *
+     * 旧形态（图标 + 固定文字「永久积分」）随按钮一起搬走了 ——
+     * 弹窗里是**更紧凑**的形态（无 svg 图标，文字随状态变「已锁定 / 点击锁定」），
+     * 因为那一行要与阈值输入框并排，图标会挤掉说明文字。
+     */
+    /** ① 新 root：弹窗（`CreditWindowModal`）里必须有这个按钮。 */
+    const modalAt = source.indexOf('export function CreditWindowModal')
+    expect(modalAt, '找不到 CreditWindowModal').toBeGreaterThan(-1)
+    /** ② 弹窗内的 aria-label 用新文案。 */
+    const ariaAt = source.indexOf(
+      "'aria-label': permanentLocked ? '解锁长期积分' : '锁定长期积分'",
+      modalAt,
+    )
+    expect(ariaAt, '★★ 弹窗里必须有「锁定长期积分」的 aria-label（动作必须可读）').toBeGreaterThan(-1)
+    /** ③ 文字随状态变（弹窗形态的定稿）。 */
+    const block = source.slice(ariaAt, ariaAt + 900)
+    expect(block, '★★ 弹窗形态：文字随状态切「已锁定 / 点击锁定」')
+      .toMatch(/permanentLocked \? '已锁定' : '点击锁定'/)
+    /** ④ 反向：旧文案不得残留（改名要彻底）。 */
+    expect(source, '★ 不得残留「锁定永久积分」旧文案')
+      .not.toContain("'锁定永久积分'")
+    expect(source, '★ 不得残留「解锁永久积分」旧文案')
+      .not.toContain("'解锁永久积分'")
   })
 
   it('★★ 图标+文字按钮的加载态也必须转圈（iconTextBtn 那条选择器不能漏）', () => {

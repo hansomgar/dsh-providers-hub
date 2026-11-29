@@ -601,15 +601,17 @@ describe('★★★ 包必须带 deductionEndTime（否则分档恒判「永久�
    * 只断言「字段存在」不够 —— 若两值不一致（比如写成了秒），
    * 字段在、分档仍错。故直接用共享的 splitBuddyCreditsByExpiry 验证。
    */
-  it('★★★ 分档结果正确：daily 落「临期」、longterm 落「永久」', async () => {
+  it('★★★ 分档结果正确：daily 落「临期」、longterm 落「长期」', async () => {
     const { splitBuddyCreditsByExpiry } = await import('../../src/buddy-balance-rank.js')
     const balance = buildQwenworkBalance(snapshot, now)
     const split = splitBuddyCreditsByExpiry(balance, now, 15 * 86400_000, 5 * 86400_000)
     expect(split).toBeDefined()
     // ⚠️ daily 200 在 15 天窗口内 ⇒ 落 expiring（**这是可用性判据**）。
     expect(split.expiring, 'daily 必须落「临期」，否则锁定后该号不可用').toBe(200)
-    // ⚠️ longterm 500 在 92 天后 ⇒ 落 permanent。
-    expect(split.permanent).toBe(500)
+    // ★ 八档拆桶：longterm 500 在 92 天后 **且有 validTo 日期** ⇒ 落 `longTerm`
+    //   （改前落 `permanent`）。`permanent` 现在只装「无到期日期」那部分。
+    expect(split.longTerm, 'longterm 有日期且超出窗口 ⇒ 长期桶').toBe(500)
+    expect(split.permanent, '有日期 ⇒ 永久桶为 0').toBe(0)
   })
 
   /** ⚠️ 没有 validTo 时不写 deductionEndTime（**绝不编造日期**，本仓红线）。 */

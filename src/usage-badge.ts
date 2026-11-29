@@ -133,6 +133,16 @@ interface BadgeSnapshot {
   imminentFloor?: number
   /** ★ **纯短期下限**（同上；`expiring - imminent` ≤ 它 ⇒ 按永久排队）。 */
   expiringFloor?: number
+  /**
+   * ★★★ **长期档的积分下限**（2026-11-29 八档）。
+   *
+   * 与上面两个阈值**同一批透传**（`badgeWindowFieldsOf` 一处出口）。
+   *
+   * ⚠️ 漏了它的症状与 `imminentFloor` 那次**逐字同型**：徽标弹窗拿不到 ⇒ 落 0
+   * ⇒ 弹窗按「长期不分子档」渲染，而面板与选号已经按阈值分档 ⇒ 同一渠道
+   * 两个地方给出不同档位（本仓红线：同一语义不得两套判据）。
+   */
+  longTermFloor?: number
   subscription?: RpcUsageBadgeSubscription
 }
 
@@ -274,6 +284,8 @@ export function createUsageBadge(deps: UsageBadgeDeps): UsageBadge {
        */
       ...balances.value.imminentFloor === undefined ? {} : { imminentFloor: balances.value.imminentFloor },
       ...balances.value.expiringFloor === undefined ? {} : { expiringFloor: balances.value.expiringFloor },
+      /** ★ 长期阈值（2026-11-29 八档）：与前两个同一条出口，见 `badgeWindowFieldsOf`。 */
+      ...balances.value.longTermFloor === undefined ? {} : { longTermFloor: balances.value.longTermFloor },
       /**
        * ⚠️ 2026-11-18：与 windowDays/imminentDays 同批透传（客户端用它决定
        *    是否显示「可用/总」）。
@@ -417,13 +429,20 @@ export function badgeWindowFieldsOf(
     imminentDays?: number
     imminentFloor?: number
     expiringFloor?: number
+    longTermFloor?: number
   },
-): Pick<BadgeSnapshot, 'windowDays' | 'imminentDays' | 'imminentFloor' | 'expiringFloor'> {
+): Pick<BadgeSnapshot, 'windowDays' | 'imminentDays' | 'imminentFloor' | 'expiringFloor' | 'longTermFloor'> {
   return {
     ...balances.windowDays === undefined ? {} : { windowDays: balances.windowDays },
     ...balances.imminentDays === undefined ? {} : { imminentDays: balances.imminentDays },
     ...balances.imminentFloor === undefined ? {} : { imminentFloor: balances.imminentFloor },
     ...balances.expiringFloor === undefined ? {} : { expiringFloor: balances.expiringFloor },
+    /**
+     * ★ 长期阈值（2026-11-29 八档）—— 与上面三个**同一条出口**：
+     * 新增字段必须加到这里，否则 `loadSnapshot` 内联那几行与 `badgeWindowFieldsOf`
+     * 会分叉（本函数存在的全部理由就是消灭那份内联实现）。
+     */
+    ...balances.longTermFloor === undefined ? {} : { longTermFloor: balances.longTermFloor },
   }
 }
 

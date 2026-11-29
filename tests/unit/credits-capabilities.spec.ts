@@ -828,7 +828,7 @@ describe('永久积分锁定能力', () => {
     it('loomy 仍说「每日赠送额度」（它是当日到期的池，与 buddy 不同）', () => {
       const copy = permanentLockCopy(LOOMY.id)
       expect(copy.lockedNotice).toContain('每日赠送额度')
-      expect(copy.unlockedNotice).toContain('永久积分')
+      expect(copy.unlockedNotice).toContain('长期积分')
       expect(copy.lockTitle).not.toContain('天内到期')
     })
 
@@ -839,7 +839,7 @@ describe('永久积分锁定能力', () => {
      * 两条 permanent-lock 的 31 条**全绿** —— 没有任何判据守这一点。
      *
      * 为什么这是缺陷而不是措辞洁癖：`lockTitle` 渲染在**未锁定**状态的按钮上，
-     * 那一刻「永久积分留着不动」是**假的**（永久积分正被消耗）；只有 `lockedTitle`
+     * 那一刻「长期积分留着不动」是**假的**（永久积分正被消耗）；只有 `lockedTitle`
      * 才能直陈现状。两者同文 ⇒ 说明与实际计费口径相反。
      * 另一侧同样要钉住：同面板「刚解锁」的 `unlockedNotice` 说「会继续使用永久积分」，
      * 若未锁定的 `lockTitle` 也说「留着不动」，两句话在同一屏上自相矛盾。
@@ -886,11 +886,11 @@ describe('永久积分锁定能力', () => {
         const copy = permanentLockCopy(id)
         for (const key of ['lockTitle', 'lockedTitle', 'lockedNotice']) {
           const text: string = copy[key]
-          const keepIdx = text.indexOf('永久积分留着不动')
+          const keepIdx = text.indexOf('长期积分留着不动')
           const burnIdx = text.search(/只消耗 \d+ 天内到期的积分|只消耗每日赠送额度/)
           // 「没有可用账号」/「无可用账号」两种措辞都认（见上方注释）。
           const emptyIdx = text.search(/没有可用账号|无可用账号/)
-          expect(keepIdx, `${id}.${key} 没说「永久积分留着不动」`).toBeGreaterThan(-1)
+          expect(keepIdx, `${id}.${key} 没说「长期积分留着不动」`).toBeGreaterThan(-1)
           expect(burnIdx, `${id}.${key} 没说「只消耗什么」`).toBeGreaterThan(-1)
           expect(emptyIdx, `${id}.${key} 没说「用完就没有可用账号」`).toBeGreaterThan(-1)
           // 顺序：留着什么 → 烧什么 → 烧完怎样

@@ -1488,25 +1488,27 @@ export class AccountPool {
      */
     const imminentFloor = setting?.imminentFloor
     const expiringFloor = setting?.expiringFloor
+    /** ★ 长期阈值（2026-11-29 八档）：同样 `0` 是合法值（关掉）。 */
+    const longTermFloor = setting?.longTermFloor
     const isNonNeg = (v: unknown): v is number =>
       typeof v === 'number' && Number.isFinite(v) && v >= 0
     const validWindow = isNonNeg(windowDays)
     const validImminent = isNonNeg(imminentDays)
     const validImminentFloor = isNonNeg(imminentFloor)
     const validExpiringFloor = isNonNeg(expiringFloor)
+    const validLongTermFloor = isNonNeg(longTermFloor)
     /**
      * ⚠️ **本次载荷是否提到任何一个字段**。
      *
      * 这就是「恢复默认」与「只配了一部分」的分界线：
-     * 四个字段**全部缺席** ⇒ 恢复默认（删键）；
-     * 任一在场 ⇒ 合并写入（缺席的字段从 `existing` 继承）。
+     * **全部缺席** ⇒ 恢复默认（删键）；任一在场 ⇒ 合并写入（缺席字段从 `existing` 继承）。
      *
-     * ⚠️⚠️ **两个阈值必须参与这条判据**（2026-11-27 上游审计 D1）：
-     * 漏了它们 ⇒ `setCreditWindow({ imminentFloor: 20 })` 会被判成
+     * ⚠️⚠️ **三个阈值必须参与这条判据**（2026-11-27 上游审计 D1 + 2026-11-29 八档）：
+     * 漏了它们 ⇒ `setCreditWindow({ longTermFloor: 20 })` 会被判成
      * 「恢复默认」⇒ **整条删键** ⇒ 阈值**根本存不进去**。
      */
     const anyFieldPresent = validWindow || validImminent
-      || validImminentFloor || validExpiringFloor
+      || validImminentFloor || validExpiringFloor || validLongTermFloor
     const next: CreditWindowMap = { ...this.creditWindowCache }
     /**
      * ⚠️⚠️ **必须保留 `subagent`**（2026-11-24 用户报障，真缺陷）。
@@ -1568,6 +1570,7 @@ export class AccountPool {
         ...keep('imminentDays', validImminent, imminentDays),
         ...keep('imminentFloor', validImminentFloor, imminentFloor),
         ...keep('expiringFloor', validExpiringFloor, expiringFloor),
+        ...keep('longTermFloor', validLongTermFloor, longTermFloor),
         /**
          * ⚠️ **必须带上 `subagent`**（与上面同一个「整体替换」陷阱）。
          *
@@ -1629,15 +1632,19 @@ export class AccountPool {
         ...(current.imminentDays === undefined ? {} : { imminentDays: current.imminentDays }),
         ...(current.imminentFloor === undefined ? {} : { imminentFloor: current.imminentFloor }),
         ...(current.expiringFloor === undefined ? {} : { expiringFloor: current.expiringFloor }),
+        /** ★ 长期阈值（2026-11-29 八档）：清除子代理时**也必须保留**。 */
+        ...(current.longTermFloor === undefined ? {} : { longTermFloor: current.longTermFloor }),
       }
       /**
        * ⚠️ 去掉 subagent 后若**只剩空对象**，整条删键
        *（否则会留下一个永不消费的噪音 provider 键）。
        *
-       * ⚠️ **四个字段全缺席才算空** —— 只配了阈值的 provider 不能在这里被删掉。
+       * ⚠️ **五个字段全缺席才算空** —— 只配了任一个阈值的 provider
+       * 不能在这里被删掉（`longTermFloor` 尤其容易漏，它可与窗口天数无关）。
        */
       if (rest.windowDays === undefined && rest.imminentDays === undefined
-        && rest.imminentFloor === undefined && rest.expiringFloor === undefined) {
+        && rest.imminentFloor === undefined && rest.expiringFloor === undefined
+        && rest.longTermFloor === undefined) {
         delete next[provider]
       } else {
         next[provider] = rest

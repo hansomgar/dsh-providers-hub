@@ -316,6 +316,19 @@ export function CreditWindowModal(props) {
   const [draftImminentFloor, setDraftImminentFloor] = React.useState('')
   const [draftExpiringFloor, setDraftExpiringFloor] = React.useState('')
   /**
+   * ★★★ **长期阈值的草稿**（2026-11-29 八档需求）。
+   *
+   * ## 它同时是两个旋钮
+   *
+   * | 值 | 分档 | 锁定长期积分时 |
+   * |---|---|---|
+   * | `0`（缺省）| 不区分长期一/二档 | 锁**全部**长期 + 永久（= 八档前的现行为）|
+   * | `> 0` | 长期 > 值 = 一档；0 < 长期 ≤ 值 = 二档 | 锁**长期一档 + 永久**；**长期二档仍可用** |
+   *
+   * ⚠️ **缺省 0 是零回归的关键**：老用户的 `permanentLock: true` 行为逐字节不变。
+   */
+  const [draftLongTermFloor, setDraftLongTermFloor] = React.useState('')
+  /**
    * ★ 子代理设置草稿（2026-11-23）。
    *
    * ⚠️ `null` = 还没加载 / 无子代理设置 ⇒ 编辑区按默认值（follow）预填。
@@ -332,6 +345,82 @@ export function CreditWindowModal(props) {
    * 没有「位次」这个字段，而位次正是用户选「固定哪个号」的唯一稳定标识。
    */
   const [rotationAccounts, setRotationAccounts] = React.useState(null)
+
+  /**
+   * ★★★ **锁定长期积分**（2026-11-29 用户要求：从账户卡片搬进本弹窗）。
+   *
+   * ## 为什么搬
+   *
+   * 用户原话：「把锁定永久积分按钮开关搬到档次窗口里面」——
+   * 这个开关与窗口/阈值是**同一件事的三个旋钮**（都在决定「哪些额度参与排队」），
+   * 分居两处会让用户设完阈值又要回卡片找锁定。
+   *
+   * ## ⚠️ 判据与账户卡片**同源**（`supportsPermanentLock`）
+   *
+   * 它与 `usesExpiryWindow` **不是同一个集合**（`credits-capabilities.js:249` 有明文）：
+   * 有的渠道有分档但没有永久锁。⇒ 弹窗里必须**再判一次**，不能假设「能开弹窗就能锁」。
+   */
+  const canLockPermanent = supportsPermanentLock(provider)
+  const [permanentLocked, setPermanentLocked] = React.useState(false)
+  const [lockBusy, setLockBusy] = React.useState(false)
+  const [lockNotice, setLockNotice] = React.useState(null)
+  /**
+   * ⚠️ **文案用 `saved.windowDays ?? 默认`**，不用 `effectiveWindow` ——
+   * 后者跟着**草稿**走，而锁定文案描述的是**已生效**的规则
+   *（用户改了草稿还没保存时，「锁定后只烧 N 天内」的 N 不该变）。
+   */
+  const lockCopy = permanentLockCopy(provider, saved?.windowDays)
+
+  /**
+   * 读取锁定状态。
+   *
+   * ⚠️ 只在支持该能力的 provider 上发请求（与账户卡片同款理由）：
+   * 对不支持的 provider 发会拿到 `bad-request`，控制台留下必然失败的报错。
+   */
+  React.useEffect(() => {
+    if (!canLockPermanent) return undefined
+    let alive = true
+    void (async () => {
+      try {
+        const res = await rpcCall('credits.permanentLock', { provider })
+        if (!alive) return
+        setPermanentLocked(res?.locked === true)
+      } catch (caught) {
+        // 读失败不阻塞弹窗：保持「解锁」这一保守默认值（与后端缺省一致）。
+        console.error('[jet-hub] load permanent lock failed:', caught)
+      }
+    })()
+    return () => { alive = false }
+  }, [canLockPermanent, provider, rpcCall])
+
+  /**
+   * 切换锁定态。
+   *
+   * ⚠️ **先把草稿的阈值保存掉再切**？—— 不。两者是**独立请求**，
+   * 用户可能只想切锁定、不想保存阈值 ⇒ 这里只发 `credits.permanentLock`，
+   * 不动窗口草稿（草稿仍在，用户可继续编辑后单独保存）。
+   */
+  const togglePermanentLock = async () => {
+    if (!canLockPermanent || lockBusy) return
+    const next = !permanentLocked
+    setLockBusy(true)
+    setLockNotice(null)
+    try {
+      const res = await rpcCall('credits.permanentLock', { provider, locked: next })
+      setPermanentLocked(res?.locked === true)
+      setLockNotice({
+        tone: 'ok',
+        text: next ? lockCopy.lockedNotice : lockCopy.unlockedNotice,
+      })
+    } catch (caught) {
+      setLockNotice({
+        tone: 'error',
+        text: `切换失败：${caught instanceof Error ? caught.message : String(caught)}`,
+      })
+    } finally {
+      setLockBusy(false)
+    }
+  }
 
   // ---- 打开时读一次当前生效值 ----
   React.useEffect(() => {
@@ -365,6 +454,14 @@ export function CreditWindowModal(props) {
          */
         setDraftImminentFloor(res.imminentFloor ? String(res.imminentFloor) : '')
         setDraftExpiringFloor(res.expiringFloor ? String(res.expiringFloor) : '')
+      setDraftLongTermFloor(res.longTermFloor ? String(res.longTermFloor) : '')
+        /**
+         * ★ **长期阈值也要回填**（2026-11-29 八档）。
+         *
+         * ⚠️ 漏了它 ⇒ 面板上长期阈值恒空白 ⇒ 用户设过的值看不见，
+         *   而且**清不掉它**（清除判据依赖回填值）—— 与 D2 那次同型。
+         */
+        setDraftLongTermFloor(res.longTermFloor ? String(res.longTermFloor) : '')
         /**
          * ★ 子代理设置（2026-11-23）。
          *
@@ -431,6 +528,8 @@ export function CreditWindowModal(props) {
    */
   const parsedImminentFloor = parseFloorInput(draftImminentFloor)
   const parsedExpiringFloor = parseFloorInput(draftExpiringFloor)
+  /** ★ 长期阈值（2026-11-29 八档）：解析规则与前两个完全一致。 */
+  const parsedLongTermFloor = parseFloorInput(draftLongTermFloor)
   /**
    * 生效的草稿值：非法/为空时**回落到当前生效值**（而不是 0），
    * 这样预览始终可算、且不会因为用户清空输入框就「闪成 0 天」。
@@ -455,6 +554,8 @@ export function CreditWindowModal(props) {
    */
   const effectiveImminentFloor = resolveFloor(parsedImminentFloor, saved?.imminentFloor)
   const effectiveExpiringFloor = resolveFloor(parsedExpiringFloor, saved?.expiringFloor)
+  /** ★ 长期阈值（2026-11-29 八档）：解析/回落规则与前两个完全一致。 */
+  const effectiveLongTermFloor = resolveFloor(parsedLongTermFloor, saved?.longTermFloor)
   /**
    * ★ **覆盖数必须接阈值**（用户明确要求「改阈值立刻看到覆盖数变化」）。
    * ⚠️ 后端也是 `> floor` 判档 —— 两边不同源的话覆盖数会**骗人**。
@@ -466,6 +567,7 @@ export function CreditWindowModal(props) {
     Date.now(),
     effectiveImminentFloor,
     effectiveExpiringFloor,
+    effectiveLongTermFloor,
   )
   const ranges = windowRangeLabels(effectiveWindow, effectiveImminent)
   /**
@@ -521,10 +623,14 @@ export function CreditWindowModal(props) {
      */
     draftImminentFloor,
     draftExpiringFloor,
+    /** ★ 长期阈值（2026-11-29 八档）：同一理由，漏了它保存按钮不亮。 */
+    draftLongTermFloor,
   })
 
   const onSave = async () => {
-    if (windowInvalid || imminentInvalid) return
+    if (windowInvalid || imminentInvalid
+      || parsedImminentFloor === null || parsedExpiringFloor === null
+      || parsedLongTermFloor === null) return
     setBusy(true)
     setSaveError('')
     try {
@@ -591,6 +697,14 @@ export function CreditWindowModal(props) {
         payload.expiringFloor = normFloorForCompare(parsedExpiringFloor)
       }
       /**
+       * ★ **长期阈值**（2026-11-29 八档）：与前两个阈值**同一条规则**
+       *（清空 ⇒ 传 `0` = 关掉；非法 ⇒ 不传）。
+       */
+      if (parsedLongTermFloor !== null
+        && normFloorForCompare(parsedLongTermFloor) !== normFloorForCompare(saved?.longTermFloor)) {
+        payload.longTermFloor = normFloorForCompare(parsedLongTermFloor)
+      }
+      /**
        * ★ **子代理设置**（2026-11-23）。
        *
        * ⚠️ 只在校验通过时带上；校验失败**不阻断**窗口天数的保存 ——
@@ -602,7 +716,8 @@ export function CreditWindowModal(props) {
       if (subPayload !== undefined) payload.subagent = subPayload
       if (payload.windowDays === undefined && payload.imminentDays === undefined
         && payload.subagent === undefined
-        && payload.imminentFloor === undefined && payload.expiringFloor === undefined) {
+        && payload.imminentFloor === undefined && payload.expiringFloor === undefined
+        && payload.longTermFloor === undefined) {
         // 没有任何真正的改动 ⇒ 不发请求（发出去会命中「两个都不传 ⇒ 删键」）。
         onClose()
         return
@@ -618,6 +733,7 @@ export function CreditWindowModal(props) {
       setDraftImminent(String(res.imminentDays))
       setDraftImminentFloor(res.imminentFloor ? String(res.imminentFloor) : '')
       setDraftExpiringFloor(res.expiringFloor ? String(res.expiringFloor) : '')
+      setDraftLongTermFloor(res.longTermFloor ? String(res.longTermFloor) : '')
       /**
        * ★ **保存成功 ⇒ 自动关闭弹窗**（用户 2026-11-20 要求）。
        *
@@ -663,6 +779,7 @@ export function CreditWindowModal(props) {
       setDraftImminent(String(res.imminentDays))
       setDraftImminentFloor(res.imminentFloor ? String(res.imminentFloor) : '')
       setDraftExpiringFloor(res.expiringFloor ? String(res.expiringFloor) : '')
+      setDraftLongTermFloor(res.longTermFloor ? String(res.longTermFloor) : '')
     } catch (caught) {
       setSaveError(caught instanceof Error ? caught.message : String(caught))
     } finally {
@@ -678,18 +795,31 @@ export function CreditWindowModal(props) {
         'data-tone': options.tone,
       }),
       React.createElement('span', null, options.label),
-      React.createElement('input', {
-        type: 'number',
-        className: 'dim-jh-windowInput',
-        min: 0,
-        step: 1,
-        value: options.value,
-        // ⚠️ 允许空串（= 用默认）；`type=number` 的原生上下箭头仍可用
-        onChange: (event) => options.onChange(event.target.value),
-        'aria-label': options.ariaLabel,
-        'aria-invalid': options.invalid ? 'true' : undefined,
-      }),
-      React.createElement('span', { className: 'dim-jh-windowUnit' }, '天'),
+      /**
+       * ⚠️ **`hideDays` 时不渲染天数框**（2026-11-29 八档）。
+       *
+       * 长期档的边界**完全由短期窗口决定**（超出短期窗口的就是长期），
+       * 故它没有「长期窗口天数」这个概念 —— 那一格只该有**阈值**输入。
+       *
+       * ⚠️ 用「条件渲染整个 input + 后面的『天』单位」而不是 `disabled`：
+       *   禁用的输入框仍然占位且会误导用户以为「这里本该填天数」。
+       */
+      options.hideDays === true
+        ? null
+        : React.createElement('input', {
+          type: 'number',
+          className: 'dim-jh-windowInput',
+          min: 0,
+          step: 1,
+          value: options.value,
+          // ⚠️ 允许空串（= 用默认）；`type=number` 的原生上下箭头仍可用
+          onChange: (event) => options.onChange(event.target.value),
+          'aria-label': options.ariaLabel,
+          'aria-invalid': options.invalid ? 'true' : undefined,
+        }),
+      options.hideDays === true
+        ? null
+        : React.createElement('span', { className: 'dim-jh-windowUnit' }, '天'),
       /**
        * ★★★ **积分阈值输入**（2026-11-27 用户需求）。
        *
@@ -809,13 +939,87 @@ export function CreditWindowModal(props) {
               ? `⚠️ 临期窗口不能大于短期窗口，已按 ${effectiveWindow} 天计算`
               : '⚠️ 临期窗口必须 ≤ 短期窗口',
           }),
-          (windowInvalid || imminentInvalid || parsedImminentFloor === null || parsedExpiringFloor === null)
+          /**
+           * ★★★ **长期档的积分下限**（2026-11-29 八档需求）。
+           *
+           * ⚠️ 它**没有窗口天数输入**（长期 = 超出短期窗口的那部分），
+           *   故这一行只有阈值框 —— `field()` 的 `value` 传空串并置 `readonly`
+           *   语义（本仓的 `field()` 以「有没有传 `value`」决定是否渲染天数框，
+           *   这里传 `''` + `hideDays` 表达「只有阈值」）。
+           */
+          field({
+            tone: 'long',
+            label: '长期档',
+            ariaLabel: '长期积分下限',
+            /**
+             * ⚠️ **不渲染天数框**：长期档的边界完全由「短期窗口」决定
+             *（超出短期窗口的就是长期），故这里没有「长期窗口天数」这个概念。
+             */
+            hideDays: true,
+            floorValue: draftLongTermFloor,
+            floorInvalid: parsedLongTermFloor === null,
+            onFloorChange: setDraftLongTermFloor,
+            floorAriaLabel: '长期积分下限',
+            count: coverage.longTermAccounts,
+            hint: effectiveLongTermFloor > 0
+              ? `剩余 > ${effectiveLongTermFloor} 积分算「长期一档」（锁定长期积分会锁住）`
+                + `，≤ ${effectiveLongTermFloor} 算「长期二档」（锁定后仍可用）`
+              : '未设阈值 ⇒ 长期不分子档；锁定长期积分 = 锁全部长期 + 永久',
+          }),
+          (windowInvalid || imminentInvalid || parsedImminentFloor === null
+            || parsedExpiringFloor === null || parsedLongTermFloor === null)
             ? React.createElement('p', { className: 'dim-jh-modalHint dim-jh-windowInvalid' },
               windowInvalid ? '短期窗口' : '', windowInvalid && imminentInvalid ? ' 与 ' : '', imminentInvalid ? '临期窗口' : '',
               windowInvalid || imminentInvalid ? ' 必须是 0 ~ 36500 之间的整数' : '',
-              (parsedImminentFloor === null || parsedExpiringFloor === null)
+              (parsedImminentFloor === null || parsedExpiringFloor === null || parsedLongTermFloor === null)
                 ? `${windowInvalid || imminentInvalid ? '；' : ''}积分下限必须是 0 ~ 36500 之间的整数`
                 : '')
+            : null,
+
+          /**
+           * ★★★ **锁定长期积分开关**（2026-11-29 用户要求：从账户卡片搬到这里）。
+           *
+           * ## 为什么与阈值同屏
+           *
+           * 它们是**同一件事的三个旋钮**：窗口/阈值决定「按哪一档排队」，
+           * 锁定决定「哪些档**不参与**排队」。分居两处会让用户设完阈值
+           * 还得回卡片底部找那个锁按钮。
+           *
+           * ## ⚠️ 文案是「长期」而不是「永久」（用户定案）
+           *
+           * 内部字段名仍是 `permanentLock`（不改，避免存储/备份兼容问题），
+           * 但用户可见说法是「锁定长期积分」—— 实际锁的是
+           * **长期一档（> 长期阈值）+ 永久**（见 `buddyTierRank`）。
+           *
+           * | 长期阈值 | 锁定效果 |
+           * |---|---|
+           * | `0`（未设）| 锁**全部**长期 + 永久（= 八档前的现行为）|
+           * | `> 0` | 锁长期一档 + 永久；**长期二档仍可用** |
+           */
+          canLockPermanent
+            ? React.createElement('div', { className: 'dim-jh-windowField' },
+              React.createElement('div', { className: 'dim-jh-windowLabel' },
+                React.createElement('span', {
+                  className: 'dim-jh-windowDot',
+                  'data-tone': 'permanent',
+                }),
+                React.createElement('span', null, '锁定长期积分'),
+                React.createElement('button', {
+                  className: 'dim-jh-btn dim-jh-iconTextBtn',
+                  'data-kind': permanentLocked ? 'primary' : undefined,
+                  'data-loading': lockBusy ? 'true' : undefined,
+                  'aria-label': permanentLocked ? '解锁长期积分' : '锁定长期积分',
+                  title: permanentLocked ? lockCopy.lockedTitle : lockCopy.lockTitle,
+                  disabled: lockBusy,
+                  onClick: () => void togglePermanentLock(),
+                }, lockBusy ? '处理中…' : (permanentLocked ? '已锁定' : '点击锁定'))),
+              lockNotice === null
+                ? null
+                : React.createElement('p', {
+                  className: lockNotice.tone === 'error'
+                    ? 'dim-jh-modalHint dim-jh-windowInvalid'
+                    : 'dim-jh-modalHint',
+                }, lockNotice.text))
             : null,
 
           // ---- 实时预览 ----
@@ -1011,6 +1215,8 @@ export function CreditWindowModal(props) {
            */
           disabled: busy || windowInvalid || imminentInvalid
             || parsedImminentFloor === null || parsedExpiringFloor === null
+            /** ★ 长期阈值非法也要拦住（2026-11-29 八档）。 */
+            || parsedLongTermFloor === null
             || !dirty,
           onClick: () => void onSave(),
         }, busy ? '保存中…' : '保存'),
@@ -8173,37 +8379,17 @@ function ProviderPanel({
         //    ③ 加载态文字换成「处理中…」之外，图标也一起转圈（`data-loading`
         //       驱动样式里的 .dim-jh-iconBtn[data-loading="true"] svg 动画）——
         //       双保险：文字换了但用户眼神在图标上，只动一处会看不出还在忙。
-        canLockPermanent
-          ? React.createElement('button', {
-              className: 'dim-jh-btn dim-jh-iconTextBtn',
-              'data-kind': permanentLocked ? 'primary' : undefined,
-              'data-loading': lockBusy ? 'true' : undefined,
-              'aria-label': permanentLocked ? '解锁永久积分' : '锁定永久积分',
-              title: permanentLocked ? lockCopy.lockedTitle : lockCopy.lockTitle,
-              disabled: lockBusy,
-              onClick: () => void togglePermanentLock(),
-            },
-            React.createElement('svg', {
-              width: 14,
-              height: 14,
-              viewBox: '0 0 24 24',
-              fill: 'none',
-              stroke: 'currentColor',
-              strokeWidth: 2,
-              strokeLinecap: 'round',
-              strokeLinejoin: 'round',
-              'aria-hidden': 'true',
-              focusable: 'false',
-            },
-            // 挂锁图标，两种状态共用锁体，只改锁梁：
-            //   锁定 = 锁梁闭合（两边都落到锁体上）；
-            //   解锁 = 锁梁右侧抬起（左端仍插在锁体里），一眼能分辨。
-            React.createElement('rect', { x: 3, y: 11, width: 18, height: 11, rx: 2 }),
-            permanentLocked
-              ? React.createElement('path', { d: 'M7 11V7a5 5 0 0 1 10 0v4' })
-              : React.createElement('path', { d: 'M7 11V7a5 5 0 0 1 9.9-1' })),
-            lockBusy ? '处理中…' : '永久积分')
-          : null,
+        /**
+         * ★★★ **锁定长期积分按钮已于 2026-11-29 搬进「档次窗口」弹窗**。
+         *
+         * 用户原话：「把锁定永久积分按钮开关搬到档次窗口里面」——
+         * 它与窗口/阈值是同一件事的三个旋钮，分居两处会让人设完阈值还要回卡片找锁。
+         *
+         * ⚠️ **本处的 state / effect / toggle 仍保留**（不删）：`permanentLocked`
+         * 还被下方「锁定文案」与分档展示多处读取。只把**按钮本身**移走，
+         * 避免删出「读了没定义」的连锁改动。
+         */
+        null,
         provider === 'qoder' || provider === 'qodercn'
           ? React.createElement(QoderTrafficGuardToggle, { key: provider, provider, rpcCall })
           : null,
@@ -12265,6 +12451,18 @@ function AggregatePanel({ rpcCall, providerStatuses, providerBusy, onToggleProvi
  * 模块作用域里的 `PROVIDERS` / 十几个 provider 判据函数，拆出去会引入循环依赖。
  */
 export const __providersPanelForTest = ProviderPanel;
+
+/**
+ * 「档次窗口」弹窗，供测试真正渲染。
+ *
+ * ⚠️ **为什么需要这个导出**（2026-11-29）：锁定长期积分的按钮从账户卡片
+ * 搬进了这个弹窗（用户要求），于是原先「真渲染卡片 + 真点击按钮」那条
+ * 行为级守卫**再也走不到那个按钮** —— `ProviderPanel` 的渲染产物里没有它。
+ *
+ * ⇒ 与 `__providersPanelForTest` 同款取舍：导出内部组件让测试能直接渲染它。
+ * 不是公共 API，外部不要依赖。
+ */
+export const __creditWindowModalForTest = CreditWindowModal;
 
 /**
  * 单个模型的开关行（`ModelToggle`），供测试真正渲染。

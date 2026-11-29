@@ -86,6 +86,13 @@ export interface ResolvedCreditWindow {
   readonly imminentFloor: number
   /** ★★★ **短期档的积分下限**（同上）。`0` = 关闭。 */
   readonly expiringFloor: number
+  /**
+   * ★★★ **长期档的积分下限**（2026-11-29 八档需求）。
+   *
+   * 同样**恒为数字**（缺省 0 = 关闭）。它同时是「锁定长期积分」的边界：
+   * `0` ⇒ 锁全部长期 + 永久；`> 0` ⇒ 锁长期一档 + 永久，**长期二档仍可用**。
+   */
+  readonly longTermFloor: number
 }
 
 /**
@@ -220,6 +227,8 @@ export function resolveCreditWindow(
    */
   const imminentFloor = toFloor(setting?.imminentFloor)
   const expiringFloor = toFloor(setting?.expiringFloor)
+  /** ★ 长期阈值（2026-11-29 八档）：同一条归一化（非法/缺省归 0）。 */
+  const longTermFloor = toFloor(setting?.longTermFloor)
 
   // ---- 第一级：本渠道设置 ----
   const fromSettingWindow = typeof setWindow === 'number' && Number.isFinite(setWindow) && setWindow >= 0
@@ -259,21 +268,25 @@ export function resolveCreditWindow(
     source = 'default'
   }
 
-  return { windowDays, imminentDays, source, clamped, imminentFloor, expiringFloor }
+  return { windowDays, imminentDays, source, clamped, imminentFloor, expiringFloor, longTermFloor }
 }
 
 /** 单个 provider 的设置是否为空（用于「恢复默认」判据）。 */
 export function isEmptyCreditWindowSetting(setting: CreditWindowSetting | undefined): boolean {
   if (setting === undefined) return true
   /**
-   * ⚠️ **两个阈值必须参与判据**（2026-11-27）。
+   * ⚠️ **三个阈值必须参与判据**（2026-11-27 两个 + 2026-11-29 长期那个）。
    *
    * 只看窗口天数的话，「只配了阈值、窗口天数用默认」这种合法配置
    * 会被判成「空」⇒ 「恢复默认」按钮会把它误当无操作，
    * 或更糟：某个「空就清掉整条」的分支会**静默删掉用户的阈值**。
+   *
+   * ⚠️ `longTermFloor` 尤其容易漏：它**与窗口天数完全无关**
+   * （只当锁定长期积分的边界），「只配它」是最隐蔽的合法用法。
    */
   return setting.windowDays === undefined
     && setting.imminentDays === undefined
     && setting.imminentFloor === undefined
     && setting.expiringFloor === undefined
+    && setting.longTermFloor === undefined
 }

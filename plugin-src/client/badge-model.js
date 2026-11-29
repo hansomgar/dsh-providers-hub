@@ -784,21 +784,37 @@ export function sumAvailableCredits(accounts, opts) {
   const rows = Array.isArray(accounts) ? accounts : [];
   if (rows.length === 0) return null;
   /**
-   * ★★★ **两个积分阈值**（2026-11-27 上游审计 D5）。
+   * ★★★ **三个积分阈值**（2026-11-27 D5 / 2026-11-29 八档）。
    *
-   * ## 为什么这里也必须有
+   * ## 判据在八档之后**变了方向**，必须一起改（否则数字骗人）
    *
-   * 本函数算的是「**锁定永久积分时实际还能用多少**」= 短期 + 临期。
-   * 设了阈值后，被降档的那部分在锁定态**真的不能用了**
-   *（`backendOrderTier` 判成 `none`）⇒ 若这里仍全额累加，
-   * 徽标会显示「可用 500」，而实际一个号都用不了 —— **数字骗人**。
+   * D5 当时的理由是「低于阈值的档在锁定态**真的不能用了**」（那时低于阈值 ⇒ 降级到
+   * `permanent` ⇒ 锁定门判 `none`）⇒ 所以累加时要排除它们。
    *
-   * | 号 | 阈值 20 时的真实状态 | 不带 floor（错）| 带 floor（对）|
-   * |---|---|---|---|
-   * | 临期 5 / 永久 800 | 降档到 permanent ⇒ 锁定态 **不可用** | 累加 5 🚨 | 累加 0 ✅ |
+   * 八档引入**二档**之后，这条前提**不再成立**：临期二档 / 短期二档是**独立的档**，
+   * 且在锁定门**之前**判定 ⇒ 锁定态下照样能烧。此时若继续按「> floor 才累加」，
+   * 就会出现与 D5 相反的同一个病：
+   *
+   * | 号 | 八档档位（阈值 20）| 锁定态实际 | 只按 floor 累加 | 本实现 |
+   * |---|---|---|---|---|
+   * | 临期 5 / 长期 800 | **临期二档 `[0,1]`** = 可用 | 能烧那 5 点 | 累加 **0** 🚨 | 累加 5 ✅ |
+   *
+   * ⇒ 判据改为**先问档位、再按档取量**：用与选号完全同一套
+   *   `backendTierRank(split, false, …)`（`false` = 锁定态）判「该号是否可用」，
+   *   可用才把它**实际能烧的短临积分**加进来。
+   *
+   * ## 长期二档为什么也要加
+   *
+   * 用户定案「`longTermFloor > 0` 时锁定只锁长期一档 + 永久，**长期二档仍可用**」
+   * ⇒ 那部分在锁定态是**真能烧的**。漏了它，一个「锁了长期但留有少量长期」的号
+   * 会被算成可用 0，而实际它能继续工作 —— 又是同一个「数字骗人」。
+   *
+   * ⚠️ **零回归**：`longTermFloor` 缺省 0 时「长期二档」不存在（`0 < 长期 ≤ 0` 恒假）
+   *    ⇒ 且三个阈值全 0 时档位判据与加八档之前逐字节等价（全 `> 0`）。
    */
   const imminentFloor = Number.isFinite(opts.imminentFloor) ? opts.imminentFloor : 0;
   const expiringFloor = Number.isFinite(opts.expiringFloor) ? opts.expiringFloor : 0;
+  const longTermFloor = Number.isFinite(opts.longTermFloor) ? opts.longTermFloor : 0;
   let total = 0;
   let seen = false;
   for (const row of rows) {
@@ -809,19 +825,47 @@ export function sumAvailableCredits(accounts, opts) {
     if (unit === QUOTA_UNIT) return null;
     const split = splitCreditsByExpiry(packages, opts.windowDays, undefined, opts.imminentDays);
     if (split == null) continue;
+    seen = true;
     /**
-     * ⚠️ 与 `buddyBalanceTier` 的 `> floor` **同判**：低于阈值的档不再计入。
+     * ★★★ **判「短临可用」走扁平档（与 D5 的既有判据逐字节相同）。**
+     *
+     * ⚠️ **刻意不用 `backendTierRank`**：它会把「临期 5 / 阈值 20」判成
+     * 临期**二档**（可用），而扁平 `backendOrderTier` 判成 `none`（锁定态不可用）。
+     * 这条腿上沿用扁平口径的理由是**与下游实际选号同源** ——
+     * `src/buddy-balance-selector.ts` 的 `cachedTierOf` / `classify` / `tierNow`
+     * 三处统一用扁平档（那里的长注释写明：改用元组会让落盘快照与 S6 现算分叉）。
+     * ⇒ 若这里改用元组，徽标会显示「可用 5」，而选号层跳过该号 = **数字骗人**。
+     *
+     * ⚠️ 与 `buddyBalanceTier` 的 `> floor` **同判**：低于阈值的不计入。
      * ⚠️ **只是「不计入可用」，不是「消灭积分」**（用户第 6 条定案）——
      *   那些积分仍在 `expirySplitParts` 的金额展示里。
      */
-    const countsImminent = (split.imminent ?? 0) > imminentFloor;
-    const countsShortTerm = (split.shortTerm ?? 0) > expiringFloor;
-    // ⚠️ 只累加「短期 + 临期」：不含长期、不含永久、不含已过期
-    if (countsShortTerm) total += split.shortTerm ?? 0;
-    if (countsImminent) total += split.imminent ?? 0;
-    seen = true;
+    const usableShort = backendOrderTier(split, false, imminentFloor, expiringFloor) !== CREDIT_ORDER_TIER.none;
+    /**
+     * ★★★ **长期二档是唯一「扁平档看不见、八档却可用」的额度**（2026-11-29）。
+     *
+     * 用户定案：`longTermFloor > 0` 时锁定只锁**长期一档 + 永久**，
+     * **长期二档（`0 < 长期 ≤ 阈值`）仍可用** ⇒ 它必须计入「可用积分」，
+     * 否则一个「锁了长期但留有少量长期」的号会被算成可用 0，
+     * 而选号层的 `buddyTierRank` 会继续用它（`src/buddy-balance-selector.ts`
+     * 的锁定门已改用元组）—— 又是同一个「数字骗人」。
+     *
+     * ⚠️ **零回归**：`longTermFloor` 缺省 `0` 时 `0 < 长期 ≤ 0` 恒假 ⇒ 本段不发生。
+     */
+    const longTerm = positiveAmount(split.longTerm);
+    const longTermSecond = longTermFloor > 0 && longTerm > 0 && longTerm <= longTermFloor;
+    if (!usableShort && !longTermSecond) continue;
+    // ⚠️ 只累加「短期 + 临期」：不含长期一档、不含永久、不含已过期
+    if (usableShort) total += positiveAmount(split.shortTerm) + positiveAmount(split.imminent);
+    if (longTermSecond) total += longTerm;
   }
   return seen ? total : null;
+}
+
+/** 把任意值归一成安全正数（`NaN` / 负数 / 非数字 ⇒ 0）。 */
+function positiveAmount(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
 export function backendOrderTierIsUsable(tier) {
@@ -845,54 +889,42 @@ export function backendOrderTierIsUsable(tier) {
  * ⚠️ **锁定永久时降级到 `none`**：两条 floor 判据都在锁定门之前 ⇒
  *   临期低 → 短期低 → **none**（不去烧永久），与后端同序。
  */
-export function backendOrderTier(split, allowPermanent, imminentFloor = 0, expiringFloor = 0) {
+export function backendOrderTier(split, allowPermanent, imminentFloor = 0, expiringFloor = 0, longTermFloor = 0) {
+  /**
+   * ★★★ **八档改造后本函数仍是「四档扁平视图」，刻意*不*委托给 {@link backendTierRank}**
+   *（2026-11-29，`credit-floor-parity.spec.ts` 逐格钉住）。
+   *
+   * ## 后端的两个判定函数对同一输入**故意不同**
+   *
+   * | 场景（临期 5 / 阈值 20）| `buddyBalanceTier`（本函数的镜像）| `buddyTierRank[0]` |
+   * |---|---|---|
+   * | 结果 | `expiring(1)`（链式降级到短期）| **`imminent(0)`**（临期二档）|
+   *
+   * 两个都在生产上承重、且**不能合并**：
+   *
+   * | 腿 | 用哪个 | 为什么 |
+   * |---|---|---|
+   * | **排序 / 分档**（`rankBuddyAccountsByBalance`）| 元组 | 要 `sub` 才能把一档排在二档之前 |
+   * | **可用性 / 落盘快照 / S6**（`cachedTierOf` / `entry.tier` / `tierNow`）| **扁平** | 落盘类型 `RotationStartTier` 只有三种、没有子档 |
+   *
+   * ## ⚠️ 为什么扁平那条腿**不能用元组代替**
+   *
+   * 除「快照必须逐字节一致」外，扁平口径还承载用户 2026-11-27 的定案
+   * 「**降级只改排队顺序**」的**判断**部分：一个临期只剩 2 点的号，即便排在
+   * 「临期二档」，也不该被当成「能撑一次请求」⇒ 链式降级后落 `permanent`/`none`。
+   * 这正是 `credit-floor-pure.js` 的 `expiringUsableOf`（下拉框灰不灰）所依赖的语义。
+   *
+   * ## 那第 5 个参数为什么还要有
+   *
+   * 后端 `BuddyTierOptions` 有 `longTermFloor`，但 `buddyBalanceTier` **不读它**
+   *（八档细分不在扁平这条腿上）。这里保持同样形态：**接受但不用**，
+   * 让调用点可以无差别地一次把三个阈值都传下来 —— 若这里也判长期二档，
+   * 扁平档位就会与后端扁平档位分叉。
+   */
   if (split == null) return CREDIT_ORDER_TIER.none;
   const positive = (v) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
   /** ⚠️ 与后端 `positiveOrZero(options.imminentFloor)` 同款：非法值归 0 = 关闭。 */
   const floor = (v) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
-  /**
-   * ⚠️⚠️ **短期档用母量 `expiring`，与后端 `buddyBalanceTier` 逐字同源**。
-   *
-   * ## 🚫 **本节结论已被下方的「纯短期」修正取代（PR #181，2026-11-27 同日）**
-   *
-   * ⚠️ 读到这里请**直接跳到下面** `pureShortTerm = Math.max(0, expiring - imminent)` 那段 ——
-   *   那才是**现在生效**的判据。
-   *
-   * ⇒ 为什么会出现两段相反的说明：本节记的是「**改成 `shortTerm` 会前后端分叉**」这个结论
-   *   （仍然成立，见下），但**不是**「永远不该改」；
-   *   后来 `#181` 把**后端也一起改**成 `expiring - imminent` ⇒ 两边**同时**换口径，分叉就不存在了。
-   *
-   * ⚠️ **留给后人的判据**：想要两边一致，必须**同时**改 —— 只改前端一定分叉（本节就是那个实测）。
-   *
-   * ## 我曾试图改成 `shortTerm`（2026-11-27），**已回退**
-   *
-   * 动机是「`expiring = imminent + shortTerm` ⇒ 只要有临期，`expiringFloor` 恒真」。
-   *
-   * ⚠️ 但实测（`credit-floor-parity.spec.ts` 同一批输入喂两个函数）立刻红 4 条：
-   *
-   * ```
-   * 只有短期      ：后端给 expiring(1)，客户端改后给 none(3)
-   * 临期 2 + 阈值20：后端给 expiring(1)，客户端改后给 permanent(2)
-   * ```
-   *
-   * ⇒ **后端读的是 `balance.expiringBalance`（一个独立字段），不是前端这种派生和**。
-   *   前端若改用 `shortTerm`，两边就**分叉** —— 违背本仓红线
-   *   「同一语义不得两套」。
-   *
-   * ## 那「`expiringFloor` 对含临期的号无效」是缺陷吗
-   *
-   * **不是。** 实测后端 `lib/buddy-balance-rank.js`：
-   *
-   * | 号 | `imminentFloor` | `expiringFloor` | 后端结果 |
-   * |---|---|---|---|
-   * | 临期 0 / 短期 25 | — | 30 | **permanent**（短期档降级 ✅）|
-   * | 临期 5 / 短期 0 | — | 30 | **imminent**（不受影响，**正确**）|
-   * | 临期 5 / 短期 0 | 20 | — | permanent（由 `imminentFloor` 管）|
-   *
-   * ⇒ **两个阈值各自管各自的档**：`expiringFloor` 只管短期档。
-   *   一个「还有临期」的号本来就在更优先的临期档，`expiringFloor` 不该影响它。
-   *   **要提升它请用 `imminentFloor`。**
-   */
   /**
    * ⚠️⚠️ **短期档必须判「纯短期量」，不能判母量 `expiring`**
    *（2026-11-27 用户需求修正 —— 与后端 `buddyBalanceTier` **逐字同源**）。
@@ -912,9 +944,6 @@ export function backendOrderTier(split, allowPermanent, imminentFloor = 0, expir
    * | 临期 5 / 纯短期 28 | **33** | **28** | 28 < 30 ⇒ **归入长期** |
    * | 用母量判 | `33 > 30` ✅ | — | 仍算短期 🚨 **与用户要求相反** |
    *
-   * ⇒ 纯短期 = `expiring - imminent`（后端 split **没有** `shortTerm` 字段，
-   *   故后端也用同样的减法，两边**逐字同源**）。
-   *
    * ## ⚠️ 为什么不用 `split.shortTerm`
    *
    * 前端**有** `shortTerm`，但**后端没有**。若前端用 `shortTerm`、后端用
@@ -926,11 +955,124 @@ export function backendOrderTier(split, allowPermanent, imminentFloor = 0, expir
   const pureShortTerm = Math.max(0, positive(split.expiring) - imminent);
   if (imminent > floor(imminentFloor)) return CREDIT_ORDER_TIER.imminent;
   if (pureShortTerm > floor(expiringFloor)) return CREDIT_ORDER_TIER.expiring;
-  // ⚠️ 锁定门必须在永久判定之前（与后端 buddyBalanceTier 同序）
+  // ⚠️ 锁定门必须在长期/永久判定之前（与后端 buddyBalanceTier 同序）
   if (allowPermanent === false) return CREDIT_ORDER_TIER.none;
-  // ⚠️ longTerm 并入 permanent：后端 ≥15 天一律算 permanent
+  // ⚠️ longTerm 并入 permanent：后端扁平口径把「≥15 天」与「无日期」都算 permanent
   if (positive(split.permanent) > 0 || positive(split.longTerm) > 0) return CREDIT_ORDER_TIER.permanent;
   return CREDIT_ORDER_TIER.none;
+}
+
+/**
+ * ★★★ **八档排序键**：`[tier, sub]`，与后端 `buddyTierRank` **逐格同源**
+ *（`src/buddy-balance-rank.ts`，2026-11-29 用户定案）。
+ *
+ * ## 为什么是元组而不是把 `CREDIT_ORDER_TIER` 扩到 0~7
+ *
+ * 枚举值**一个都不改**（仍是 0/1/2/3）⇒ 本文件与 `usage-badge.js` 里
+ * 每一处 `=== CREDIT_ORDER_TIER.xxx` 的语义全部不变，`none` 恒为 3。
+ * 新档位只通过 `sub` 参与**排序**，不参与任何「是不是某档」的等值判断。
+ *
+ * ## 八档（判定顺序**不许改**，改一格就与选号分叉）
+ *
+ * | 优先级 | 档位 | 判定 | `[tier, sub]` |
+ * |---|---|---|---|
+ * | 1 | 临期一档 | 临期 > `imminentFloor` | `[0, 0]` |
+ * | 2 | 临期二档 | `0 < 临期 ≤ imminentFloor` | `[0, 1]` |
+ * | 3 | 短期一档 | 纯短期 > `expiringFloor` | `[1, 0]` |
+ * | 4 | 短期二档 | `0 < 纯短期 ≤ expiringFloor` | `[1, 1]` |
+ * | 5 | 长期一档 | 长期 > `longTermFloor` | `[2, 0]` |
+ * | 6 | 长期二档 | `0 < 长期 ≤ longTermFloor` | `[2, 1]` |
+ * | 7 | 永久 | 无到期日期 | `[2, 2]` |
+ * | 8 | none | 无余额 / 查不到 | `[3, 0]` |
+ *
+ * ## ⚠️⚠️ 三处**极易写错**、且每一处都会让弹窗与选号分叉的格
+ *
+ * 1. **长期二档在锁定门之前判**。用户定案「`longTermFloor > 0` 时锁定只锁
+ *    长期一档（> 阈值）+ 永久，**长期二档仍可用**」⇒ 把它写在 `locked` 之后
+ *    就会让锁定态下那批额度凭空消失（面板显示不可用、后端判可用）。
+ * 2. **先判「一档」（超过阈值）再判「二档」**。顺序反了的话「充足」的号会先命中
+ *    二档 —— 排序结果整体倒过来。
+ * 3. **纯短期 = `expiring - imminent`**，不是 `split.shortTerm`（后端没有该字段，
+ *    两边都写减法才能保证「同一条式子的两种语言写法」而不是两份判据）。
+ *
+ * ## 为什么判「纯短期」而不是母量 `expiring`（2026-11-27 真缺陷，别再改回去）
+ *
+ * `expiring = imminent + shortTerm`（母量）。用它判短期档 ⇒ 只要还有一点临期，
+ * 母量就被抬高，阈值失效：
+ *
+ * | 号 | 母量 | 纯短期 | 阈值 30 时用户要的结果 |
+ * |---|---|---|---|
+ * | 临期 5 / 纯短期 28 | **33** | **28** | 28 < 30 ⇒ 归入长期 |
+ * | 用母量判 | `33 > 30` ✅ | — | 仍算短期 🚨 **与用户要求相反** |
+ *
+ * ⚠️ 当时的动机是「改成 `split.shortTerm`」，但**后端没有该字段** ⇒ 两边会分叉。
+ *    正确做法是**两边都写减法**（那次 `#181` 就是这样同时改两侧的）。
+ *    ⇒ 留给后人：想让两侧一致，**必须同时改**，只改前端一定分叉。
+ *
+ * ## 零回归
+ *
+ * 三个阈值全缺省 0 时：`0 < x ≤ 0` 恒假 ⇒ 二档全不存在，
+ * 于是「临期 > 0 ⇒ `[0,0]`、短期 > 0 ⇒ `[1,0]`、长期 > 0 ⇒ `[2,0]`、永久 `[2,2]`」
+ * —— 与加八档之前的四档优先级**逐格相同**。
+ *
+ * @param split - 已分桶的 `splitCreditsByExpiry` 结果（`null` ⇒ `[3, 0]`）
+ * @param allowPermanent - `false` = 锁定长期积分（`buddyBalanceTier` 的锁定门同义）
+ * @param imminentFloor - 临期阈值；`0` = 不区分一/二档
+ * @param expiringFloor - 短期阈值；同上
+ * @param longTermFloor - 长期阈值；**同时决定锁定粒度**（见上）
+ * @returns 可直接做字典序比较的 `[tier, sub]`
+ */
+export function backendTierRank(
+  split,
+  allowPermanent,
+  imminentFloor = 0,
+  expiringFloor = 0,
+  longTermFloor = 0,
+) {
+  /** 与后端 `positiveOrZero` 同款：`NaN` / 负数 / 非数字一律归 0（= 关闭该档）。 */
+  const positive = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0);
+  const floorOf = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0);
+  if (split == null) return [CREDIT_ORDER_TIER.none, 0];
+  const imminent = positive(split.imminent);
+  const pureShortTerm = Math.max(0, positive(split.expiring) - imminent);
+  const longTerm = positive(split.longTerm);
+  const permanent = positive(split.permanent);
+  const iFloor = floorOf(imminentFloor);
+  const eFloor = floorOf(expiringFloor);
+  const lFloor = floorOf(longTermFloor);
+  /**
+   * ⚠️ 前四档**必须在锁定门之前**：临期与短期都会作废，锁长期积分时仍应先用掉它们。
+   * 这与 `buddyBalanceTier` 的既有顺序一致（本仓最不能回归的一格）。
+   */
+  if (imminent > iFloor) return [CREDIT_ORDER_TIER.imminent, 0];
+  if (imminent > 0) return [CREDIT_ORDER_TIER.imminent, 1];
+  if (pureShortTerm > eFloor) return [CREDIT_ORDER_TIER.expiring, 0];
+  if (pureShortTerm > 0) return [CREDIT_ORDER_TIER.expiring, 1];
+  /**
+   * ★ **长期二档 —— 刻意放在锁定门之前**（用户定案，见头注释第 1 条）。
+   * 阈值 0 时 `0 < 长期 ≤ 0` 恒假 ⇒ 该档不存在 ⇒ 锁定态照旧锁全部长期。
+   */
+  if (longTerm > 0 && longTerm <= lFloor) return [CREDIT_ORDER_TIER.permanent, 1];
+  if (allowPermanent === false) return [CREDIT_ORDER_TIER.none, 0];
+  if (longTerm > lFloor) return [CREDIT_ORDER_TIER.permanent, 0];
+  if (longTerm > 0) return [CREDIT_ORDER_TIER.permanent, 1];
+  if (permanent > 0) return [CREDIT_ORDER_TIER.permanent, 2];
+  return [CREDIT_ORDER_TIER.none, 0];
+}
+
+/**
+ * 比较两个八档排序键（字典序），与后端 `compareBuddyTierRank` 同源。
+ *
+ * ⚠️ **不要用 `a - b` 直接比较元组**（`[0,1] - [0,1]` 是 `NaN`）——
+ * 那会让 `sort` 的比较器恒返回 `NaN`，排序结果退化成引擎实现细节。
+ */
+export function compareTierRank(a, b) {
+  return (a[0] - b[0]) || (a[1] - b[1]);
+}
+
+/** 八档键是否「可用」（`tier === none` 即不可用；`sub` 不参与）。 */
+export function backendTierRankIsUsable(rank) {
+  return Array.isArray(rank) && rank[0] !== CREDIT_ORDER_TIER.none;
 }
 
 /**
@@ -964,24 +1106,55 @@ export function backendOrderTier(split, allowPermanent, imminentFloor = 0, expir
  * |---|---|---|
  * | 临期 | **不提示** | 它本来就是默认首选，不改变任何策略 |
  * | 短期 | 提示 | 会先烧短期，临期稍后才轮到 |
- * | 永久 | 提示 | 会先烧永久（未锁定永久积分时才可选它）|
+ * | 永久（含长期）| 提示 | 会先烧长期/永久（未锁定时才可选它）|
  *
- * @param tier - 起点账号的档位（`CREDIT_ORDER_TIER` 的值）；`null` = 无法判定
+ * ## ★ 八档之后可以传元组（2026-11-29）
+ *
+ * 接受 `[tier, sub]`（`backendTierRank` 的返回）或**扁平档位**（老调用形态）。
+ *
+ * ⚠️ 为什么两者都要收：扁平档位是**落盘快照**用的编码（`RotationStartTier` 只有三种、
+ *   没有子档），而提示属于**展示**，应当说清「它已是二档（额度不足阈值）——
+ *   再烧完就降档」，否则用户看到「起点是短期档」却不知道它已经快被降级。
+ *   只收扁平会丢掉这条信息，只收元组会打穿既有调用点。
+ *
+ * ⚠️⚠️ **扁平入参必须原样走旧文案**（逐字节不变）：它是「不知道子档」的调用方，
+ *   此时凭空说「长期」或「已是二档」都是**编造** —— 而这条提示的整个存在理由
+ *   就是「不得说谎」。子档信息只能来自元组。
+ *
+ * @param tierOrRank - 档位数字，或 `[tier, sub]` 元组；`null` = 无法判定
  * @returns 提示文案；`null` = 不该渲染提示
  */
-export function rotationStartHint(tier) {
+export function rotationStartHint(tierOrRank) {
+  const isRank = Array.isArray(tierOrRank);
+  const tier = isRank ? tierOrRank[0] : tierOrRank;
   if (!Number.isFinite(tier)) return null;
   // 临期档 = 默认首选 ⇒ 无提示
   if (tier === CREDIT_ORDER_TIER.imminent) return null;
   if (tier === CREDIT_ORDER_TIER.expiring) {
-    return '⚠️ 起点是「短期」档：先烧它的短期积分，其他账号的临期仍优先';
+    if (!isRank) return '⚠️ 起点是「短期」档：先烧它的短期积分，其他账号的临期仍优先';
+    return `⚠️ 起点是「短期」档：先烧它的短期积分，其他账号的临期仍优先${tierOrRank[1] === 1 ? LOW_TIER_SUFFIX : ''}`;
   }
   if (tier === CREDIT_ORDER_TIER.permanent) {
-    return '⚠️ 起点是「永久」档：先烧它的永久积分，其他账号的临期仍优先';
+    if (!isRank) return '⚠️ 起点是「永久」档：先烧它的永久积分，其他账号的临期仍优先';
+    /**
+     * ⚠️ 元组入参下文案必须区分「长期 / 永久」：八档把长期并进 `tier = 2`，
+     * 若一律说「永久」，一个「长期 500」的起点会被描述成永久积分 ——
+     * 与本仓「文案不得说谎」的红线冲突（用户会据此判断该不该选这个起点）。
+     */
+    const kind = tierOrRank[1] === 2 ? '永久' : '长期';
+    return `⚠️ 起点是「${kind}」档：先烧它的${kind}积分，其他账号的临期仍优先${tierOrRank[1] === 1 ? LOW_TIER_SUFFIX : ''}`;
   }
   // none 档（不可用）—— 下拉框已禁用，理论上选不到；万一选到也不提示
   return null;
 }
+
+/**
+ * 「已是二档」的补充说明（起点提示用）。
+ *
+ * ⚠️ 单独抽成常量而不是内联两遍：这句话出现在短期/长期两条分支里，
+ * 两处各写一遍必然漂移（本仓「同一语义不得两套」）。
+ */
+const LOW_TIER_SUFFIX = '（当前已是二档：剩余不足阈值，再烧完就会降档）';
 
 /**
  * ★★★ **轮换起点当前的「降档」状态提示**（S6，2026-11-20）。
@@ -999,7 +1172,7 @@ export function rotationStartHint(tier) {
  *（本仓已有过「用户把正确行为当缺陷报障」的先例）。
  *
  * @param selectionTier - 选定起点时的档位（`account.getRotation` 的 `tierAtSelection`）
- * @param currentTier - 起点**此刻**的档位（`CREDIT_ORDER_TIER.*`）
+ * @param currentTierOrRank - 起点**此刻**的档位：`CREDIT_ORDER_TIER.*` 或 `[tier, sub]` 元组
  * @returns 提示文案；`null` = 不需要提示（还在原档 / 无快照 / 无起点）
  *
  * ## 三种返回
@@ -1007,9 +1180,16 @@ export function rotationStartHint(tier) {
  * 1. **`null`**：无快照（老数据）、或在原档 ⇒ 不打扰用户；
  * 2. **降档提示**：明确说「已交回队列」+ 下一个是谁，避免被当成 bug；
  * 3. **升档提示**：用户又充了积分（罕见）⇒ 说明会重新优先消耗。
+ *
+ * ⚠️⚠️ **必须收元组**（2026-11-29 八档）：本函数的调用方传的是
+ *   `creditRowTierOf(...)` 的返回值，而那个已经改成 `[tier, sub]`。
+ *   若仍写 `Number.isFinite(currentTier)`，数组恒为 `false` ⇒ **恒返回 `null`**
+ *   ⇒ 降档提示整条消失（不报错，用户只会觉得「起点突然不排第一却没人解释」）。
  */
-export function rotationTierShiftHint(selectionTier, currentTier) {
+export function rotationTierShiftHint(selectionTier, currentTierOrRank) {
   if (typeof selectionTier !== 'string' || selectionTier.length === 0) return null;
+  /** 归一化只此一处：元组取 `tier[0]`，扁平值原样 —— 两者走同一条文案。 */
+  const currentTier = Array.isArray(currentTierOrRank) ? currentTierOrRank[0] : currentTierOrRank;
   if (!Number.isFinite(currentTier)) return null;
   const labelOf = (t) => {
     if (t === 'imminent') return '临期';
@@ -1167,6 +1347,33 @@ export function describeCreditOrder(options = {}) {
     lines.push(`③ ${windowDays} 天以上或无到期日（永久）`);
     lines.push('④ 不可用（无余额 / 查询失败）—— 排最后');
     lines.push('同一档内按「位次」排列，不按金额。');
+    /**
+     * ★★★ **阈值把每一档再切成「一档 / 二档」**（2026-11-29 八档）。
+     *
+     * ⚠️ 这段只在**真配了阈值**时才输出：没配阈值时不存在二档，
+     *   凭空讲一套「一档/二档」会让用户去找一个并不存在的分界。
+     *
+     * ⚠️ 三行都是**结论**而不是规则复述：用户要的是「我配了 20 之后会发生什么」，
+     *   所以每行都以「剩余 ≤ 阈值」开头、紧跟后果（降到哪一档、锁定还锁不锁）。
+     */
+    const floors = [
+      Number.isFinite(options.imminentFloor) ? options.imminentFloor : 0,
+      Number.isFinite(options.expiringFloor) ? options.expiringFloor : 0,
+      Number.isFinite(options.longTermFloor) ? options.longTermFloor : 0,
+    ];
+    if (floors.some((v) => v > 0)) {
+      lines.push('');
+      lines.push('阈值把每一档再细分为「一档 / 二档」（一档在前，二档在后）：');
+      if (floors[0] > 0) {
+        lines.push(`· 临期剩 > ${floors[0]} ⇒ 临期一档；剩 ≤ ${floors[0]} ⇒ 临期二档`);
+      }
+      if (floors[1] > 0) {
+        lines.push(`· 纯短期剩 > ${floors[1]} ⇒ 短期一档；剩 ≤ ${floors[1]} ⇒ 短期二档`);
+      }
+      if (floors[2] > 0) {
+        lines.push(`· 长期剩 > ${floors[2]} ⇒ 长期一档；剩 ≤ ${floors[2]} ⇒ 长期二档（锁定后仍可用）`);
+      }
+    }
   }
   if (options.hasRotationStart === true) {
     lines.push('');
@@ -1174,7 +1381,7 @@ export function describeCreditOrder(options = {}) {
   }
   if (options.locked === true) {
     lines.push('');
-    lines.push('「锁定永久积分」已开启：只剩永久积分的账号视为不可用，排在最后。');
+    lines.push('「锁定长期积分」已开启：只剩永久积分的账号视为不可用，排在最后。');
   }
   return lines.join('\n');
 }
@@ -1327,6 +1534,14 @@ export function creditOrderOptionsOf(input) {
    */
   if (Number.isFinite(source.imminentFloor)) options.imminentFloor = source.imminentFloor;
   if (Number.isFinite(source.expiringFloor)) options.expiringFloor = source.expiringFloor;
+  /**
+   * ★★★ **长期阈值也要透传**（2026-11-29 八档）。
+   *
+   * ⚠️ 漏了它的后果与前两个不同、更隐蔽：它**同时**决定「长期一/二档的分界」
+   * 与「锁定态下长期二档能不能用」。不透传 ⇒ 弹窗仍按「锁全部长期」排序，
+   * 而后端已经放行长期二档 ⇒ 用户看到「列表说不可用」而请求真实发出去了。
+   */
+  if (Number.isFinite(source.longTermFloor)) options.longTermFloor = source.longTermFloor;
   return { ...options, ...rotationOrderOptionsOf(source.rotationState) };
 }
 
@@ -1377,11 +1592,54 @@ export function orderCreditRows(rows, options = {}) {
    */
   const imminentFloor = Number.isFinite(options.imminentFloor) ? options.imminentFloor : 0;
   const expiringFloor = Number.isFinite(options.expiringFloor) ? options.expiringFloor : 0;
+  /**
+   * ★★★ **长期阈值**（2026-11-29 八档）。缺省 `0` = 不区分长期一/二档，
+   * 且锁定态照旧锁**全部**长期 + 永久 ⇒ 零回归。
+   */
+  const longTermFloor = Number.isFinite(options.longTermFloor) ? options.longTermFloor : 0;
 
-  /** 每行的档位（复刻后端口径）。查不到余额的归 none。 */
-  const tierOf = (row) => {
+  /**
+   * 每行的八档排序键（复刻后端口径）。查不到余额 / 配额单位一律 `[none, 0]`。
+   *
+   * ⚠️⚠️ **必须用元组、不能用 `backendOrderTier`**（2026-11-29）：后者只回 `tier`，
+   * 会把「临期一档 / 临期二档」压成同一个键 ⇒ 用户要的细分在同档内完全不生效，
+   * 而排序结果看起来「只是没变化」，极难被当成缺陷发现。
+   *
+   * ⚠️ 只在**非严格模式的排序**里用。其余三处（严格模式、旋转锚点、分组）
+   *    后端**刻意用扁平档** —— 见 `flatOf` / `flatGroupOf` 的注释，别「统一」。
+   */
+  const rankOf = (row) => {
     const packages = row?.balance?.packages;
     // ⚠️ 配额单位（Gemini）没有「积分档位」概念 ⇒ 一律按 none 处理（沉底）
+    if (!Array.isArray(packages)) return [CREDIT_ORDER_TIER.none, 0];
+    const unit = packages.find((pkg) => pkg && pkg.unit)?.unit;
+    if (unit === QUOTA_UNIT) return [CREDIT_ORDER_TIER.none, 0];
+    const split = splitCreditsByExpiry(packages, windowDays, now, imminentDays);
+    return backendTierRank(split, allowPermanent, imminentFloor, expiringFloor, longTermFloor);
+  };
+
+  /**
+   * ★★★ **扁平档（用户锁定口径）** —— 严格模式的「可用性」与旋转的「锚点」用它。
+   *
+   * ## ⚠️⚠️ 为什么这两处**不能**用八档元组（对拍实测，2026-11-29）
+   *
+   * 后端 `rankBuddyAccountsByManualOrder` 与 `rotateFromPreferred` 的锚点循环
+   * 都写的是 `buddyTierUsable(buddyBalanceTier(...))` —— **扁平**。
+   * 而扁平函数有**链式降级**：临期 5 / 阈值 20 ⇒ 降到 `expiring`；纯短期也不足
+   * ⇒ 降到 `permanent` ⇒ 锁定态 `none`。元组函数则把它判成「临期二档（可用）」。
+   *
+   * 用元组替换任一处，弹窗就会与真实选号分叉：
+   *
+   * | 场景（临期 11.2 / 阈值 20）| 扁平 | 元组 |
+   * |---|---|---|
+   * | 严格模式是否可用 | 降级到短期 ⇒ 仍可用 | 临期二档 ⇒ 仍可用 |
+   * | **锁定态**是否可用 | 降级链末端 ⇒ **不可用** | 二档 ⇒ **可用** 🚨 |
+   *
+   * ⇒ 分叉会表现为「弹窗把某个号排在最前，而服务端跳过它、发给下一个」。
+   *   这正是本函数 2026-11-18 三处分叉的同型缺陷，`rotation-parity.spec.ts` 会当场打红。
+   */
+  const flatOf = (row) => {
+    const packages = row?.balance?.packages;
     if (!Array.isArray(packages)) return CREDIT_ORDER_TIER.none;
     const unit = packages.find((pkg) => pkg && pkg.unit)?.unit;
     if (unit === QUOTA_UNIT) return CREDIT_ORDER_TIER.none;
@@ -1392,17 +1650,23 @@ export function orderCreditRows(rows, options = {}) {
   /**
    * 排序：稳定排序（装饰 - 排序 - 解装饰），档内按传入下标（= 位次）。
    *
-   * ⚠️ 严格模式把 tier 压成「可用/不可用」二值（与后端
-   *    `rankBuddyAccountsByManualOrder` 的 `unusable` 同构）。
+   * ⚠️ 严格模式把档位压成「可用/不可用」二值（与后端
+   *    `rankBuddyAccountsByManualOrder` 的 `unusable` 同构）—— 而它的可用性判据是
+   *    **扁平**档（`flatOf`），见那里的注释。
+   *
+   * ⚠️ 非严格模式用**元组字典序**（`compareTierRank`）。**不能写 `a - b`** ——
+   *    两个数组相减是 `NaN`，比较器恒 `NaN` 会让排序退化成引擎实现细节
+   *   （表现：列表顺序在每次渲染间抖动）。
    */
   const decorated = copy.map((row, index) => ({
     row,
     index,
-    sortKey: strict
-      ? (backendOrderTierIsUsable(tierOf(row)) ? 0 : 1)
-      : tierOf(row),
+    rank: rankOf(row),
+    usable: strict ? (backendOrderTierIsUsable(flatOf(row)) ? 0 : 1) : 0,
   }));
-  decorated.sort((a, b) => (a.sortKey - b.sortKey) || (a.index - b.index));
+  decorated.sort((a, b) => (strict
+    ? (a.usable - b.usable)
+    : compareTierRank(a.rank, b.rank)) || (a.index - b.index));
   const orderedByStrategy = decorated.map((entry) => entry.row);
   // 「轮换起点」：在上面的策略序之上，按 S4 语义旋转（与后端 rotateFromPreferred 同构）
   /**
@@ -1412,19 +1676,24 @@ export function orderCreditRows(rows, options = {}) {
    * 就是用户的锁定开关），而**分档分组**恒用未锁定口径
    * （`buddyBalanceTier(a, { allowPermanent: true })`，后端注释理由：
    * 「`none` 档在锁定态可能是『只剩永久』，会混淆分组」）。
-   * 本函数原先两者都传 `tierOf`（用户口径）⇒ 锁定态下「只剩永久」的号与
-   * 「查不到余额」的号被并进同一组，弹窗顺序与真实选号顺序分叉。
+   *
+   * ★ 2026-11-29：后端的分组函数 `tierRankOf` **至今仍是 `buddyBalanceTier`
+   *（扁平、不传 `longTermFloor`）** —— 八档只改了 `rankBuddyAccountsByBalance`
+   * 那一处。⇒ 这里必须**逐格照抄**：用扁平、恒解锁、只传前两个阈值。
+   * 「顺手统一成元组」会让旋转顺序与后端分叉（已由探针实测 67 格不一致）。
    */
-  const tierOfGroup = (row) => {
+  const flatGroupOf = (row) => {
     const packages = row?.balance?.packages;
     if (!Array.isArray(packages)) return CREDIT_ORDER_TIER.none;
     const unit = packages.find((pkg) => pkg && pkg.unit)?.unit;
     if (unit === QUOTA_UNIT) return CREDIT_ORDER_TIER.none;
     const split = splitCreditsByExpiry(packages, windowDays, now, imminentDays);
     /**
-     * 恒解锁口径：与后端 `tierRankOf` 逐字节同构。
-     * ★ **阈值也要传**（2026-11-27 D5）：否则分组按 `> 0` 判，
-     *   而排序已按阈值判 ⇒ 同一个号在「排序」里是 permanent、在「分组」里是 expiring。
+     * 恒解锁口径：与后端 `tierRankOf` 逐字节同构（**链式扁平**，不是元组）。
+     * ★ **两个阈值也要传**（2026-11-27 D5）：否则分组按 `> 0` 判，
+     *   而排序已按阈值判 ⇒ 同一个号在「排序」里是永久、在「分组」里是短期。
+     * ⚠️ **`longTermFloor` 刻意不传** —— 后端 `tierRankOf` 用的是
+     *   `buddyBalanceTier`、它不读长期阈值。传了会多切一刀，与后端分叉。
      */
     return backendOrderTier(split, true, imminentFloor, expiringFloor);
   };
@@ -1435,8 +1704,8 @@ export function orderCreditRows(rows, options = {}) {
     ? rotateRows(
       orderedByStrategy,
       startId,
-      tierOf,
-      tierOfGroup,
+      flatOf,
+      flatGroupOf,
       enabledAccountIds,
       /**
        * ★ **起点选定时的档位快照**（S6，2026-11-20）。
@@ -1483,9 +1752,16 @@ export function orderCreditRows(rows, options = {}) {
  *
  * @param rows - **已按策略排好序**的行（必须排在旋转之前）
  * @param startId - 起点 accountId
- * @param tierOf - 每行的档位（复刻后端口径）；用于按档分组
+ * @param flatOf - 每行的**扁平档位**（用户锁定口径，用于判可用性）
+ * @param flatGroupOf - 每行的**扁平档位**（**恒解锁口径**，用于分组）
+ *
+ * ⚠️⚠️ **两个回调都是扁平档位，不是八档元组**（2026-11-29 决定，别改回去）。
+ *   后端 `rotateFromPreferred` 的锚点循环与分组函数 `tierRankOf` 至今都用
+ *   `buddyBalanceTier`（扁平）；八档只改了 `rankBuddyAccountsByBalance` 那一条腿。
+ *   用元组替换任一处，弹窗的旋转顺序就与真实选号分叉
+ *   （探针实测：混合场景下 67/216 格不一致）。
  */
-function rotateRows(rows, startId, tierOf, tierOfGroup, enabledAccountIds, tierAtSelection) {
+function rotateRows(rows, startId, flatOf, flatGroupOf, enabledAccountIds, tierAtSelection) {
   /**
    * ## ⚠️⚠️ 2026-11-18 对拍实测：本函数曾与后端 `rotateFromPreferred` **三处分叉**
    *
@@ -1521,19 +1797,24 @@ function rotateRows(rows, startId, tierOf, tierOfGroup, enabledAccountIds, tierA
   let anchor = -1;
   for (let step = 0; step < rows.length; step += 1) {
     const at = (index + step) % rows.length;
-    if (backendOrderTierIsUsable(tierOf(rows[at]))) { anchor = at; break; }
+    if (backendOrderTierIsUsable(flatOf(rows[at]))) { anchor = at; break; }
   }
   // 全不可用 ⇒ 原样（与后端一致：不在这里抛，交给上层报真实原因）。
   if (anchor < 0) return [...rows];
   const startRow = rows[anchor];
-  // ③ 分组用**恒解锁口径**（`tierOfGroup`），不是可用性用的用户口径。
-  const startTier = tierOfGroup(startRow);
+  // ③ 分组用**恒解锁口径**（`flatGroupOf`），不是可用性用的用户口径。
+  const startTier = flatGroupOf(startRow);
 
   /**
    * ★★ **S6：起点降档则交出首位**（与后端逐字节同构）。
    *
    * `tierAtSelection` 是**用户选定起点那一刻**的档位（服务端落盘）。
    * `undefined` ⇒ 老数据 / 老客户端 ⇒ 保持 S5。
+   *
+   * ⚠️ 判据是**扁平档位的精确等值**（不是元组）：落盘类型
+   *   `RotationStartTier` 只有 `'imminent' | 'expiring' | 'permanent'`、没有子档，
+   *   而后端 `tierNow` 也是扁平 ⇒ 用元组会让「临期一档 → 临期二档」被误判成
+   *   「档位变了」，起点被提前交出首位。
    */
   const tierNow = (() => {
     if (startTier === CREDIT_ORDER_TIER.imminent) return 'imminent';
@@ -1566,13 +1847,13 @@ function rotateRows(rows, startId, tierOf, tierOfGroup, enabledAccountIds, tierA
       if (startAt >= 0) rotated = [...rotated.slice(startAt), ...rotated.slice(0, startAt)];
     }
     // ⚠️ 稳定排序（ES2019+ 保证）⇒ 同档内保持上面旋转后的相对序。
-    return rotated.sort((a, b) => tierOfGroup(a) - tierOfGroup(b));
+    return rotated.sort((a, b) => flatGroupOf(a) - flatGroupOf(b));
   }
 
   // 按档分组（保持组内原序）
   const byTier = new Map();
   for (const row of rows) {
-    const t = tierOfGroup(row);
+    const t = flatGroupOf(row);
     const group = byTier.get(t);
     if (group === undefined) byTier.set(t, [row]);
     else group.push(row);

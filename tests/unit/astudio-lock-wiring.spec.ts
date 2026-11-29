@@ -244,16 +244,22 @@ describe('★★ AStudio：分档行为（驱动生产判据，不是复述实�
     const now = Date.parse('2026-10-20T00:00:00')
     const windowMs = BUDDY_EXPIRING_WINDOW_DAYS * 24 * 60 * 60 * 1000
     const split = splitBuddyCreditsByExpiry(balance, now, windowMs)
-    // 31 天 > 15 天窗口 ⇒ 落永久桶（不是临期）。
-    expect(split, '2026-11-20 距 2026-10-20 约 31 天 ⇒ 应落永久桶').toEqual({ expiring: 0, permanent: 1100 })
+    // ★ 八档拆桶：31 天 > 15 天窗口 **且有日期** ⇒ 落 `longTerm`（不再是 `permanent`）。
+    expect(split, '2026-11-20 距 2026-10-20 约 31 天 ⇒ 应落长期桶')
+      .toEqual({ expiring: 0, permanent: 0, longTerm: 1100 })
 
     // ⚠️ `buddyBalanceTier` 吃的**不是** `CreditBalance`，而是分桶后的账号摘要
-    //    `{ expiringBalance, permanentBalance }` —— 生产链是
-    //    `BuddyBalanceSelector.classify()`：先 `splitBuddyCreditsByExpiry` 拿两桶，
-    //    填成 `entry`（`expiringBalance: split.expiring` / `permanentBalance: split.permanent`）
-    //    再交给 `buddyBalanceTier(entry, { now, windowMs })`。
+    //    `{ expiringBalance, permanentBalance, longTermBalance }` —— 生产链是
+    //    `BuddyBalanceSelector.classify()`：先 `splitBuddyCreditsByExpiry` 拿三桶，
+    //    填成 `entry`（`longTermBalance: split.longTerm ?? 0` 那一行同样必须照抄，
+    //    否则「长期 ∪ 永久」合并判据会把那 1100 漏掉 ⇒ 静默判成 `none`）。
     //    直接传 `balance` 会因字段名对不上而恒得 `none`（写本用例时实测踩到）。
-    const entry = { id: 'a', expiringBalance: split!.expiring, permanentBalance: split!.permanent }
+    const entry = {
+      id: 'a',
+      expiringBalance: split!.expiring,
+      permanentBalance: split!.permanent,
+      longTermBalance: split!.longTerm ?? 0,
+    }
 
     // 未锁定：长期额度可用（tier = permanent）。
     expect(buddyBalanceTier(entry, { allowPermanent: true, windowMs }))

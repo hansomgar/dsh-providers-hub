@@ -629,20 +629,44 @@ describe('★★ Magicrew：三档分档（真实报文驱动生产解析器）'
 })
 
 describe('★★ Magicrew：锁定真的会拦（驱动选号判据）', () => {
-  /** 把真实余额折成选号判据要的那两个量（后端只分两桶，longTerm 并入 permanent）。 */
+  /**
+   * 把真实余额折成选号判据要的那几个量。
+   *
+   * ★ 2026-11-29 八档：`splitBuddyCreditsByExpiry` 现在把「窗口外」再拆成
+   *   `longTerm`（有日期）/ `permanent`（无日期）两桶 ⇒ 这里**两个都要透传**，
+   *   否则 `buddyBalanceTier` 的「长期 ∪ 永久」合并判据会漏掉长期那部分
+   *  （构造出来的 entry 会静默判成 `none`，用例的「可用」期望就会假红）。
+   */
   async function tierEntry(body: unknown, product = MAGICREW) {
     const balance = await balanceOf(body, product)
     const split = splitBuddyCreditsByExpiry(balance, NOW, WINDOW_MS)
     expect(split, '后端两桶应能算出').toBeDefined()
-    return { id: 'a', expiringBalance: split!.expiring, permanentBalance: split!.permanent }
+    return {
+      id: 'a',
+      expiringBalance: split!.expiring,
+      permanentBalance: split!.permanent,
+      longTermBalance: split!.longTerm ?? 0,
+    }
   }
 
-  it('★ 后端两桶：longTerm 与「无到期时间」合并进 permanent（选号口径的唯一依据）', async () => {
+  it('★ 后端分桶：longTerm 与「无到期时间」**分属两桶**，但都归 permanent 档', async () => {
     const entry = await tierEntry(cnPointsResponse())
     expect(entry.expiringBalance, '窗口内 = 200').toBe(200)
-    // 1461（长期）+ 1000（永久）= 2461。
-    expect(entry.permanentBalance, '长期与永久在后端合并成一桶').toBe(2461)
-    // 未锁定时该号可用，且档位是 permanent（expiring === 0 时才有意义；此处 > 0）。
+    /**
+     * ★★★ **2026-11-29 八档拆桶：这里的期望值必须跟着拆**（口径变更，不是回归）
+     *
+     * 改前：`permanentBalance` **混合**了「≥15 天」与「无日期」⇒ 1461 + 1000 = 2461。
+     * 改后：1461（**有日期**，窗口外）⇒ `longTerm`；1000（无日期）⇒ `permanent`。
+     *
+     * ⇒ 两桶分开断言，**合计仍是 2461** —— 金额一分没少，只是落点变了。
+     */
+    expect(entry.longTermBalance, '1461 有日期且超出窗口 ⇒ 长期桶').toBe(1461)
+    expect(entry.permanentBalance, '1000 无到期日期 ⇒ 永久桶').toBe(1000)
+    expect(
+      entry.longTermBalance + entry.permanentBalance,
+      '★ 合计不变（拆桶只改落点，不改金额）',
+    ).toBe(2461)
+    // 未锁定时该号可用，且档位是 expiring（expiring === 0 时才有意义；此处 > 0）。
     expect(buddyBalanceTier(entry, { allowPermanent: true, windowMs: WINDOW_MS }))
       .toBe(BUDDY_BALANCE_TIER.expiring)
   })
@@ -660,9 +684,17 @@ describe('★★ Magicrew：锁定真的会拦（驱动选号判据）', () => {
       },
     })
     const split = splitBuddyCreditsByExpiry(balance, NOW, WINDOW_MS)!
-    const entry = { id: 'a', expiringBalance: split.expiring, permanentBalance: split.permanent }
+    const entry = {
+      id: 'a',
+      expiringBalance: split.expiring,
+      permanentBalance: split.permanent,
+      longTermBalance: split.longTerm ?? 0,
+    }
     expect(entry.expiringBalance, '这批没有窗口内批次').toBe(0)
-    expect(entry.permanentBalance, '500 长期 + 1000 永久').toBe(1500)
+    // ★ 八档拆桶：500（有日期）+ 1000（无日期）分成两桶，合计仍是 1500。
+    expect(entry.longTermBalance, '500 有日期且超出窗口 ⇒ 长期桶').toBe(500)
+    expect(entry.permanentBalance, '1000 无到期日期 ⇒ 永久桶').toBe(1000)
+    expect(entry.longTermBalance + entry.permanentBalance, '★ 合计 = 1500').toBe(1500)
 
     // 未锁定：可以用（虽然要烧永久积分）。
     expect(buddyBalanceTier(entry, { allowPermanent: true, windowMs: WINDOW_MS }))
@@ -687,9 +719,11 @@ describe('★★ Magicrew：锁定真的会拦（驱动选号判据）', () => {
       .toBe(true)
   })
 
-  it('⚠️ 窗口边界：16 天后到期落「永久桶」（后端两桶口径），10 天后落临期桶', async () => {
-    // 后端 `splitBuddyCreditsByExpiry` 只分两桶 ⇒ 「长期」在选号时与永久同权。
-    // 这条把边界钉在 15 天，防止有人把窗口改成「30 天」而不改文案/倒计时。
+  it('⚠️ 窗口边界：16 天后到期落「长期桶」（有日期、超出窗口），10 天后落临期桶', async () => {
+    // ★ 八档之后后端**不再只有两桶**：窗口外**有日期**的落 `longTerm`。
+    //   但对**选号判据**（`buddyBalanceTier`）而言长期与永久同权（「长期 ∪ 永久」合并判），
+    //   所以「16 天外不算临期」这条结论不变 —— 这条把边界钉在 15 天，
+    //   防止有人把窗口改成「30 天」而不改文案/倒计时。
     const atDays = (days: number) => {
       const ms = NOW + days * 86400_000
       // 上游给的是 UTC+8 的本地串 ⇒ 反过来拼出来（避免时区换算写错）。
@@ -710,9 +744,11 @@ describe('★★ Magicrew：锁定真的会拦（驱动选号判据）', () => {
     })
     const split = splitBuddyCreditsByExpiry(balance, NOW, WINDOW_MS)!
     expect(split.expiring, '10 天后到期 = 窗口内').toBe(200)
-    expect(split.permanent, '16 天后到期 = 超出窗口 ⇒ 后端并入永久桶').toBe(100)
-    // 前端三档会把它标成「长期」（黄），而不是「永久」（绿）—— 两套口径**刻意**不同：
-    // 展示要能分辨「一年后到期」与「永不作废」，选号只需要「会不会马上作废」。
+    expect(split.longTerm, '16 天后到期 = 超出窗口且有日期 ⇒ 长期桶').toBe(100)
+    /** ★ 16 天那笔**有日期** ⇒ 不得进「无日期」的永久桶（拆桶的意义就在这里）。 */
+    expect(split.permanent, '16 天那笔有日期 ⇒ 永久桶必须是 0').toBe(0)
+    // 前端三档口径与后端现在**对齐**了（都叫「长期」）—— 展示仍能分辨
+    // 「一年后到期」与「永不作废」，而选号只需要「会不会马上作废」。
     const ui = splitCreditsByExpiry(balance.packages, WINDOW_DAYS, NOW)!
     expect(ui.expiring).toBe(200)
     expect(ui.longTerm, '前端把超窗口的批次标成长期').toBe(100)

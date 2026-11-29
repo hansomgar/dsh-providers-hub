@@ -211,6 +211,15 @@ export const BUDDY_BALANCE_TIER = Object.freeze({
 
 export type BuddyBalanceTier = (typeof BUDDY_BALANCE_TIER)[keyof typeof BUDDY_BALANCE_TIER]
 
+/**
+ * ★★★ **八档排序键**：`[tier, sub]`（2026-11-29 八档需求）。
+ *
+ * ⚠️ **用元组而不是扩枚举**：枚举值一个都不改 ⇒ 本仓 11 处 `===` 与
+ * `tier >= BUDDY_BALANCE_TIER.none` 那条**数值比较**的语义全部不变。
+ * 详见 {@link buddyTierRank} 的头注释。
+ */
+export type BuddyTierRank = readonly [tier: BuddyBalanceTier, sub: number]
+
 /** 三类余额的拆分结果。 */
 export interface BuddyCreditSplit {
   /**
@@ -231,6 +240,24 @@ export interface BuddyCreditSplit {
   imminent?: number
   /** 其余积分合计（≥ 15 天后到期，或到期时间未知）。 */
   permanent: number
+  /**
+   * ★★★ **长期积分**（2026-11-29 八档需求）：`≥ windowMs` **且上游给了到期日期**的部分。
+   *
+   * ⚠️⚠️ **与 {@link permanent} 的分工**（用户原话：「无到期日期的积分算永久」）：
+   *
+   * | 情形 | 桶 |
+   * |---|---|
+   * | `≥ windowMs`（≥15 天）**且有日期** | **`longTerm`** |
+   * | **无 `deductionEndTime`** | **`permanent`** |
+   *
+   * ## ⚠️ 这是**口径变更**（改前两者都进 `permanent`）
+   *
+   * ⇒ 不配长期阈值（= 0）时两者在**分档语义上等价**（`buddyBalanceTier` 用
+   *   「长期 ∪ 永久」合并判据），但**读数会变**：`permanentBalance` 只含无日期那部分。
+   *
+   * ⚠️ 只在 `> 0` 时出现（与 `imminent` / `expired` 同款约定）。
+   */
+  longTerm?: number
   /**
    * **已经作废**的额度（`deductionEndTime <= now` 但 `active` 仍为 true）。
    *
@@ -264,8 +291,15 @@ export interface BuddyAccountBalance {
    * 最坏后果只是档位判「临期」而金额偏小，不会误烧长期积分。
    */
   imminentBalance?: number
-  /** 永久积分；`undefined` = 查询失败。 */
+  /** 永久积分（**无到期日期**那部分）；`undefined` = 查询失败。 */
   permanentBalance?: number
+  /**
+   * ★★★ **长期积分**（2026-11-29 八档）：`≥ windowMs` **且有到期日期**那部分。
+   *
+   * ⚠️ 与 {@link permanentBalance} 的分工见 `BuddyCreditSplit.longTerm` 的注释。
+   * 缺省（`undefined`）按 0 处理 —— 老调用方不传它时行为与八档前一致。
+   */
+  longTermBalance?: number
 }
 
 /**
@@ -322,6 +356,13 @@ export function splitBuddyCreditsByExpiry(
    */
   let imminent = 0
   let permanent = 0
+  /**
+   * ★★★ **长期桶**（2026-11-29 八档需求）。
+   *
+   * 「`≥ windowMs`（≥15 天）、**且上游给了到期日期**」的部分。
+   * 与 {@link permanent}（**无日期**）分开 —— 用户定案「无日期算永久」。
+   */
+  let longTerm = 0
   let expired = 0
   for (const pkg of balance.packages) {
     /**
@@ -483,7 +524,30 @@ export function splitBuddyCreditsByExpiry(
       continue
     }
     if (left < windowMs) expiring += remaining
-    else permanent += remaining
+    /**
+     * ★★★ **八档（2026-11-29 用户需求）：窗口外的要再拆「长期 / 永久」**。
+     *
+     * ## 拆分依据（用户原话）
+     *
+     * > 「无到期日期的积分算永久的」
+     *
+     * | 情形 | 归属 |
+     * |---|---|
+     * | `≥ windowMs`（≥15 天，**有日期**）| **`longTerm`（长期）** |
+     * | **无 `deductionEndTime`**（第 434 行分支）| **`permanent`（永久）** |
+     *
+     * ## ⚠️ 为什么这是**语义变更**（必须登记）
+     *
+     * 改前：两者**都进 `permanent`**（`permanent` 混合了「≥15 天」与「无日期」）。
+     * 改后：`permanent` **只装「无日期」**，`≥15 天` 进新的 `longTerm` 桶。
+     *
+     * ⇒ 对**不配长期阈值**（= 0）的用户，`permanentBalance` 的读数会变小
+     *   （`≥15天` 那部分挪到 `longTermBalance`）—— 这是**口径变更，不是回归**：
+     *   两个桶在分档语义上仍等价（见 `buddyBalanceTier` 的「长期 ∪ 永久」合并判据）。
+     *
+     * ⚠️ **`permanent` 这个字段名不变**（用户定案：不改内部字段名，只改文案）。
+     */
+    else longTerm += remaining
   }
   /**
    * ⚠️ `imminent` / `expired` 都只在 `> 0` 时出现 —— 与前端 `unknownExpiry` 同款约定：
@@ -493,6 +557,7 @@ export function splitBuddyCreditsByExpiry(
     expiring,
     permanent,
     ...imminent > 0 ? { imminent } : {},
+    ...longTerm > 0 ? { longTerm } : {},
     ...expired > 0 ? { expired } : {},
   }
 }
@@ -513,6 +578,21 @@ export interface BuddyTierOptions {
   imminentFloor?: number
   /** ★★★ **短期档的积分下限**（同上）。短期剩余 **≤ 该值** ⇒ 降级按「永久」排队。 */
   expiringFloor?: number
+  /**
+   * ★★★ **长期档的积分下限**（2026-11-29 八档需求）。
+   *
+   * 长期剩余 **≤ 该值** ⇒ 落「长期二档」（{@link buddyTierRank} 的 `[2, 1]`）。
+   *
+   * ## ⚠️ 它同时决定**锁定语义**（用户定案）
+   *
+   * | 本值 | 锁定长期积分时的效果 |
+   * |---|---|
+   * | **`0`**（缺省）| 锁**全部**长期 + 永久（= 加八档之前的现行为）|
+   * | **`> 0`** | 锁**长期一档**（> 阈值）+ 永久；**长期二档仍可用** |
+   *
+   * ⇒ 缺省 0 保证**零回归**（老用户的 `permanentLock: true` 行为逐字节不变）。
+   */
+  longTermFloor?: number
   /**
    * ⚠️ **当前实现不读它**（2026-11-01 四审登记）。保留只为调用形态稳定。
    *
@@ -946,7 +1026,28 @@ export function rotateFromPreferred<T extends BuddyAccountBalance>(
  * 只剩永久积分的账号直接落入 `none`（不可用），而不是降到 `permanent` 档。
  */
 export function buddyBalanceTier(
-  balance: { expiringBalance?: number; imminentBalance?: number; permanentBalance?: number },
+  balance: {
+    expiringBalance?: number
+    imminentBalance?: number
+    permanentBalance?: number
+    /**
+     * ★★★ **长期余额**（2026-11-29 八档）。
+     *
+     * ⚠️⚠️ **必须参与 `permanent` 档的判定**：拆桶后 `permanentBalance` **只装
+     * 「无到期日期」**那部分，`≥ windowMs` 的进了 `longTermBalance`。
+     * 若本函数不读它，「只有长期积分」的号会被判成 **`none`（不可用）** ——
+     * 连锁后果（实测推演）：
+     *
+     * | 位置 | 症状 |
+     * |---|---|
+     * | `rankBuddyAccountsByManualOrder`（严格手动序）| 把它沉底 ⇒ 用户可见的排序错 |
+     * | `cachedTierOf` 返回 3 | `subagent-start.ts:483` 的 `>= none` 把它过滤 ⇒ 子代理锚点丢失 |
+     * | `:818` 的 `definitive` 判 | 算成「明确只剩永久」⇒ 报 `exhausted`（**不降级**）|
+     *
+     * ⇒ 末行判据改成「**长期 ∪ 永久**」（与 `BuddyCreditSplit.longTerm` 的注释承诺一致）。
+     */
+    longTermBalance?: number
+  },
   options: BuddyTierOptions = {},
 ): BuddyBalanceTier {
   /**
@@ -1014,8 +1115,118 @@ export function buddyBalanceTier(
   if (pureShortTerm > expiringFloor) return BUDDY_BALANCE_TIER.expiring
 
   if (options.allowPermanent === false) return BUDDY_BALANCE_TIER.none
-  if (positiveOrZero(balance.permanentBalance) > 0) return BUDDY_BALANCE_TIER.permanent
+  /**
+   * ★★★ **「长期 ∪ 永久」合并判据**（2026-11-29 八档）。
+   *
+   * 拆桶后这两个字段**分工不同**（`longTerm` = 有日期且 ≥ 窗口；`permanent` = 无日期），
+   * 但在**四档语义**里它们是同一档（`permanent`）—— 本函数是四档判据，
+   * 故必须合并；八档的细分由 {@link buddyTierRank} 负责。
+   *
+   * ⚠️ **漏了这一合并 ⇒ 真缺陷**：拆桶后「只有长期」的号落 `none`（不可用），
+   * 连锁影响见入参类型上的表。
+   *
+   * ⚠️ **零回归**：`longTermFloor = 0` 且上游没改时，`longTerm` 恒 0
+   * ⇒ `0 + permanent` 与改动前**逐格相同**。
+   */
+  const longTermOrPermanent = positiveOrZero(balance.permanentBalance)
+    + positiveOrZero(balance.longTermBalance)
+  if (longTermOrPermanent > 0) return BUDDY_BALANCE_TIER.permanent
   return BUDDY_BALANCE_TIER.none
+}
+
+/**
+ * ★★★ **八档排序键**（2026-11-29 用户需求，最终定案）。
+ *
+ * ## 为什么是「元组」而不是「扩枚举到 0-7」（方案 B）
+ *
+ * 本仓有 **11 处** `tier === BUDDY_BALANCE_TIER.xxx` 与 **1 处数值比较**
+ *（`src/subagent-start.ts` 的 `tier >= BUDDY_BALANCE_TIER.none`）。
+ *
+ * | 做法 | 后果 |
+ * |---|---|
+ * | 扩枚举成 0-7（`none` 从 3 变 7）| ⚠️ **`>= none` 静默错位**；11 处 `===` 全要重审 |
+ * | **元组 `[tier, sub]`（本实现）**| ✅ 枚举值**一个都不改**，`none` 恒 3 |
+ *
+ * ⇒ 旧判据的语义**逐字节不变**，新档位只影响**排序**。
+ *
+ * ## 八档
+ *
+ * | 优先级 | 档位 | 判定 | `[tier, sub]` |
+ * |---|---|---|---|
+ * | 1 | 临期一档 | 临期 > 临期阈值 | `[0, 0]` |
+ * | 2 | 临期二档 | 0 < 临期 ≤ 临期阈值 | `[0, 1]` |
+ * | 3 | 短期一档 | 纯短期 > 短期阈值 | `[1, 0]` |
+ * | 4 | 短期二档 | 0 < 纯短期 ≤ 短期阈值 | `[1, 1]` |
+ * | 5 | 长期一档 | 长期 > 长期阈值 | `[2, 0]` |
+ * | 6 | 长期二档 | 0 < 长期 ≤ 长期阈值 | `[2, 1]` |
+ * | 7 | 永久 | 无到期日期 | `[2, 2]` |
+ * | 8 | none | 无余额 / 查不到 | `[3, 0]` |
+ *
+ * ⚠️ **长期与永久共用 `tier = 2`** —— 它们同属原 `permanent` 档，
+ *   靠 `sub` 区分。锁定判据仍看 `tier`（`allowPermanent === false` 时整档不可用）。
+ *
+ * @param balance - **已分桶**的形状（见 {@link buddyBalanceTier} 的入参警告）
+ * @param options - 三个阈值 + `allowPermanent`
+ * @returns `[tier, sub]`，直接可用于字典序比较
+ */
+export function buddyTierRank(
+  balance: {
+    expiringBalance?: number
+    imminentBalance?: number
+    permanentBalance?: number
+    longTermBalance?: number
+  },
+  options: BuddyTierOptions = {},
+): BuddyTierRank {
+  const imminentFloor = positiveOrZero(options.imminentFloor)
+  const expiringFloor = positiveOrZero(options.expiringFloor)
+  const longTermFloor = positiveOrZero(options.longTermFloor)
+
+  const imminent = positiveOrZero(balance.imminentBalance)
+  const expiring = positiveOrZero(balance.expiringBalance)
+  const pureShortTerm = Math.max(0, expiring - imminent)
+  const longTerm = positiveOrZero(balance.longTermBalance)
+  const permanent = positiveOrZero(balance.permanentBalance)
+
+  /**
+   * ⚠️ 前四档（临期/短期的一、二档）**必须在 `allowPermanent === false` 之前判**：
+   * 它们都「会作废」⇒ 锁定长期积分时**仍可烧**（与 `buddyBalanceTier` 同序）。
+   *
+   * ⚠️ 判据用 `> floor` 且**先判「一档」（超过阈值）再判「二档」（不足阈值但 > 0）**
+   * —— 顺序不能反，否则「充足」的号会先命中二档。
+   */
+  if (imminent > imminentFloor) return [BUDDY_BALANCE_TIER.imminent, 0]
+  if (imminent > 0) return [BUDDY_BALANCE_TIER.imminent, 1]
+  if (pureShortTerm > expiringFloor) return [BUDDY_BALANCE_TIER.expiring, 0]
+  if (pureShortTerm > 0) return [BUDDY_BALANCE_TIER.expiring, 1]
+
+  /**
+   * ★ **锁定门**：锁定长期积分时，长期与永久**都不可用**（`[3, 0]` = none）。
+   *
+   * ⚠️ 但**长期二档是个例外**（用户定案）：
+   * 「阈值 > 0 时，锁定只锁长期一档（> 阈值）+ 永久；长期二档仍可用」。
+   *
+   * | 锁定阈值 | 长期一档（>阈值）| 长期二档（≤阈值）| 永久 |
+   * |---|---|---|---|
+   * | `0`（= 不区分）| ❌ 锁 | ❌ 锁（阈值 0 ⇒ 「二档」= 0，不存在）| ❌ 锁 |
+   * | `> 0` | ❌ 锁 | ✅ **可用** | ❌ 锁 |
+   */
+  const locked = options.allowPermanent === false
+  /** 长期二档：只有在「设了长期阈值」时才存在，且锁定态下**仍可用**。 */
+  const longTermSecond = longTerm > 0 && longTerm <= longTermFloor
+  if (longTermSecond) return [BUDDY_BALANCE_TIER.permanent, 1]
+
+  if (locked) return [BUDDY_BALANCE_TIER.none, 0]
+
+  if (longTerm > longTermFloor) return [BUDDY_BALANCE_TIER.permanent, 0]
+  if (longTerm > 0) return [BUDDY_BALANCE_TIER.permanent, 1]
+  if (permanent > 0) return [BUDDY_BALANCE_TIER.permanent, 2]
+  return [BUDDY_BALANCE_TIER.none, 0]
+}
+
+/** 比较两个八档排序键（字典序）。 */
+export function compareBuddyTierRank(a: BuddyTierRank, b: BuddyTierRank): number {
+  return (a[0] - b[0]) || (a[1] - b[1])
 }
 
 /**
@@ -1047,9 +1258,24 @@ export function rankBuddyAccountsByBalance<T extends BuddyAccountBalance>(
   accounts: readonly T[],
   options: BuddyTierOptions = {},
 ): T[] {
+  /**
+   * ★★★ **八档：排序必须用元组，不能用单个 `tier`**（2026-11-29）。
+   *
+   * ## 为什么不能沿用 `a.tier - b.tier`
+   *
+   * 八档里**同一 `tier` 内有多个子档**（如 `tier=0` 里有临期一档 `[0,0]`
+   * 与临期二档 `[0,1]`）。只用 `tier - tier` 会让这两档**并列**，
+   * 于是排序退化成「按传入位次」—— 临期二档的号可能排在一档前面，
+   * 正是用户报的那个现象（TRAE 位次 2 排在第一位）。
+   *
+   * ⇒ 改用 `compareBuddyTierRank`（字典序）。
+   *
+   * ⚠️ **不配任何阈值时（全 0）行为逐字节不变**：那时每个 `tier` 内只有一个子档，
+   *   元组比较退化成 `tier` 比较（`sub` 全相同）⇒ 零回归。
+   */
   return accounts
-    .map((account, index) => ({ account, index, tier: buddyBalanceTier(account, options) }))
-    .sort((a, b) => (a.tier - b.tier) || (a.index - b.index))
+    .map((account, index) => ({ account, index, rank: buddyTierRank(account, options) }))
+    .sort((a, b) => compareBuddyTierRank(a.rank, b.rank) || (a.index - b.index))
     .map((entry) => entry.account)
 }
 

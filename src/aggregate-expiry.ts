@@ -1282,6 +1282,26 @@ async function fetchBalanceWithCache(
  * ⚠️ 与 `zcodeExpiry` 的收窄是**同一手法**（「已拥有的余额 > 0」才可用；
  * 否则 `UNUSABLE`），两处口径一致 —— 别再让一家修好、另一家漏掉。
  *
+ * ## ★★★ 八档改造（2026-11-29）：**本函数刻意不做任何改动**（已逐一核对）
+ *
+ * 八档把 `splitBuddyCreditsByExpiry` 的 `permanent` 拆成 `longTerm`（有日期）
+ * 与 `permanent`（无日期）。有人会直觉认为「折算层也要跟着分档」，**不成立**：
+ *
+ * | 问题 | 结论 |
+ * |---|---|
+ * | 本函数读 `split` 吗？ | **不读**。它只逐包读 `active` / `remaining` / `deductionEndTime` / `pkg.name` |
+ * | 本函数读 `buddyBalanceTier` / `buddyTierRank` 吗？ | **不读**。它自己折算「最早失效时刻」 |
+ * | `longTerm` 拆桶会改变它的数学吗？ | **不会**。「≥ 窗口」与「无日期」在折算里本来就分成两支（一支 `earliest = min(...)`、一支只置 `hasAnyCredit`），拆桶前后**逐格相同** |
+ * | 谁负责八档排序？ | `rankBuddyAccountsByBalance` / `rotateFromPreferred`（`buddy-balance-rank.ts`），**不是这里** |
+ *
+ * ⇒ 本文件的职责是「**渠道级**：这个号最早什么时候会没钱」，与「号内的钱怎么分档」
+ * 是两个正交维度。**不要**为了「看起来接上了八档」而在这里加 tier / floor 判据 ——
+ * 那会造出第二份分档实现（本仓红线），且 `aggregate-expiry.spec.ts` 里
+ * 那些「余额为 0 ⇒ UNUSABLE」的用例会全部失真。
+ *
+ * ⚠️ 唯一相关的历史教训仍在上一段：`buddyTierUsable(none) === false` 与
+ * 「无有效包 ⇒ UNUSABLE」这条**已经同构**，八档没有改变 `none` 的含义（恒 3）。
+ *
  * ⚠️ 与 `buddy-balance-selector.ts` 那句「解锁时所有候选余额都是 0 仍返回
  * 第一个候选，让上游去报真正的失败原因」**不矛盾**：那句讲的是 **provider 内部**
  * 的选号（用户已指定该渠道，此时换号才有意义），本函数讲的是**跨渠道选型**

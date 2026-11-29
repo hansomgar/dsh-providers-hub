@@ -39,7 +39,7 @@ import { AGGREGATE_PROVIDER_ID, AUTO_PROVIDER_ID, resolveBadgeProvider } from '.
  * ⇒ 那两处此前只能做**源码正则守卫**（挡不住 `if (false)`）。
  * 抽成纯函数后能写真值断言。**不改变任何运行时语义。**
  */
-import { expiringUsableOf, startTierOf } from './credit-floor-pure.js';
+import { expiringUsableOf, startRankOf, startTierOf } from './credit-floor-pure.js';
 import {
   badgeView,
   creditSectionLabel,
@@ -1267,11 +1267,14 @@ function UsageBadgeActive(props) {
       windowDays: value?.windowDays,
       imminentDays: value?.imminentDays,
       /**
-       * ★ **阈值也要传**（2026-11-27 上游审计 D5）。
+       * ★ **阈值也要传**（2026-11-27 上游审计 D5 + 2026-11-29 八档）。
        * 不传 ⇒ 「可用积分」把已降档的部分也算进去 ⇒ 徽标数字骗人。
+       * ⚠️ **第三个阈值（长期）也必须在**：它决定「锁定态下长期二档能不能用」，
+       *    漏了它，一个「锁了长期但留有少量长期」的号会被算成可用 0。
        */
       imminentFloor: value?.imminentFloor,
       expiringFloor: value?.expiringFloor,
+      longTermFloor: value?.longTermFloor,
     });
     return total === null ? null : formatUnits(total, creditGroup.unit);
   })();
@@ -2236,7 +2239,7 @@ function UsageBadgeActive(props) {
    *
    * ⚠️ 判据必须与后端 `buddyBalanceTier` **同源**：
    * 用 `splitCreditsByExpiry` + `backendOrderTier(split, true)`（恒解锁口径），
-   * 与 `tierOfGroup` 完全同一条链路 —— 不要自己写「临期>0 就临期」的简化判据
+   * 与 `orderCreditRows` 的 `flatOf` 完全同一条链路 —— 不要自己写「临期>0 就临期」的简化判据
    *（那会漏掉「expiring 母量」的语义，正是本次 bug 的根源）。
    *
    * @returns `'imminent' | 'expiring' | 'permanent' | undefined`
@@ -2618,8 +2621,33 @@ function UsageBadgeActive(props) {
        * 那里能写行为级用例；本文件 `import * as React` ⇒ 之前只能做源码正则守卫。
        * **搬运不改变任何语义**：`splitCreditsByExpiry` + `backendOrderTier` 逐字不变，
        * 只是入参从闭包捕获的 `value` 改成显式传入。
+       *
+       * ★ 2026-11-29 八档：**保持扁平**（`startTierOf` 仍回档位数字）—— 它的返回
+       * 值要给 `rotationTierShiftHint` 与落盘快照用，两者都只认 `RotationStartTier`
+       * 那三种、没有子档。要看子档请用下面的 `creditRowRankOf`。
        */
       return startTierOf(packages, value ?? {}, value?.locked !== true, Date.now());
+    };
+    /**
+     * ★★★ **同一行的八档排序键**（`[tier, sub]`，2026-11-29）。
+     *
+     * ## 为什么除了扁平档位还要它
+     *
+     * 起点提示要能说「它**已是二档**」（剩余不足阈值 ⇒ 再烧完就降档），
+     * 而扁平档位里根本没有这个概念。用户配了阈值却看不到这条信息时，
+     * 会以为提示说的还是「一档」—— 于是「为什么我的起点位置变了」没法解释。
+     *
+     * ⚠️ **与 `creditRowTierOf` 是两个视图、同一份分桶**：两者都走
+     * `splitCreditsByExpiry`（`value` 同一份读数），差异只在档位函数
+     *（`backendTierRank` vs `backendOrderTier`）—— 与后端那两个函数一一对应。
+     * ⚠️ 不要用本函数的结果去喂 `rotationTierShiftHint` / 落盘：S6 的判据是
+     *    `tierNow === tierAtSelection`，而 `tierAtSelection` 来自扁平档，
+     *    混用会让 `tierStillHeld` 恒假 ⇒ 起点永远提前交出首位。
+     */
+    const creditRowRankOf = (accountId) => {
+      const row = (Array.isArray(value?.accounts) ? value.accounts : [])
+        .find((r) => r?.accountId === accountId || r?.id === accountId);
+      return startRankOf(row?.balance?.packages, value ?? {}, value?.locked !== true, Date.now());
     };
     /**
      * ★★ **起点档位提示**（用户 2026-11-18 要求：「这种选择跟默认的不在同一个
@@ -2636,7 +2664,14 @@ function UsageBadgeActive(props) {
     const startTier = currentAccount === undefined || currentReason !== null
       ? null
       : creditRowTierOf(currentAccount.id);
-    const startHint = rotationStartHint(startTier);
+    /**
+     * ⚠️ 提示文案吃**八档元组**（不是扁平档位）：只有它才带 `sub`，
+     * 才能说清「已是二档」。扁平档位仍喂给下面的 `tierShiftHint`（S6 需要它）。
+     */
+    const startRank = currentAccount === undefined || currentReason !== null
+      ? null
+      : creditRowRankOf(currentAccount.id);
+    const startHint = rotationStartHint(startRank);
     /**
      * ★★★ **S6 降档提示**（2026-11-20）。
      *
@@ -2954,6 +2989,11 @@ function UsageBadgeActive(props) {
       imminentDays: value?.imminentDays,
       imminentFloor: value?.imminentFloor,
       expiringFloor: value?.expiringFloor,
+      /**
+       * ★ 长期阈值（2026-11-29 八档）：与前两个**同一条**接线纪律 ——
+       * 漏了它，胶囊与弹窗的「可用积分」就会对同一个号显示不同数字（D5 的复发形态）。
+       */
+      longTermFloor: value?.longTermFloor,
     });
     /**
      * ⚠️⚠️ **本声明必须在 `availableText` 之前**（2026-11-18 真机报障）。
@@ -3041,6 +3081,8 @@ function UsageBadgeActive(props) {
        */
       imminentFloor: value?.imminentFloor,
       expiringFloor: value?.expiringFloor,
+      /** ★ 长期阈值（2026-11-29 八档）：弹窗排序/分组同样必须接。 */
+      longTermFloor: value?.longTermFloor,
       now: Date.now(),
       rotationState,
     }));

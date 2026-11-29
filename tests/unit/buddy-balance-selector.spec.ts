@@ -204,7 +204,8 @@ describe('BuddyBalanceSelector.balanceOf（带 TTL 的余额查询）', () => {
     const entry = await selector.balanceOf(account('a1'))
     expect(entry.ok).toBe(true)
     // 9 天后到期 ⇒ 15 天内但超过 5 天 ⇒ 短期（无临期子量）
-    expect(entry.split).toEqual({ expiring: 250, permanent: 100 })
+    // ★ 八档拆桶：那个 3008 天的套餐**有日期**且 `≥ 15 天` ⇒ 落 `longTerm`（不再是 permanent）。
+    expect(entry.split).toEqual({ expiring: 250, permanent: 0, longTerm: 100 })
     // ⚠️ 用**符号**断言档位，不写裸数字：引入「临期」档后档位序号整体后移过，
     //    裸数字会让每次调整档位顺序都假红，且看不出断言的真实意图。
     expect(entry.tier).toBe(BUDDY_BALANCE_TIER.expiring)
@@ -236,7 +237,10 @@ describe('BuddyBalanceSelector.balanceOf（带 TTL 的余额查询）', () => {
     )
 
     const first = await selector.balanceOf(account('a1'))
-    expect(first.split).toEqual({ expiring: 0, permanent: 100 })
+    // ★ 八档拆桶：15 天 + 30 秒**有日期** ⇒ 此刻落 `longTerm`（不再是 permanent）。
+    //   档位仍是 `BUDDY_BALANCE_TIER.permanent` —— 那是**四档**判据，
+    //   它把「长期 ∪ 永久」合并成同一档（见 `buddyBalanceTier` 的合并判据）。
+    expect(first.split).toEqual({ expiring: 0, permanent: 0, longTerm: 100 })
     expect(first.tier).toBe(BUDDY_BALANCE_TIER.permanent)
 
     // 时间前进 40 秒（< 60 秒 TTL）⇒ 距到期 15 天 − 10 秒 ⇒ 改判临时
@@ -277,7 +281,7 @@ describe('BuddyBalanceSelector.balanceOf（带 TTL 的余额查询）', () => {
       const { selector } = makeSelector({
         a1: balance(pkg({ remaining: 100, deductionEndTime: NOW + 17 * DAY })),
       })
-      expect((await selector.balanceOf(account('a1'))).split).toEqual({ expiring: 0, permanent: 100 })
+      expect((await selector.balanceOf(account('a1'))).split).toEqual({ expiring: 0, permanent: 0, longTerm: 100 })
 
       process.env.DSH_BUDDY_EXPIRING_WINDOW_DAYS = '31'
       expect((await selector.balanceOf(account('a1'))).split).toEqual({ expiring: 100, permanent: 0 })
@@ -302,7 +306,7 @@ describe('BuddyBalanceSelector.balanceOf（带 TTL 的余额查询）', () => {
     }
   })
 
-  it('默认窗口（15 天）下同一笔包算永久', async () => {
+  it('默认窗口（15 天）下同一笔包算长期', async () => {
     const previous = process.env.DSH_BUDDY_EXPIRING_WINDOW_DAYS
     try {
       delete process.env.DSH_BUDDY_EXPIRING_WINDOW_DAYS
@@ -310,8 +314,9 @@ describe('BuddyBalanceSelector.balanceOf（带 TTL 的余额查询）', () => {
         a1: balance(pkg({ remaining: 100, deductionEndTime: NOW + 17 * DAY })),
       })
       const entry = await selector.balanceOf(account('a1'))
-      expect(entry.split).toEqual({ expiring: 0, permanent: 100 })
-      // 锁定 ⇒ 该号不可用（中国版那种池的真实处境）
+      // ★ 八档拆桶：17 天**有日期**且 `≥ 15 天` ⇒ `longTerm`。
+      expect(entry.split).toEqual({ expiring: 0, permanent: 0, longTerm: 100 })
+      // 锁定 ⇒ 该号不可用（中国版那种池的真实处境；长期与永久在锁定态都不许烧）
       const picked = await selector.select([account('a1')], { allowPermanent: false })
       expect(picked.ok).toBe(false)
     } finally {

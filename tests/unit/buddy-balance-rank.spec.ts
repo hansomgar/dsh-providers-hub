@@ -4,8 +4,21 @@
  * ## 本文件锁死什么
  *
  * 1. **15 天这条线**（用户 2026-09-29 定的判据）：距扣费截止 < 15 天算临时、
- *    ≥ 15 天算永久。边界必须钉住 —— 判错一天就会把「马上作废」的积分当永久
+ *    `≥ 15 天` 算**窗口外**。边界必须钉住 —— 判错一天就会把「马上作废」的积分当长期
  *    供起来（结果白白过期），或反过来提前烧掉长期积分。
+ *
+ *    ★ **2026-11-29 八档拆桶：窗口外那部分再按「有没有到期日期」拆成两桶**
+ *    （`splitBuddyCreditsByExpiry` 的返回多了一个 `longTerm`）：
+ *
+ *    | 情形 | 桶 |
+ *    |---|---|
+ *    | `≥ 15 天` **且有 `deductionEndTime`** | **`longTerm`（长期）** |
+ *    | **无到期日期**（`undefined` / 非法） | **`permanent`（永久）** |
+ *
+ *    ⇒ 本文件里凡「30 天后到期 ⇒ 永久桶」的期望**全部改成 `longTerm`**；
+ *      判据（`< 15 天 = 临时`）与锁定语义**一格未变**（`buddyBalanceTier` 用
+ *      「长期 ∪ 永久」合并判 `permanent` 档）。八档排序键的守卫见
+ *      `eight-tier-core.spec.ts` / `eight-tier-longterm-split.spec.ts`。
  * 2. **口径是 `remaining`（本计费周期剩余）**，不是终身剩余。实测 CodeBuddy
  *    体验版套餐终身剩 500 而本周期剩 0 —— 那 500 实际扣不到，算进可用余额会
  *    让账号「看起来有钱却用不了」。
@@ -139,23 +152,37 @@ describe('splitBuddyCreditsByExpiry（按到期时间拆分两桶）', () => {
     expect(split).toEqual({ expiring: 250, permanent: 0 })
   })
 
-  it('距到期 3008 天（实测两站套餐的形状）→ 永久桶', () => {
+  /**
+   * ⚠️⚠️ **2026-11-29 八档拆桶：这条用例的桶名变了（口径变更，不是回归）**
+   *
+   * 改前：`≥ 15 天` 与「无到期日期」**都进 `permanent`**。
+   * 改后：`≥ 15 天` **且有日期** ⇒ **`longTerm`（长期）**；
+   *        `permanent` **只装「无到期日期」**（用户定案：「无到期日期的积分算永久」）。
+   *
+   * ⇒ 同一笔数据的分桶结果从 `{ permanent: 100 }` 变成
+   *   `{ permanent: 0, longTerm: 100 }`。**判据本身没变**（仍是 `< 15 天 = 临时`），
+   *   变的只是窗口外那部分落在哪个桶。
+   */
+  it('距到期 3008 天（实测两站套餐的形状）→ 长期桶', () => {
     const split = splitBuddyCreditsByExpiry(balance(pkg({
       name: 'Free Plan Subscription',
       deductionEndTime: NOW + 3008 * DAY,
       remaining: 100,
     })), NOW)
-    expect(split).toEqual({ expiring: 0, permanent: 100 })
+    expect(split).toEqual({ expiring: 0, permanent: 0, longTerm: 100 })
   })
 
   /**
-   * ⚠️ 边界：**恰好 15 天**算永久（判据是「不足 15 天才算临时」）。
+   * ⚠️ 边界：**恰好 15 天**算「窗口外」（判据是「不足 15 天才算临时」）。
    * 反向写（<=）会把「还有 15 天」的包归入临时 —— 实测中国版裂变包的到期分布
    * 正好密集落在 17～30 天，边界方向错一档就会让大量账号被误判成「有临时积分」。
+   *
+   * ★ 2026-11-29 八档拆桶：窗口外**且有日期** ⇒ `longTerm`（不再是 `permanent`）。
+   *   边界方向本身**未变**。
    */
-  it('恰好 15 天 → 永久桶（不足才叫临时）', () => {
+  it('恰好 15 天 → 长期桶（不足才叫临时）', () => {
     const split = splitBuddyCreditsByExpiry(balance(pkg({ deductionEndTime: NOW + BUDDY_EXPIRING_WINDOW_MS })), NOW)
-    expect(split).toEqual({ expiring: 0, permanent: 100 })
+    expect(split).toEqual({ expiring: 0, permanent: 0, longTerm: 100 })
   })
 
   it('差 1 毫秒满 15 天 → 临时桶', () => {
@@ -169,7 +196,8 @@ describe('splitBuddyCreditsByExpiry（按到期时间拆分两桶）', () => {
       pkg({ name: '裂变包', remaining: 100, deductionEndTime: NOW + 17 * DAY }),
       pkg({ name: '裂变包', remaining: 300, deductionEndTime: NOW + 208 * DAY }),
     ), NOW)
-    expect(split).toEqual({ expiring: 250, permanent: 400 })
+    // ★ 八档拆桶：17 天与 208 天都**有日期**且 `≥ 15 天` ⇒ 累加进 `longTerm`（100 + 300）。
+    expect(split).toEqual({ expiring: 250, permanent: 0, longTerm: 400 })
   })
 
   it('本周期口径：只算 remaining，不算终身余额', () => {
@@ -188,7 +216,8 @@ describe('splitBuddyCreditsByExpiry（按到期时间拆分两桶）', () => {
       pkg({ active: false, remaining: 999, deductionEndTime: NOW + 3 * DAY }),
       pkg({ remaining: 100, deductionEndTime: NOW + 20 * DAY }),
     ), NOW)
-    expect(split).toEqual({ expiring: 0, permanent: 100 })
+    // ★ 八档拆桶：活着的那个包是 20 天（有日期、`≥ 15 天`）⇒ `longTerm`。
+    expect(split).toEqual({ expiring: 0, permanent: 0, longTerm: 100 })
   })
 
   /**
@@ -239,7 +268,8 @@ describe('splitBuddyCreditsByExpiry（按到期时间拆分两桶）', () => {
       pkg({ remaining: Number.NaN }),
       pkg({ remaining: 10 }),
     ), NOW)
-    expect(split).toEqual({ expiring: 0, permanent: 10 })
+    // ★ 八档拆桶：`pkg()` 默认 30 天后到期（有日期）⇒ 那 10 分落 `longTerm`。
+    expect(split).toEqual({ expiring: 0, permanent: 0, longTerm: 10 })
   })
 
   it('null / undefined（余额查询失败）返回 undefined，与「两桶都为 0」严格区分', () => {
@@ -350,15 +380,16 @@ describe('splitBuddyCreditsByExpiry（按到期时间拆分两桶）', () => {
    * 但这是防御缺口且与前端不对称，故补齐。
    */
   it('★★ packages 含 null / undefined 元素时不抛错（与前端同判：跳过）', () => {
-    // ⚠️ 断言「剩下那个包被正常计入」而不是「合计 100」：`pkg()` 默认**不带**
-    //    `deductionEndTime` ⇒ 它落**永久桶**（50），这才是正确结果。
+    // ⚠️ 断言「剩下那个包被正常计入」而不是「合计 100」：`pkg()` 默认带
+    //    `deductionEndTime = NOW + 30 天`（**有日期**）⇒ 八档拆桶后落 **长期桶**（50），
+    //    这才是正确结果。
     //    （第一版我把期望写成 `expiring:100` 是错的 —— 那是把它当成临期了。）
     const withNull = { packages: [null as never, pkg({ remaining: 50 })] } as never
     expect(() => splitBuddyCreditsByExpiry(withNull, NOW)).not.toThrow()
     expect(
       splitBuddyCreditsByExpiry(withNull, NOW),
-      'null 元素被跳过，剩下的包（无到期时间）应落永久桶',
-    ).toEqual({ expiring: 0, permanent: 50 })
+      'null 元素被跳过，剩下的包（有日期且超出窗口）应落长期桶',
+    ).toEqual({ expiring: 0, permanent: 0, longTerm: 50 })
     expect(splitBuddyCreditsByExpiry({ packages: [undefined as never] } as never, NOW))
       .toEqual({ expiring: 0, permanent: 0 })
   })
@@ -637,9 +668,13 @@ describe('splitBuddyCreditsByExpiry 的临期子量', () => {
     expect(split).not.toHaveProperty('imminent')
   })
 
-  it('≥15 天 ⇒ 只进 permanent', () => {
+  /**
+   * ★ 2026-11-29 八档拆桶改名：`≥ 15 天` 的那部分从 `permanent` 挪到
+   *   **`longTerm`（长期）**。`permanent` 现在只装「无到期日期」。
+   */
+  it('≥15 天 ⇒ 只进 longTerm（不是 expiring，也不是 permanent）', () => {
     const split = splitBuddyCreditsByExpiry(balance(pkg({ deductionEndTime: NOW + 100 * DAY })), NOW, W15, W5)
-    expect(split).toEqual({ expiring: 0, permanent: 100 })
+    expect(split).toEqual({ expiring: 0, permanent: 0, longTerm: 100 })
   })
 
   /**
@@ -664,7 +699,9 @@ describe('splitBuddyCreditsByExpiry 的临期子量', () => {
     const exactly15 = splitBuddyCreditsByExpiry(
       balance(pkg({ deductionEndTime: NOW + W15 })), NOW, W15, W5,
     )
-    expect(exactly15).toEqual({ expiring: 0, permanent: 100 })
+    // ★ 八档拆桶：边界方向未变（**不足** 15 天才算窗口内），只是窗口外
+    //   且有日期的这部分现在归 `longTerm`。
+    expect(exactly15).toEqual({ expiring: 0, permanent: 0, longTerm: 100 })
   })
 
   it('★ 不变量：0 <= imminent <= expiring（多批混合）', () => {
@@ -676,10 +713,11 @@ describe('splitBuddyCreditsByExpiry 的临期子量', () => {
       ),
       NOW, W15, W5,
     )
-    expect(split).toEqual({ expiring: 300, permanent: 1000, imminent: 100 })
+    // ★ 八档拆桶：那 1000 分有日期且 `≥ 15 天` ⇒ 落 `longTerm`（不再是 `permanent`）。
+    expect(split).toEqual({ expiring: 300, permanent: 0, longTerm: 1000, imminent: 100 })
     expect(split!.imminent!).toBeLessThanOrEqual(split!.expiring)
-    // 守恒：imminent 已含在 expiring 里，不得重复计
-    expect(split!.imminent! + split!.permanent).toBe(1100)
+    // 守恒：imminent 已含在 expiring 里，不得重复计；窗口外那批进 longTerm
+    expect(split!.imminent! + split!.permanent + split!.longTerm!).toBe(1100)
   })
 
   it('★ 临期窗口 = 0 ⇒ 「关掉临期档」，全部落 expiring（退化两档）', () => {

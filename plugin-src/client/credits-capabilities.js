@@ -349,18 +349,18 @@ export function permanentLockCopy(provider, windowDays) {
      */
     return Object.freeze({
       days,
-      lockTitle: `锁定后永久积分留着不动，只消耗 ${days} 天内到期的积分。这类积分用完即无可用账号。点此锁定。`,
-      lockedTitle: `永久积分留着不动，只消耗 ${days} 天内到期的积分。这类积分用完即无可用账号。点此解锁。`,
-      lockedNotice: `已锁定：永久积分留着不动，只消耗 ${days} 天内到期的积分。这类积分用完即无可用账号。`,
-      unlockedNotice: `已解锁永久积分：${days} 天内到期的积分用完后，会继续使用更晚到期的积分。`,
+      lockTitle: `锁定后长期积分留着不动，只消耗 ${days} 天内到期的积分。这类积分用完即无可用账号。点此锁定。`,
+      lockedTitle: `长期积分留着不动，只消耗 ${days} 天内到期的积分。这类积分用完即无可用账号。点此解锁。`,
+      lockedNotice: `已锁定：长期积分留着不动，只消耗 ${days} 天内到期的积分。这类积分用完即无可用账号。`,
+      unlockedNotice: `已解锁长期积分：${days} 天内到期的积分用完后，会继续使用更晚到期的积分。`,
     });
   }
   return Object.freeze({
     days: null,
-    lockTitle: '锁定后永久积分留着不动，只消耗每日赠送额度。今日额度用完即无可用账号。点此锁定。',
-    lockedTitle: '永久积分留着不动，只消耗每日赠送额度。今日额度用完即无可用账号。点此解锁。',
-    lockedNotice: '已锁定：永久积分留着不动，只消耗每日赠送额度。今日额度用完即无可用账号。',
-    unlockedNotice: '已解锁永久积分：今日额度用完后，会继续使用永久积分。',
+    lockTitle: '锁定后长期积分留着不动，只消耗每日赠送额度。今日额度用完即无可用账号。点此锁定。',
+    lockedTitle: '长期积分留着不动，只消耗每日赠送额度。今日额度用完即无可用账号。点此解锁。',
+    lockedNotice: '已锁定：长期积分留着不动，只消耗每日赠送额度。今日额度用完即无可用账号。',
+    unlockedNotice: '已解锁长期积分：今日额度用完后，会继续使用长期积分。',
   });
 }
 

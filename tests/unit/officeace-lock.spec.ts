@@ -178,6 +178,19 @@ describe('splitOfficeAceCreditsByExpiry（分桶判据，与 buddy 系逐格同�
   /**
    * ★★ **两份 splitter 必须逐格同构**（仓库红线：同一语义不得两套判据）。
    * 同一组「距到期天数」喂给 buddy 与 officeace，`expiring` / `imminent` 必须完全一致。
+   *
+   * ⚠️⚠️ **2026-11-29 八档改造后，「窗口外」这一维两家的桶数不同（刻意的，已登记）**：
+   *
+   * | 实现 | 窗口外怎么分 |
+   * |---|---|
+   * | `splitBuddyCreditsByExpiry`（`src/buddy-balance-rank.ts`）| **八档**：有日期 ⇒ `longTerm`；无日期 ⇒ `permanent` |
+   * | `splitOfficeAceCreditsByExpiry`（`src/officeace-lock.ts`）| **仍两桶**：一律进 `permanent` |
+   *
+   * ⇒ 对账面不能逐键相等，只能比**两家共有的那个划分**：
+   *   OfficeAce 的 `permanent` ≡ buddy 的 `permanent + longTerm`（同一个集合的两种切法）。
+   *   这与 `credit-expiry.spec.ts` 的 `reduceFrontendToBackend` 是**同一个**归约口径，
+   *   不是放宽：`expiring` / `imminent` 仍逐格全量相等，只是「窗口外」按集合比。
+   *   ⚠️ 刻意**不**改成 `toMatchObject` —— 那会让「某键消失」也变绿。
    */
   it('★★★ ⑨ 与 buddy 的 splitBuddyCreditsByExpiry 逐格同构', async () => {
     const { splitBuddyCreditsByExpiry } = await import('../../src/buddy-balance-rank.js')
@@ -196,9 +209,14 @@ describe('splitOfficeAceCreditsByExpiry（分桶判据，与 buddy 系逐格同�
         }],
       }, NOW, WINDOW, IMMINENT)
       expect(
-        { expiring: officeAce.expiring, permanent: officeAce.permanent, imminent: officeAce.imminent },
-        `${days} 天后到期时两份 splitter 必须同判`,
-      ).toEqual({ expiring: buddy!.expiring, permanent: buddy!.permanent, imminent: buddy!.imminent })
+        { expiring: officeAce.expiring, imminent: officeAce.imminent },
+        `${days} 天后到期时两份 splitter 的「窗口内」必须同判`,
+      ).toEqual({ expiring: buddy!.expiring, imminent: buddy!.imminent })
+      expect(
+        officeAce.permanent,
+        `${days} 天后到期时「窗口外」的集合必须同判`
+        + `（officeAce 无 longTerm 桶 ⇒ 应等于 buddy 的 permanent + longTerm）`,
+      ).toBe((buddy!.permanent ?? 0) + (buddy!.longTerm ?? 0))
     }
   })
 })

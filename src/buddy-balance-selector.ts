@@ -42,6 +42,7 @@ import { fetchCreditBalance, type CreditBalance } from './credits.js'
 import {
   buddyExpiringWindowDays,
   buddyBalanceTier,
+  buddyTierRank,
   BUDDY_BALANCE_TIER,
   buddyTierUsable,
   rankBuddyAccountsByBalance,
@@ -504,6 +505,41 @@ export class BuddyBalanceSelector<
        *（正是历史上「界面说临期、实际烧永久」的形态）。
        */
       const resolved = this.resolvedWindow()
+      /**
+       * ★★★ **八档（2026-11-29）：这里**保持用 `buddyBalanceTier`**（刻意不用元组）
+       * —— 与 `classify` 的 `entry.tier` 以及 `rotateFromPreferred` 的 `tierNow` **同源**。
+       *
+       * ## 为什么不用 `buddyTierRank(...)[0]`（我一度这么改，已撤回）
+       *
+       * 本方法的返回值有**两条**下游，它们对「档位」的口径必须一致：
+       *
+       * | 下游 | 怎么用 |
+       * |---|---|
+       * | `src/subagent-start.ts:483` | `tier >= BUDDY_BALANCE_TIER.none` 数值比较 ⇒ 必须仍是**四档数字** |
+       * | `probeRotationStartTier` → `rotationStartTierOfRank` | 落盘成 `RotationStartTier`（`'imminent' \| 'expiring' \| 'permanent'`），再由 `rotateFromPreferred` 的 S6 与**它自己现算的** `tierNow` 比较 |
+       *
+       * 而 `rotateFromPreferred` 的 `tierNow` / 分组边界用的是
+       * `buddyBalanceTier`（`buddy-balance-rank.ts` 的 `tierRankOf`）。
+       *
+       * ⚠️ 若这里改用元组的 `tier` 分量，两者会在**配了 `imminentFloor`** 时立刻分叉：
+       *
+       * | 号：临期 5 / 阈值 20 | `buddyBalanceTier`（= `tierNow`）| `buddyTierRank[0]` |
+       * |---|---|---|
+       * | 结果 | `expiring`(1) | **`imminent`(0)** |
+       *
+       * ⇒ 落盘快照写 `'imminent'`、S6 现算得 `'expiring'` ⇒ `tierStillHeld` 恒 `false`
+       * ⇒ **起点永远提前交出首位**（「烧完那一档才换」这个机制对阈值用户失效）。
+       * 那是比「长期二档在子代理侧看不见」严重得多的回归（后者只是保守）。
+       *
+       * ⇒ 因此**三处统一走 `buddyBalanceTier`**，元组只用于**排序**与**锁定门 / 永久判**
+       *   （那两处不喂任何快照，见 `select()` 里的注释）。
+       *
+       * ⚠️ **已知局限（如实登记）**：`longTermFloor > 0` 且**锁定**时，一个「长期二档」
+       *    的号在 `buddyBalanceTier` 下是 `none`(3) ⇒ 子代理的档位过滤会把它滤掉，
+       *    而主代理的 `select()`（已改元组）**会**用它。方向保守（少用而非误烧），
+       *    但要彻底对齐需把 `buddy-balance-rank.ts` 的 `tierRankOf` / `tierNow`
+       *    一并改成元组 —— 那是同一批改动，不应只改本条腿。
+       */
       return buddyBalanceTier(entry, {
         allowPermanent,
         imminentFloor: resolved.imminentFloor,
@@ -578,10 +614,49 @@ export class BuddyBalanceSelector<
        */
       imminentBalance: split.imminent ?? 0,
       permanentBalance: split.permanent,
+      /**
+       * ★ **长期余额**（2026-11-29 八档）：`≥ windowMs` **且有日期**那部分。
+       *
+       * ⚠️ 与 `permanentBalance`（**无日期**）成对透传 —— 下游 `buddyTierRank`
+       * 靠这两个字段把「长期一/二档」与「永久档」分开。
+       */
+      longTermBalance: split.longTerm ?? 0,
       split,
       // ⚠️ 透传「降级」：总额可信、明细不可达 ⇒ 下游不得据此断言 exhausted。
       ...(source.balance.degraded === true ? { degraded: true } : {}),
     }
+    /**
+     * ★★★ **八档（2026-11-29）：`entry.tier` 刻意仍用 `buddyBalanceTier`**（不用元组）。
+     *
+     * ## 为什么不能换成 `buddyTierRank(...)[0]`（我一度这么改，已撤回）
+     *
+     * `entry.tier` 不只是一个日志字段 —— 它被 `cachedTierOf` **原样返回**，
+     * 而那条链最终喂给 `rotateFromPreferred` 的档位快照（S6）：
+     *
+     * ```
+     * cachedTierOf → rotationStartTierOfRank → RotationStartTier（落盘）
+     *                                             ↓ 与下面比较
+     *                    rotateFromPreferred: tierNow = buddyBalanceTier(...)
+     * ```
+     *
+     * ⚠️ 若这里取元组的 `tier` 分量，两者会在**配了 `imminentFloor`** 时立刻分叉：
+     * 某号「临期 5 / 阈值 20」⇒ `buddyBalanceTier` = `expiring`(1)，而
+     * `buddyTierRank[0]` = `imminent`(0) ⇒ 落盘写 `'imminent'`、S6 现算 `'expiring'`
+     * ⇒ `tierStillHeld` 恒 `false` ⇒ **起点永远提前交出首位**
+     *（「烧完那一档才换」对阈值用户彻底失效）。
+     *
+     * ⇒ **本方法（以及 `cachedTierOf`、`rotateFromPreferred` 的 `tierNow`）统一走
+     *   `buddyBalanceTier`（扁平）**。元组只用在两处**不喂快照**的判据上：
+     *   排序（`rankBuddyAccountsBy*`）与 `select()` 的**锁定门 / 永久判**。
+     *
+     * ⚠️ **已知局限（如实登记，不要当成实现完成）**：`longTermFloor > 0` 或
+     *    `imminentFloor > 0` 且**锁定**时，「二档」的号在本方法下是 `none`(3)
+     *    ⇒ 子代理的档位过滤会把它滤掉，而主代理 `select()` 的锁定门（元组）**放行**它。
+     *    方向保守（子代理少用一个号，不会误烧）。
+     *    要彻底对齐，需把 `buddy-balance-rank.ts` 里
+     *    `tierRankOf` / `tierNow` / `rotateFromPreferred` 的 anchor 可用性判据
+     *    一并改成元组 —— 那是同一批改动，不该只改本文件这条腿。
+     */
     entry.tier = buddyBalanceTier(entry, {
       now,
       windowMs,
@@ -595,6 +670,8 @@ export class BuddyBalanceSelector<
        */
       imminentFloor: resolved.imminentFloor,
       expiringFloor: resolved.expiringFloor,
+      /** ★ 长期阈值（2026-11-29 八档）：与上面两个同源、同一次解析。 */
+      longTermFloor: resolved.longTermFloor,
     })
     return entry
   }
@@ -727,6 +804,21 @@ export class BuddyBalanceSelector<
       ...options,
       imminentFloor: options.imminentFloor ?? resolvedFloors.imminentFloor,
       expiringFloor: options.expiringFloor ?? resolvedFloors.expiringFloor,
+      /**
+       * ★★★ **长期阈值也必须在这里合**（2026-11-29 八档）。
+       *
+       * ⚠️ 漏了它的后果与上面 D3 那次**逐字同型**，而且更严重 ——
+       * `longTermFloor` 不只是排序参数，它还**改变锁定语义**：
+       *
+       * | 位置 | 判据 | 结果 |
+       * |---|---|---|
+       * | `classify`（已传 `longTermFloor`）| 长期 50、阈值 100 ⇒ 长期二档 | `entry.tier = permanent`（可用）|
+       * | 这一行若不传 | 阈值落 0 ⇒ 长期 50 > 0 ⇒ 长期一档 | 锁定态判 `none` ⇒ **可用号被拒绝** |
+       *
+       * ⇒ 一个「长期二档（锁定后本该可用）」的号会被这里判成不可用，
+       *   用户看到「锁定后还能用的号，实际一个都选不到」。
+       */
+      longTermFloor: options.longTermFloor ?? resolvedFloors.longTermFloor,
     }
 
     // 并发查余额：账号数通常个位数，并发比串行快得多。
@@ -769,8 +861,26 @@ export class BuddyBalanceSelector<
      *
      * ⇒ 传 `opts`（已含 floor）即与 `classify` **同源**。
      * ⚠️ 不要再在这里单独 `resolvedWindow()` 一次 —— 那是「同一次调用里两套判据」的起点。
+     *
+     * ★★★ **八档（2026-11-29）：这条门改用 `buddyTierRank` 元组判**。
+     *
+     * ## 为什么不能继续用 `buddyBalanceTier`
+     *
+     * `buddyBalanceTier` 只回四档，**丢失了子档信息**，而锁定语义恰恰在子档上分叉：
+     *
+     * | 号 | `longTermFloor` | `buddyBalanceTier` | `buddyTierRank[0]` | 正确 |
+     * |---|---|---|---|---|
+     * | 长期 50（≤ 阈值 100）| 100 | `permanent` ⇒ **可用** | `2` ⇒ **可用** | 可用 ✅ |
+     * | 长期 500（> 阈值 100）| 100 | `permanent` ⇒ **可用** 🚨 | `3`（none）⇒ 不可用 | 不可用 |
+     *
+     * ⇒ 前一行两者同判，后一行**只有元组判对**：长期一档必须被锁住。
+     * 用 `buddyBalanceTier` 会让「锁定长期积分」在配了阈值后**部分失效**
+     *（长期一档的号照样被选中并烧掉），而那正是用户要保护的钱。
+     *
+     * ⚠️ 判据仍是「`allowPermanent === false` 时第一个候选是否可用」，
+     *   只把判可用性的**实现**换成与排序同源的那一个。
      */
-    if (opts.allowPermanent === false && !buddyTierUsable(buddyBalanceTier(first, opts))) {
+    if (opts.allowPermanent === false && !buddyTierUsable(buddyTierRank(first, opts)[0])) {
       // ⚠️⚠️ **降级只能放行「查不到」的账号，不能放行「明确只剩永久积分」的账号**
       //（2026-11-05 三审回归面 P1-1，`631f1c8` 引入的回归）。
       //
@@ -811,11 +921,32 @@ export class BuddyBalanceSelector<
        *
        * ⇒ 只在那条**可用性**判据（`:728` 的 `lockTierOptions`）里带 floor，
        *   **余额形态判据一律不带**。两者语义不同，别为「一致性」统一。
+       *
+       * ★★★ **八档（2026-11-29）：这条判据改用 `buddyTierRank(...)[0]`**。
+       *
+       * ## 为什么
+       *
+       * 拆桶之后 `permanent` 只装「**无到期日期**」那部分，而「≥ 窗口」的进了
+       * `longTerm`。若这里继续读 `buddyBalanceTier(...) === permanent`，判据本身
+       * 还能对（`buddyBalanceTier` 已改成「长期 ∪ 永久」合并判），但它与
+       * **排序用的那份实现**（`buddyTierRank`）成了两套。
+       *
+       * 本仓红线：同一语义不得两套判据 —— 尤其在「长期一/二档」引入之后，
+       * `buddyBalanceTier` 已经**看不到子档**，任何需要按子档分辨的新判据都必须
+       * 走元组。⇒ 这里统一读 `rank[0]`（`tier` 分量），语义与改动前**逐格相同**：
+       *
+       * | 余额形态 | 改动前 `buddyBalanceTier` | 现在 `buddyTierRank[0]` |
+       * |---|---|---|
+       * | 只剩长期（有日期）| `permanent` | `permanent`(2) |
+       * | 只剩永久（无日期）| `permanent` | `permanent`(2) |
+       * | 还有临期 / 短期 | 不是 `permanent` | 不是 2 |
+       *
+       * ⚠️ **不带 floor**（与上面那段长注释同一条纪律）：这是「客观余额形态」判据。
        */
       const definitive = balances.some(
         (entry) => entry.ok
           && entry.degraded !== true
-          && buddyBalanceTier(entry, { allowPermanent: true }) === BUDDY_BALANCE_TIER.permanent,
+          && buddyTierRank(entry, { allowPermanent: true })[0] === BUDDY_BALANCE_TIER.permanent,
       )
       return { ok: false, reason: definitive ? { kind: 'exhausted' } : noAccountReason(balances) }
     }

@@ -164,6 +164,19 @@ export interface CreditWindowSetting {
    *   （不去烧永久）—— 这是「锁定」的应有之义，见 `buddyBalanceTier` 的注释。
    */
   expiringFloor?: number
+  /**
+   * ★★★ **长期档的积分下限**（2026-11-29 八档需求）。
+   *
+   * 长期剩余 **≤ 该值** ⇒ 落「长期二档」。它同时决定**锁定语义**：
+   *
+   * | 值 | 锁定长期积分时 |
+   * |---|---|
+   * | `undefined` / `0` | 锁**全部**长期 + 永久（= 加八档之前的现行为）|
+   * | `> 0` | 锁长期一档（> 阈值）+ 永久；**长期二档仍可用** |
+   *
+   * ⚠️ 缺省 0 保证**零回归** —— 老用户的 `permanentLock: true` 行为逐字节不变。
+   */
+  longTermFloor?: number
   /** 子代理专属设置。`undefined` = 全部跟随主代理（与加这个功能之前**逐字节相同**）。 */
   subagent?: SubagentRotationSetting
 }
@@ -1071,18 +1084,23 @@ export function sanitizeCreditWindows(raw: unknown): CreditWindowMap {
      */
     const imminentFloor = readDays(source.imminentFloor)
     const expiringFloor = readDays(source.expiringFloor)
+    /** ★ 长期阈值（2026-11-29 八档）：同一个 `readDays` 归一化。 */
+    const longTermFloor = readDays(source.longTermFloor)
     const subagent = sanitizeSubagentRotation(source.subagent)
     /**
      * ⚠️ 全都没读到 ⇒ 整条丢弃（空对象会留下永不消费的噪音键）。
      *
      * ⚠️ **`subagent` 必须参与这条判据**：只配了子代理、没配窗口天数的 provider
      * 若被整条丢掉，用户的子代理设置会**静默消失**（下次读回是默认值）。
-     * ⚠️ **两个阈值也必须参与**：只配了阈值、没配窗口天数的 provider
+     * ⚠️ **三个阈值也必须参与**：只配了阈值、没配窗口天数的 provider
      * （合法的用法 —— 用默认窗口 + 自定义下限）若被丢掉，阈值会静默失效。
+     * ⚠️ `longTermFloor` 尤其容易漏 —— 它**可以与窗口天数完全无关**
+     * （只用于锁定长期积分的边界），「只配长期阈值」是合法用法。
      */
     if (
       windowDays === undefined && imminentDays === undefined
       && imminentFloor === undefined && expiringFloor === undefined
+      && longTermFloor === undefined
       && subagent === undefined
     ) continue
     result[provider] = {
@@ -1090,6 +1108,7 @@ export function sanitizeCreditWindows(raw: unknown): CreditWindowMap {
       ...(imminentDays === undefined ? {} : { imminentDays }),
       ...(imminentFloor === undefined ? {} : { imminentFloor }),
       ...(expiringFloor === undefined ? {} : { expiringFloor }),
+      ...(longTermFloor === undefined ? {} : { longTermFloor }),
       ...(subagent === undefined ? {} : { subagent }),
     }
   }

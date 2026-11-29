@@ -36,42 +36,53 @@ function traeBalance(packages: CreditBalance['packages']): CreditBalance {
 }
 
 describe('TRAE（字节）—— 按到期时间分桶', () => {
-  it('签到奖励（3 天后到期）归「快到期」、每月赠送（25 天后）归「永久」', () => {
+  it('签到奖励（3 天后到期）归「快到期」、每月赠送（25 天后）归「长期」', () => {
     const split = splitBuddyCreditsByExpiry(traeBalance([
       { name: '签到奖励', unit: 'credits', remaining: 150, total: 150, used: 0, active: true, cycleStartTime: '', cycleEndTime: '', expiredTime: '', deductionEndTime: NOW + 3 * DAY },
       { name: '每月登录赠送', unit: 'credits', remaining: 500, total: 500, used: 0, active: true, cycleStartTime: '', cycleEndTime: '', expiredTime: '', deductionEndTime: NOW + 25 * DAY },
     ]), NOW, WINDOW)
-    expect(split).toEqual({ expiring: 150, permanent: 500, imminent: 150 })
+    // ★ 八档拆桶：25 天**有日期**且 `≥ 15 天` ⇒ `longTerm`（改前是 `permanent`）。
+    expect(split).toEqual({ expiring: 150, permanent: 0, longTerm: 500, imminent: 150 })
   })
 
   it('★ 拿不到 expire_time（不设 deductionEndTime）归入**永久**桶（保守方向）', () => {
     // `src/trae-credits.ts`：expire_time 为 0 / 缺失时不设 deductionEndTime。
     // 宁可当「不会马上作废」（锁定时少用一个号），也不要把长期积分误当快到期烧掉。
+    // ★ 八档：**无日期**才是 `permanent`（这正是拆桶后永久桶的唯一来源）。
     const split = splitBuddyCreditsByExpiry(traeBalance([
       { name: '免费', unit: 'credits', remaining: 300, total: 300, used: 0, active: true, cycleStartTime: '', cycleEndTime: '', expiredTime: '' },
     ]), NOW, WINDOW)
     expect(split).toEqual({ expiring: 0, permanent: 300 })
   })
 
-  it('★ 只剩永久积分时，锁定必须判为不可用（none 档）', () => {
+  it('★ 只剩长期积分时，锁定必须判为不可用（none 档）', () => {
     const split = splitBuddyCreditsByExpiry(traeBalance([
       { name: '每月登录赠送', unit: 'credits', remaining: 500, total: 500, used: 0, active: true, cycleStartTime: '', cycleEndTime: '', expiredTime: '', deductionEndTime: NOW + 25 * DAY },
     ]), NOW, WINDOW)!
-    expect(buddyBalanceTier({ expiringBalance: split.expiring, permanentBalance: split.permanent }))
-      .toBe(BUDDY_BALANCE_TIER.permanent)
-    expect(buddyBalanceTier({ expiringBalance: split.expiring, permanentBalance: split.permanent }, { allowPermanent: false }))
-      .toBe(BUDDY_BALANCE_TIER.none)
+    // ★ 八档拆桶：25 天有日期 ⇒ `longTerm`。
+    expect(split).toEqual({ expiring: 0, permanent: 0, longTerm: 500 })
+    // ★ `longTermBalance` 必须一起传：`buddyBalanceTier` 的「长期 ∪ 永久」合并判据
+    //   靠它；只传 `permanentBalance`（= 0）会让「未锁定 ⇒ permanent 档」这条
+    //   断言假红（实测：那是本文件唯一会变红的一格）。
+    const entry = {
+      expiringBalance: split.expiring,
+      permanentBalance: split.permanent,
+      longTermBalance: split.longTerm ?? 0,
+    }
+    expect(buddyBalanceTier(entry)).toBe(BUDDY_BALANCE_TIER.permanent)
+    expect(buddyBalanceTier(entry, { allowPermanent: false })).toBe(BUDDY_BALANCE_TIER.none)
   })
 })
 
 describe('LobsterAI（有道）—— 按到期时间分桶', () => {
-  it('每日登录奖励（3/4 天后）归「快到期」、新手礼包（45 天后）归「永久」', () => {
+  it('每日登录奖励（3/4 天后）归「快到期」、新手礼包（45 天后）归「长期」', () => {
     const split = splitBuddyCreditsByExpiry(traeBalance([
       { name: '每日登录奖励', unit: 'credit', remaining: 100, total: 0, used: 0, active: true, cycleStartTime: '', cycleEndTime: '', expiredTime: '', deductionEndTime: NOW + 3 * DAY },
       { name: '每日登录奖励', unit: 'credit', remaining: 100, total: 0, used: 0, active: true, cycleStartTime: '', cycleEndTime: '', expiredTime: '', deductionEndTime: NOW + 4 * DAY },
       { name: '新手礼包', unit: 'credit', remaining: 100, total: 0, used: 0, active: true, cycleStartTime: '', cycleEndTime: '', expiredTime: '', deductionEndTime: NOW + 45 * DAY },
     ]), NOW, WINDOW)
-    expect(split).toEqual({ expiring: 200, permanent: 100, imminent: 200 })
+    // ★ 八档拆桶：45 天有日期 ⇒ `longTerm`（改前是 `permanent`）。
+    expect(split).toEqual({ expiring: 200, permanent: 0, longTerm: 100, imminent: 200 })
   })
 
   it('★ 已过期包（active:false）不得计入任何一桶', () => {
@@ -80,7 +91,8 @@ describe('LobsterAI（有道）—— 按到期时间分桶', () => {
       { name: '每日登录奖励', unit: 'credit', remaining: 100, total: 0, used: 0, active: false, cycleStartTime: '', cycleEndTime: '', expiredTime: '', deductionEndTime: NOW - 1 * DAY },
       { name: '新手礼包', unit: 'credit', remaining: 50, total: 0, used: 0, active: true, cycleStartTime: '', cycleEndTime: '', expiredTime: '', deductionEndTime: NOW + 40 * DAY },
     ]), NOW, WINDOW)
-    expect(split).toEqual({ expiring: 0, permanent: 50 })
+    // ★ 八档拆桶：活着那个包 40 天有日期 ⇒ `longTerm`；失效那个**一格都不进**。
+    expect(split).toEqual({ expiring: 0, permanent: 0, longTerm: 50 })
   })
 })
 
@@ -90,7 +102,9 @@ describe('窗口天数对两家的影响（共用 DSH_BUDDY_EXPIRING_WINDOW_DAYS
       { name: 'a', unit: 'credit', remaining: 100, total: 0, used: 0, active: true, cycleStartTime: '', cycleEndTime: '', expiredTime: '', deductionEndTime: NOW + 5 * DAY },
       { name: 'b', unit: 'credit', remaining: 500, total: 0, used: 0, active: true, cycleStartTime: '', cycleEndTime: '', expiredTime: '', deductionEndTime: NOW + 9 * DAY },
     ])
-    expect(splitBuddyCreditsByExpiry(balance, NOW, 7 * DAY)).toEqual({ expiring: 100, permanent: 500 })
+    // ★ 八档拆桶：9 天那笔**有日期**且 `≥ 7 天` ⇒ 在 7 天窗口下落 `longTerm`。
+    expect(splitBuddyCreditsByExpiry(balance, NOW, 7 * DAY))
+      .toEqual({ expiring: 100, permanent: 0, longTerm: 500 })
     expect(splitBuddyCreditsByExpiry(balance, NOW, 15 * DAY)).toEqual({ expiring: 600, permanent: 0 })
   })
 

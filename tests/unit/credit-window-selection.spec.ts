@@ -73,11 +73,15 @@ describe('★★★ per-provider 窗口进入选号判据（真实缺陷）', ()
   })
 
   it('★★★ 设置比默认**窄**时，3 天后到期的积分**不再**算临期', async () => {
-    // 设置 临期 1 / 短期 2；积分 3 天后到期 ⇒ 已是永久（3 > 2）
+    // 设置 临期 1 / 短期 2；积分 3 天后到期 ⇒ 已在窗口外（3 > 2）
     // 反例：按全局默认 5 天，3 天会算临期 ⇒ 提前烧掉不该烧的积分
     const entry = await classifyOne({ windowDays: 2, imminentDays: 1 }, [pkg(3)])
     expect(entry.imminentBalance, '3 > 1 ⇒ 不算临期').toBe(0)
-    expect(entry.permanentBalance, '3 > 2 ⇒ 落到永久').toBe(1000)
+    // ★ 八档拆桶：这笔**有日期**且超出窗口 ⇒ 落 `longTerm`（不再是 `permanent`）。
+    //   档位判据两边等价（`buddyBalanceTier` 用「长期 ∪ 永久」合并判 permanent 档）。
+    expect(entry.longTermBalance, '3 > 2 ⇒ 落到长期').toBe(1000)
+    expect(entry.permanentBalance, '有日期 ⇒ 永久桶为 0').toBe(0)
+    expect(entry.tier, '长期/永久同属 permanent 档（四档判据）').toBe(2)
   })
 
   it('★★★ 设置生效后，**实际选号**必须优先选临期号', async () => {
@@ -103,8 +107,12 @@ describe('★★★ per-provider 窗口进入选号判据（真实缺陷）', ()
 
   it('★ 无设置时行为与升级前一致（全局默认 15/5）', async () => {
     const setting = undefined
-    // 20 天后到期 ⇒ 超过 15 天 ⇒ 永久
-    expect((await classifyOne(setting, [pkg(20)])).permanentBalance).toBe(1000)
+    // 20 天后到期 ⇒ 超过 15 天 ⇒ 窗口外（★ 八档：有日期 ⇒ longTerm，不是 permanent）
+    const far = await classifyOne(setting, [pkg(20)])
+    expect(far.longTermBalance, '20 天有日期 ⇒ 长期桶').toBe(1000)
+    expect(far.permanentBalance, '有日期 ⇒ 永久桶为 0').toBe(0)
+    // ⚠️ **零回归的那一条**：档位仍与升级前逐字节相同（长期/永久同属 permanent 档）。
+    expect(far.tier, '窗口外 ⇒ permanent 档（与拆分前一致）').toBe(2)
     // 10 天后到期 ⇒ 短期
     expect((await classifyOne(setting, [pkg(10)])).tier).toBe(1)
     // 3 天后到期 ⇒ 临期

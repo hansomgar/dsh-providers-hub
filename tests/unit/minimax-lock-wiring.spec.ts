@@ -365,22 +365,30 @@ describe('★★ MiniMax：分档行为（驱动生产判据，不是复述实�
     const windowMs = BUDDY_EXPIRING_WINDOW_DAYS * 24 * 60 * 60 * 1000
     const split = splitBuddyCreditsByExpiry(balance, now, windowMs)
     expect(split, '应能分桶').toBeDefined()
-    // 30 天 > 15 天窗口 ⇒ 落永久桶（不是临期）。
+    // 30 天 > 15 天窗口 ⇒ 窗口外。★ 八档拆桶：**有日期** ⇒ 落 `longTerm`（不是永久桶）。
     expect(split!.expiring, '30 天到期不该落临期桶').toBe(0)
-    expect(split!.permanent).toBeGreaterThan(0)
+    expect(split!.longTerm, '30 天到期有日期 ⇒ 长期桶').toBeGreaterThan(0)
+    expect(split!.permanent, '有日期 ⇒ 永久桶必须为 0').toBe(0)
 
     // ⚠️ `buddyBalanceTier` 吃的**不是** `CreditBalance`，而是分桶后的账号摘要
-    //    `{ expiringBalance, permanentBalance }` —— 生产链是
+    //    `{ expiringBalance, permanentBalance, longTermBalance }` —— 生产链是
     //    `BuddyBalanceSelector.classify()`。直接传 `balance` 会因字段名对不上
     //    而恒得 `none`（写 astudio 那份用例时实测踩到）。
-    const entry = { id: 'a', expiringBalance: split!.expiring, permanentBalance: split!.permanent }
+    //    ★ 八档：`longTermBalance` **也必须透传** —— `buddyBalanceTier` 的
+    //      「长期 ∪ 永久」合并判据要靠它，漏了会让本用例的「未锁定可用」假红。
+    const entry = {
+      id: 'a',
+      expiringBalance: split!.expiring,
+      permanentBalance: split!.permanent,
+      longTermBalance: split!.longTerm ?? 0,
+    }
     // 未锁定：长期额度可用。
     expect(buddyBalanceTier(entry, { allowPermanent: true, windowMs }))
       .toBe(BUDDY_BALANCE_TIER.permanent)
     // ★ 锁定：只剩长期 ⇒ 明确不可用。这就是「锁定真的会拦」的那一步。
     expect(
       buddyBalanceTier(entry, { allowPermanent: false, windowMs }),
-      '锁定后只剩永久积分 ⇒ 必须落 none（否则锁定形同虚设）',
+      '锁定后只剩长期积分 ⇒ 必须落 none（否则锁定形同虚设）',
     ).toBe(BUDDY_BALANCE_TIER.none)
     expect(buddyTierUsable(buddyBalanceTier(entry, { allowPermanent: false, windowMs }))).toBe(false)
   })
@@ -405,10 +413,17 @@ describe('★★ MiniMax：分档行为（驱动生产判据，不是复述实�
     const balance = await fetchMinimaxCreditBalance(CRED, fetcher as never)
     const windowMs = BUDDY_EXPIRING_WINDOW_DAYS * 24 * 60 * 60 * 1000
     const split = splitBuddyCreditsByExpiry(balance!, now, windowMs)
-    const entry = { id: 'a', expiringBalance: split!.expiring, permanentBalance: split!.permanent }
-    // 5 天 ⇒ 临期；60 天 ⇒ 永久。锁定只挡永久桶 ⇒ 仍可用。
+    const entry = {
+      id: 'a',
+      expiringBalance: split!.expiring,
+      permanentBalance: split!.permanent,
+      longTermBalance: split!.longTerm ?? 0,
+    }
+    // 5 天 ⇒ 临期；60 天 ⇒ 长期（★ 八档拆桶：有日期，故不再是 permanent）。
+    // 锁定只挡长期/永久桶 ⇒ 仍可用。
     expect(split!.expiring).toBeGreaterThan(0)
-    expect(split!.permanent).toBeGreaterThan(0)
+    expect(split!.longTerm, '60 天到期有日期 ⇒ 长期桶').toBeGreaterThan(0)
+    expect(split!.permanent, '这批都带日期 ⇒ 永久桶为 0').toBe(0)
     expect(buddyBalanceTier(entry, { allowPermanent: false, windowMs }))
       .toBe(BUDDY_BALANCE_TIER.expiring)
   })

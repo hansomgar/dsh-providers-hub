@@ -236,8 +236,17 @@ export interface OfficeAceCreditSplit {
   readonly expiring: number
   /** {@link expiring} 的子量：其中临期子窗口内到期的部分。只在 `> 0` 时出现。 */
   readonly imminent?: number
-  /** 其余积分合计（≥ 窗口，或到期时间未知）。 */
+  /** 其余积分合计（≥ 窗口**且有日期**，或到期时间未知）。 */
   readonly permanent: number
+  /**
+   * ★★★ **长期积分**（2026-11-29 八档需求）：`≥ windowMs` **且有 `expiresAt`** 的部分。
+   *
+   * ⚠️ 与 {@link permanent}（**无 `expiresAt`**）分开 —— 用户定案「无日期算永久」。
+   * 与 `BuddyCreditSplit.longTerm` 逐格同义（见 `splitOfficeAceCreditsByExpiry` 的头注释）。
+   *
+   * ⚠️ 只在 `> 0` 时出现（与 `imminent` 同款约定）。
+   */
+  readonly longTerm?: number
 }
 
 /**
@@ -285,6 +294,13 @@ export function splitOfficeAceCreditsByExpiry(
    */
   let imminent = 0
   let permanent = 0
+  /**
+   * ★★★ **长期桶**（2026-11-29 八档需求）：`≥ windowMs` **且有 `expiresAt`** 的部分。
+   *
+   * ⚠️ 与 {@link permanent}（**无 `expiresAt`**）分开 —— 用户定案「无日期算永久」。
+   * 与 `splitBuddyCreditsByExpiry` 的 `longTerm` **逐格同义**。
+   */
+  let longTerm = 0
   for (const group of summary.creditGroups) {
     // ⚠️ `expired` 与 buddy 的 `active` 语义**相反**：这里是「已失效请跳过」。
     if (group.expired === true) continue
@@ -307,9 +323,29 @@ export function splitOfficeAceCreditsByExpiry(
     const left = end - now
     if (left < imminentMs) { imminent += remaining; expiring += remaining; continue }
     if (left < windowMs) { expiring += remaining; continue }
-    permanent += remaining
+    /**
+     * ★★★ **八档：窗口外的要再拆「长期 / 永久」**（2026-11-29，与 buddy 同款）。
+     *
+     * ## 拆分依据（用户原话）
+     *
+     * > 「无到期日期的积分算永久的」
+     *
+     * | 情形 | 归属 |
+     * |---|---|
+     * | `≥ windowMs`（有 `expiresAt`）| **`longTerm`（长期）** |
+     * | **无 `expiresAt`**（:297 那行 `continue`）| **`permanent`（永久）** |
+     *
+     * ⚠️⚠️ **本处是「第二个 split 实现」，必须与 `splitBuddyCreditsByExpiry` 同判**
+     *（`credit-floor-parity.spec.ts` 用同构用例逐格对拍两份 —— 漏了这行它会红）。
+     */
+    longTerm += remaining
   }
-  return { expiring, permanent, ...imminent > 0 ? { imminent } : {} }
+  return {
+    expiring,
+    permanent,
+    ...imminent > 0 ? { imminent } : {},
+    ...longTerm > 0 ? { longTerm } : {},
+  }
 }
 
 /**

@@ -9705,6 +9705,11 @@ function registerJetHubEndpoints(
                 imminentDays: w.imminentDays,
                 imminentFloor: w.imminentFloor,
                 expiringFloor: w.expiringFloor,
+                /**
+                 * ★ 长期阈值（2026-11-29 八档）—— 与上面两个阈值**必须成对**：
+                 * 只给一半会让客户端一半按旧口径（长期不分子档）、一半按新口径渲染。
+                 */
+                longTermFloor: w.longTermFloor,
               }
             })()
             : {}),
@@ -10690,6 +10695,8 @@ function registerJetHubEndpoints(
                 imminentDays: w.imminentDays,
                 imminentFloor: w.imminentFloor,
                 expiringFloor: w.expiringFloor,
+                /** ★ 长期阈值（2026-11-29 八档）：与上面两个阈值成对回传。 */
+                longTermFloor: w.longTermFloor,
               }
               })(),
             } satisfies RpcCreditsBalancesResponse,
@@ -10805,6 +10812,8 @@ function registerJetHubEndpoints(
                 imminentDays: w.imminentDays,
                 imminentFloor: w.imminentFloor,
                 expiringFloor: w.expiringFloor,
+                /** ★ 长期阈值（2026-11-29 八档）：与上面两个阈值成对回传。 */
+                longTermFloor: w.longTermFloor,
               }
               })(),
             } satisfies RpcCreditsBalancesResponse,
@@ -10977,6 +10986,8 @@ function registerJetHubEndpoints(
                 imminentDays: w.imminentDays,
                 imminentFloor: w.imminentFloor,
                 expiringFloor: w.expiringFloor,
+                /** ★ 长期阈值（2026-11-29 八档）：与上面两个阈值成对回传。 */
+                longTermFloor: w.longTermFloor,
               }
             })(),
           }
@@ -13429,6 +13440,15 @@ function registerJetHubEndpoints(
            */
           imminentFloor: resolved.imminentFloor,
           expiringFloor: resolved.expiringFloor,
+          /**
+           * ★★★ **长期阈值也必须回传**（2026-11-29 八档）。
+           *
+           * 与上面两个阈值**同一条理由**（那是 D2 的实测缺陷）：不回传 ⇒ 面板回填
+           * 恒空 ⇒ 用户看不到自己设过的长期阈值，且**清不掉它**。
+           * ⚠️ 它比前两个更隐蔽：长期阈值 `0`（缺省）与 `> 0` 的分歧不只是排序，
+           *   还**改变锁定语义**（`> 0` 时长期二档不被锁）⇒ 面板显示与真实锁定行为分叉。
+           */
+          longTermFloor: resolved.longTermFloor,
           // ★ 子代理设置（没配则省略，保持响应形状与改动前一致）
           ...(() => {
             const sub = pool.subagentRotationFor(req.provider)
@@ -13459,6 +13479,13 @@ function registerJetHubEndpoints(
          */
         const imminentFloorRaw = req.imminentFloor
         const expiringFloorRaw = req.expiringFloor
+        /**
+         * ★★★ **长期阈值**（2026-11-29 八档）。
+         *
+         * ⚠️ 与上面两个阈值**共用同一个校验器**（都是「非负有限数字」）——
+         * 另写一份必然漂移，且本字段没有「别的合法域」可言。
+         */
+        const longTermFloorRaw = req.longTermFloor
         const bad = (name: string, raw: unknown): string | null =>
           (raw === undefined || raw === null)
             ? null
@@ -13469,7 +13496,8 @@ function registerJetHubEndpoints(
         const badImminent = bad('imminentDays', imminentRaw)
         const badImminentFloor = bad('imminentFloor', imminentFloorRaw)
         const badExpiringFloor = bad('expiringFloor', expiringFloorRaw)
-        const badField = badWindow ?? badImminent ?? badImminentFloor ?? badExpiringFloor
+        const badLongTermFloor = bad('longTermFloor', longTermFloorRaw)
+        const badField = badWindow ?? badImminent ?? badImminentFloor ?? badExpiringFloor ?? badLongTermFloor
         if (badField !== null) {
           return { ok: false, error: { code: 'bad-request', message: badField } }
         }
@@ -13493,6 +13521,16 @@ function registerJetHubEndpoints(
         const expiringFloor = expiringFloorRaw === undefined || expiringFloorRaw === null
           ? undefined
           : (expiringFloorRaw as number)
+        /**
+         * ★ **长期阈值同样遵守三态语义**（2026-11-29 八档）。
+         *
+         * ⚠️⚠️ 这里的 `0` 比前两个阈值**更重要**：`0` 不只是「不分子档」，
+         *   它把锁定语义**退回八档之前**（锁全部长期 + 永久）。若把 `0` 归一成
+         *   `undefined`，用户设过长期阈值之后就**永远退不回去**。
+         */
+        const longTermFloor = longTermFloorRaw === undefined || longTermFloorRaw === null
+          ? undefined
+          : (longTermFloorRaw as number)
         /**
          * 合并语义：只传一个字段时另一个**保持原值**（不是清空）。
          * 两个都不传 ⇒ 整条删键（恢复默认）。
@@ -13528,6 +13566,7 @@ function registerJetHubEndpoints(
          */
         const hasAnyWindowField = windowDays !== undefined || imminentDays !== undefined
           || imminentFloor !== undefined || expiringFloor !== undefined
+          || longTermFloor !== undefined
         const next = hasAnyWindowField
           ? {
             ...(windowDays === undefined ? current?.windowDays === undefined ? {} : { windowDays: current.windowDays } : { windowDays }),
@@ -13538,6 +13577,11 @@ function registerJetHubEndpoints(
              */
             ...(imminentFloor === undefined ? current?.imminentFloor === undefined ? {} : { imminentFloor: current.imminentFloor } : { imminentFloor }),
             ...(expiringFloor === undefined ? current?.expiringFloor === undefined ? {} : { expiringFloor: current.expiringFloor } : { expiringFloor }),
+            /**
+             * ★ **长期阈值的合并语义与上面两个逐字相同**（2026-11-29 八档）：
+             * 不传 ⇒ 保持原值；传 `0` ⇒ **真的写 0**（退回八档前的锁定语义）。
+             */
+            ...(longTermFloor === undefined ? current?.longTermFloor === undefined ? {} : { longTermFloor: current.longTermFloor } : { longTermFloor }),
           }
           : undefined
         /**
@@ -13744,6 +13788,8 @@ function registerJetHubEndpoints(
           /** ★ 阈值回传（与 `credits.window.get` 同源，见那里的注释）。 */
           imminentFloor: resolved.imminentFloor,
           expiringFloor: resolved.expiringFloor,
+          /** ★ 长期阈值（2026-11-29 八档）：与上两个同源同批，漏了就与前两个分叉。 */
+          longTermFloor: resolved.longTermFloor,
           ...(() => {
             const sub = pool.subagentRotationFor(req.provider)
             return sub === undefined ? {} : { subagent: sub as unknown as RpcSubagentRotationSetting }

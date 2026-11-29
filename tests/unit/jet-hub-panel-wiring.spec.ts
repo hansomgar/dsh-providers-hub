@@ -607,13 +607,19 @@ describe('单账号限流开关的装配（PR #79）', () => {
  * 若哪天把这个桩改成真执行 effect，本用例的计数会变成 2，届时**要改的是断言而不是实现**。
  */
 describe('锁定永久积分按钮的接线（magicrew 两站真渲染）', () => {
-  /** 拿本次渲染产物里那个「永久积分」按钮（没有则 `undefined`）。 */
+  /**
+   * 拿本次渲染产物里那个「锁定长期积分」按钮（没有则 `undefined`）。
+   *
+   * ⚠️ **2026-11-29 变更**：按钮已从账户卡片搬进「档次窗口」弹窗
+   *（用户要求），文案也从「永久」改成「长期」。
+   * ⇒ 判据同步改成「长期」，且渲染目标换成 `CreditWindowModal`。
+   */
   function lockButton(): { props: Record<string, unknown> } | undefined {
     return elements.find((element) => {
       if (element.type !== 'button') return false
       const props = element.props as Record<string, unknown> | null | undefined
       const label = props?.['aria-label']
-      return typeof label === 'string' && label.includes('永久积分')
+      return typeof label === 'string' && label.includes('长期积分')
     }) as { props: Record<string, unknown> } | undefined
   }
 
@@ -623,12 +629,26 @@ describe('锁定永久积分按钮的接线（magicrew 两站真渲染）', () =
     const rpcCall = async (method: string, payload?: unknown) => {
       calls.push({ method, payload })
       if (method === 'credits.permanentLock') {
-        return { ok: true, provider, locked: true, windowDays: 15 }
+        return { ok: true, provider, locked: false, windowDays: 15, imminentDays: 5 }
+      }
+      if (method === 'credits.window') {
+        return { ok: true, windowDays: 15, imminentDays: 5, source: 'default' }
       }
       return { ok: true, order: [], statuses: {} }
     }
-    const result = await renderPanel(rpcCall, provider)
-    expect(result.ok, `${provider} 渲染抛错：${result.ok ? '' : String((result as { error: unknown }).error)}`).toBe(true)
+    /**
+     * ⚠️ **2026-11-29 改渲染目标**：锁定按钮已搬进「档次窗口」弹窗，
+     * `ProviderPanel` 的产物里不再有它 ⇒ 必须渲染 `CreditWindowModal`。
+     *
+     * 这里仍然**真渲染 + 真调用 onClick**（不是源码文本断言）——
+     * 那是本文件存在的全部理由（见文件头的事故记录）。
+     */
+    resetRender()
+    const mod = await import('../../plugin-src/client/jet-hub.js')
+    const modal = (mod as unknown as { __creditWindowModalForTest?: (props: unknown) => unknown })
+      .__creditWindowModalForTest
+    expect(typeof modal, '__creditWindowModalForTest 未导出：弹窗接线层无法被行为级守卫覆盖').toBe('function')
+    modal!({ provider, providerLabel: provider, rpcCall, accounts: () => [], onClose: () => {} })
     return calls
   }
 
@@ -637,8 +657,8 @@ describe('锁定永久积分按钮的接线（magicrew 两站真渲染）', () =
       const calls = await renderAndRecord(provider)
       const button = lockButton()
       expect(button, `${provider} 面板没有渲染锁定按钮（supportsPermanentLock 判据被改坏？）`).toBeDefined()
-      // 未锁定态 ⇒ 按钮表达的动作是「锁定」，且 title 是整句文案（按钮上只有四个字）
-      expect(button?.props['aria-label']).toBe('锁定永久积分')
+      // 未锁定态 ⇒ 按钮表达的动作是「锁定」，且 title 是整句文案
+      expect(button?.props['aria-label']).toBe('锁定长期积分')
       expect(typeof button?.props.title).toBe('string')
       expect(button?.props.title).not.toBe('')
 
