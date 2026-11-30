@@ -11,7 +11,7 @@ import { installAnalyzeImage } from './analyze-image.js'
 import { selectPrewarmProviders, startCatalogPrewarm } from './catalog-prewarm.js'
 import { broadcastCatalogChanged } from './catalog-broadcast.js'
 /** ★ 2026-11-30：`ctx.llm.adapters` 可操作性探针（供应商顺序 ⇒ 模型选择器分组序）。 */
-import { probeLlmAdapters, reorderLlmAdapters, writeApplyAliveMarker, writeLlmAdaptersProbe } from './llm-adapters-order.js'
+import { probeLlmAdapters, reorderLlmAdapters, writeLlmAdaptersProbe } from './llm-adapters-order.js'
 import { registerBuddyLlm } from './buddy-adapter.js'
 import { registerLobsteraiLlm } from './lobsterai-adapter.js'
 import { registerQoderLlm } from './qoder-adapter.js'
@@ -376,29 +376,6 @@ function lazyOpencodeUserAgent(): () => string {
  * 8 秒足够覆盖正常路径（实测首字节 720ms 量级），又不会让 UI 干等太久。
  */
 const OPENCODE_CATALOG_TIMEOUT_MS = 8_000
-
-/**
- * ├── 2026-11-30 **模块顶层存活标记**（比 `apply()` 更早、零依赖）
- *
- * ## 为什么还要这一层
- *
- * 把标记接在 `apply()` 第一行后，**连续两轮重启都没产出任何文件**
- * （连 TEMP 兜底也没有）。而更早那一轮的 TEMP 标记是有的 ⇒
- * 说明存在「`apply()` 未被执行」的时刻。
- *
- * 本段在**模块被 import 的那一刻**就写文件：
- *
- * | 结果 | 含义 |
- * |---|---|
- * | 只有 `module-load` 标记 | 模块被加载，但 `apply()` 没跑（fiber 未激活 / 插件被跳过）|
- * | 两个标记都有 | 正常，问题在探针内部 |
- * | 都没有 | 模块根本没被加载（`dsh.profile.bundles` / 依赖链问题）|
- *
- * ⚠️ 全部包 try：模块顶层抛错会让**整个插件**加载失败，代价最大。
- */
-try {
-  writeApplyAliveMarker(undefined, 'module-load')
-} catch { /* 标记失败绝不影响插件加载 */ }
 
 export const name = 'codearts-auth'
 // `connection` 刻意不列入静态 inject：它只由 Web bundle（dsh-client-connection）
@@ -1347,18 +1324,27 @@ export function apply(ctx: Context): void {
    * ⚠️ 全部包在 try 里：探针失败绝不能让 Jet Hub 起不来。
    */
   try {
-    writeApplyAliveMarker(ctx, 'apply-entry')
+    /**
+     * ⚠️ **这里只做「能不能拿到 adapters」的能力检查，不写盘、不打快照。**
+     *
+     * 排查期间这里会落一份完整探针文件，功能验证通过后收紧：
+     *
+     * | 情况 | 行为 |
+     * |---|---|
+     * | 拿得到 Map | **什么都不做**（正常路径零 I/O、零日志噪音）|
+     * | 拿不到（宿主改私有字段了）| **warn 一条**，让用户/维护者立刻看到 |
+     *
+     * ⚠️ 真正的重排在 `apply()` **末尾**做（那时本插件的 30 个 adapter 才注册完）。
+     *   本处只提前暴露「能力缺失」，避免用户拖了没反应却无迹可寻。
+     */
     const probe = probeLlmAdapters(ctx)
-    const written = writeLlmAdaptersProbe(ctx, probe)
-    if (probe.isMap) {
-      ctx.logger?.info?.(
-        `[jet-hub] llm.adapters 可操作（${probe.size} 个，顺序 ${probe.listProviders.slice(0, 6).join(', ')}…）→ ${written ?? '未写盘'}`,
+    if (!probe.isMap) {
+      ctx.logger?.warn?.(
+        `[jet-hub] llm.adapters 不可访问（${probe.error ?? '未知'}）⇒ 供应商拖动顺序不会影响模型选择器`,
       )
-    } else {
-      ctx.logger?.warn?.(`[jet-hub] llm.adapters 探针: ${probe.error ?? '未知'} → ${written ?? '未写盘'}`)
     }
   } catch (error) {
-    ctx.logger?.warn?.(`[jet-hub] llm.adapters 探针异常: ${String(error)}`)
+    ctx.logger?.warn?.(`[jet-hub] llm.adapters 能力检查异常: ${String(error)}`)
   }
 
   // 本插件自带 Jet Hub 设置页，关闭 0.1.7 起由 Config schema 反渲染的自动表单
@@ -8709,6 +8695,27 @@ async function fetchBalanceReading(
       )
     } else if (outcome.reason !== undefined) {
       ctx.logger.info(`[jet-hub] 未重排 llm adapters：${outcome.reason}`)
+      /**
+       * ★ **只在「没重排成功」时才落盘诊断**
+       *
+       * 排查期间这里每次都写文件（含前后顺序对比），方便定位。
+       * 功能验证通过后收紧为**仅失败时记录**：
+       *
+       * - 正常路径（顺序已符合 / 未自定义）⇒ 不产生任何文件（零 I/O 噪音）；
+       * - 异常路径 ⇒ 写一份，含 `orderBefore` / `orderAfter` / `desired` /
+       *   `reason`，用户能直接把这份发给维护者定位。
+       *
+       * ⚠️ 这里**不能**写探针的 `listProviders` 快照（那要额外一次遍历），
+       *   失败时最需要的是「期望 vs 实际」而非完整清单 ⇒ 只记 outcome。
+       */
+      void writeLlmAdaptersProbe(ctx, {
+        ...probeLlmAdapters(ctx),
+        orderBefore: outcome.before,
+        orderAfter: outcome.after,
+        desired: Array.isArray(desired) ? [...desired] : [],
+        reorderChanged: outcome.changed,
+        reorderReason: outcome.reason ?? null,
+      })
     }
   } catch (error) {
     ctx.logger.warn(`[jet-hub] 重排 llm adapters 异常: ${String(error)}`)

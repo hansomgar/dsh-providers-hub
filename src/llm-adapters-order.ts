@@ -37,8 +37,8 @@
  */
 
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { join, dirname } from 'node:path'
-import { homedir, tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { homedir } from 'node:os'
 
 /** 探针结果（写盘供检查）。 */
 export interface LlmAdaptersProbeResult {
@@ -56,6 +56,21 @@ export interface LlmAdaptersProbeResult {
   at: number
   /** 失败原因（`undefined` = 成功）。 */
   error?: string
+  /**
+   * ★ 重排**前**的顺序（只在 `apply()` 末尾那次探针里填）。
+   *
+   * ⚠️ `apply()` 开头那次探针只看得到 3 个系统 provider（本插件的 30 个还没注册），
+   *   所以必须两边都记，才能判断重排到底有没有作用到全部 adapter。
+   */
+  orderBefore?: string[]
+  /** ★ 重排**后**的顺序（应与 `desired` 前段一致）。 */
+  orderAfter?: string[]
+  /** ★ 期望顺序（= 用户拖动的 `providerOrder`）。 */
+  desired?: string[]
+  /** ★ 重排是否真的改变了顺序。 */
+  reorderChanged?: boolean
+  /** ★ 未重排的原因（`null` = 已重排或成功）。 */
+  reorderReason?: string | null
 }
 
 /**
@@ -165,44 +180,6 @@ export function resolveProbeHome(ctx: unknown): string {
   if (typeof envHome === 'string' && envHome.trim().length > 0) return envHome.trim()
 
   return join(homedir(), '.dsh')
-}
-
-/**
- * 写一个**无条件的存活标记**（在 `apply()` 第一行调用）。
- *
- * ## 它已经完成使命（保留作回归探针）
- *
- * 第一版探针连续三轮没产出文件，靠这个标记才定位到真因：
- * **`process.env.DSH_HOME` 在插件进程里是 `null`**（见
- * {@link resolveProbeHome} 的长注释）。现在路径已修正，标记仍保留 ——
- * 它是「`apply()` 到底跑没跑」的零成本证明。
- *
- * ⚠️ 同时写 TEMP 别名一份：即使 home 目录不可写，也能拿到诊断。
- */
-export function writeApplyAliveMarker(ctx: unknown, tag: string): string | undefined {
-  const payload = JSON.stringify({
-    tag,
-    at: Date.now(),
-    atLocal: new Date().toLocaleString('zh-CN', { hour12: false }),
-    home: resolveProbeHome(ctx),
-    envDshHome: process.env.DSH_HOME ?? null,
-    cwd: process.cwd(),
-    pid: process.pid,
-  }, null, 2) + '\n'
-
-  const candidates = [
-    join(resolveProbeHome(ctx), 'jet-hub', 'apply-alive-marker.json'),
-    join(tmpdir(), 'dsh-jet-hub-apply-alive-marker.json'),
-  ]
-  for (const target of candidates) {
-    try {
-      /** ⚠️ 必须自建父目录：真机上 `profile/home/jet-hub` 首次启动时不存在。 */
-      mkdirSync(dirname(target), { recursive: true })
-      writeFileSync(target, payload, 'utf8')
-      return target
-    } catch { /* 试下一个 */ }
-  }
-  return undefined
 }
 
 /**
