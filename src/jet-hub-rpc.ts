@@ -4857,33 +4857,9 @@ function registerJetHubEndpoints(
            * ⚠️ `0` 是合法值（显式关闭阈值），`??` 正确地只跳过 `undefined`
            *   —— 这正是不能用 `||` 的原因。
            */
-          /**
-           * ⚠️ **只对「按到期时间分桶」的渠道注入**（`usesExpiryWindow`）。
-           *
-           * 这是 `credits-runtime-parity.spec.ts` 明令的约束：
-           * > opencode 不该回传 windowDays（它没有按到期时间分桶的概念）
-           *
-           * ⇒ 无脑统一注入会把 opencode 变成「按到期分桶」，那是**改变语义**，
-           *   不是补漏。故这里必须与 `credits.balances` 主出口用**同一判据**
-           *   （`descriptorOf(provider)?.usesExpiryWindow === true`）。
-           */
-          const usesWindow = descriptorOf(provider)?.usesExpiryWindow === true
-          const w = usesWindow
-            ? resolveCreditWindow(provider, safeCreditWindowReader(pool))
-            : undefined
           return {
             ...result,
-            value: {
-              ...result.value,
-              locked: pool.permanentLocked(provider) === true,
-              ...(w === undefined ? {} : {
-                windowDays: result.value.windowDays ?? w.windowDays,
-                imminentDays: result.value.imminentDays ?? w.imminentDays,
-                imminentFloor: result.value.imminentFloor ?? w.imminentFloor,
-                expiringFloor: result.value.expiringFloor ?? w.expiringFloor,
-                longTermFloor: result.value.longTermFloor ?? w.longTermFloor,
-              }),
-            },
+            value: { ...result.value, locked: pool.permanentLocked(provider) === true },
           }
         }
         return result

@@ -377,6 +377,33 @@ export function createUsageBadge(deps: UsageBadgeDeps): UsageBadge {
           disabledCount: snapshot.disabledCount,
           ...snapshot.windowDays === undefined ? {} : { windowDays: snapshot.windowDays },
           ...snapshot.imminentDays === undefined ? {} : { imminentDays: snapshot.imminentDays },
+          /**
+           * ★★★ **三个积分阈值必须在这里再透传一次**（2026-11-30 真根因）。
+           *
+           * ## 缺陷
+           *
+           * `loadSnapshot` 早已把 `imminentFloor` / `expiringFloor` /
+           * `longTermFloor` 写进 `BadgeSnapshot`（那段的注释还专门记着
+           * 「这里不下发 ⇒ 阈值功能从未生效」，2026-11-27 审计修的），
+           * 但 **`read()` 返回时是逐字段手挑的**，而这三个字段**漏在名单外**
+           * ⇒ `usage.badge` 的 `value` 里根本没有它们
+           * ⇒ 客户端 `usage-badge.js` 的 `value?.imminentFloor` 恒 `undefined`
+           * ⇒ `creditOrderOptionsOf` 回落 0 ⇒ 档位判据退化成「> 0 就算一档」
+           * ⇒ 用户看到「临 70.96」而不是「临二 70.96」、列表顺序也不对。
+           *
+           * ## 为什么这条能躲过两周
+           *
+           * `loadSnapshot` 那层写得完全正确、注释也写着「必须成对」，
+           * 而 `read()` 的字段名单是另一个**互不相干**的列表 ——
+           * 同一份数据要经过两道手挑，只补一道就全绿（本仓 failure-class #1）。
+           * ⇒ 守卫写在 `tests/unit/credits-runtime-parity.spec.ts`，遍历全部
+           *   `usesExpiryWindow` 渠道断言 `usage.badge` 也带这三个键。
+           *
+           * ⚠️ `0` 是合法值（显式关闭阈值），故判 `=== undefined` 而非真值。
+           */
+          ...snapshot.imminentFloor === undefined ? {} : { imminentFloor: snapshot.imminentFloor },
+          ...snapshot.expiringFloor === undefined ? {} : { expiringFloor: snapshot.expiringFloor },
+          ...snapshot.longTermFloor === undefined ? {} : { longTermFloor: snapshot.longTermFloor },
           ...snapshot.locked === undefined ? {} : { locked: snapshot.locked },
           ...snapshot.subscription === undefined ? {} : { subscription: snapshot.subscription },
           // 偏好**不进缓存**：它是用户随时可改的展示设置，缓存住会让「刚改完

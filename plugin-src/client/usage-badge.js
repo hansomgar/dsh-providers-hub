@@ -3256,7 +3256,7 @@ function UsageBadgeActive(props) {
                *
                * ⚠️ 服务端已在 `collectBalances` 统一注入这五个字段
                *   （`jet-hub-rpc.ts` 的 `usesExpiryWindow` 分支），
-               *   故这里 `value?.imminentFloor` 真的有值。
+               *   故这里有值是真值 —— 不是死代码。
                */
               imminentFloor: value?.imminentFloor,
               expiringFloor: value?.expiringFloor,

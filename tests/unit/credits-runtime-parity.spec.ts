@@ -446,6 +446,110 @@ describe('★ windowDays 由 registry 的 usesExpiryWindow 驱动（不是「是
     expect(withWindow, '必须至少有一个渠道带窗口，否则本用例是空转').toBeGreaterThanOrEqual(14)
   })
 
+  /**
+   * ★★★ **三个积分阈值必须与窗口天数成对回传**（2026-11-30 用户报障的根因）。
+   *
+   * ## 报障
+   *
+   * 阈值 `imminentFloor: 105` 时，位次1（临期 70.96）后端已判成**临期二档**、
+   * 选号正确，但积分弹窗把它排在第 1 位、段文案也写「临 70.96」而非「临二 70.96」。
+   *
+   * ## 根因
+   *
+   * `credits.balances` 有**六个返回分支**，只有走 `usesWindow` 的那几个才带
+   * 阈值，其余（opencode / 无账号 / 各特例）一律不带 ⇒ 客户端 `value.imminentFloor`
+   * 是 `undefined` ⇒ `creditOrderOptionsOf` 回落 0 ⇒ 档位判据退化成「> 0 就算一档」。
+   *
+   * 修法是在 `collectBalances` 那一层统一注入（与既有的 `locked` 同一处），
+   * **本用例守住那个注入不被删/不被前述六个分支的写法绕过**。
+   *
+   * ⚠️ 为什么必须有这条用例：修之前 `imminentFloor` 那一格**从未被任何用例断言过**
+   *   （全仓搜 `imminentFloor` 只有客户端与类型定义，没有行为级断言）⇒
+   *   「注释写着必须回传、代码却没回传」整整存在了两周无人发现（本仓 failure-class #1）。
+   */
+  it('★★★ 三个积分阈值与 windowDays 成对回传（全部 usesExpiryWindow 渠道）', async () => {
+    const { call } = makeRpc()
+    let checked = 0
+    for (const d of PROVIDER_REGISTRY) {
+      if (d.credits.balance !== true) continue
+      const result = await call('credits.balances', { provider: d.id })
+      expect(result.ok, `${d.id} 应被接受`).toBe(true)
+      const value = (result.value ?? {}) as Record<string, unknown>
+      const hasWindow = Object.prototype.hasOwnProperty.call(value, 'windowDays')
+      /** 有窗口的渠道 ⇒ 三个阈值都必须有（`0` 是合法值，故判 `hasOwnProperty` 而非真值）。 */
+      if (hasWindow) {
+        checked += 1
+        for (const key of ['imminentFloor', 'expiringFloor', 'longTermFloor']) {
+          expect(
+            Object.prototype.hasOwnProperty.call(value, key),
+            `${d.id} 回传了 windowDays 就必须同时回传 ${key}`
+              + `（否则客户端档位判据退回「> 0 就算一档」，弹窗排序与真实选号分叉）`,
+          ).toBe(true)
+        }
+      } else {
+        /** 无窗口概念的渠道（opencode 等）同样不该多出这些键。 */
+        expect(
+          Object.prototype.hasOwnProperty.call(value, 'imminentFloor'),
+          `${d.id} 没有窗口概念，不该回传 imminentFloor`,
+        ).toBe(false)
+      }
+    }
+    /** 防止空转：必须真的检查到带窗口的渠道。 */
+    expect(checked, '必须至少检查到一个带窗口的渠道，否则本用例是空转').toBeGreaterThanOrEqual(14)
+  })
+
+  /**
+   * ★★★ **`usage.badge` 也必须带三个阈值**（2026-11-30 真根因，第三次报障）。
+   *
+   * ## 缺陷链（两道手挑名单，只补一道全绿）
+   *
+   * ```
+   * credits.balances   ✅ 回传三个阈值（主出口，2026-11-27 已修）
+   *   ↓ collectBalances
+   * loadSnapshot()     ✅ 写进 BadgeSnapshot（那段注释专门记着「必须成对」）
+   *   ↓
+   * read()             ❌ 逐字段手挑时**漏了这三个** ⇒ usage.badge 没有它们
+   *   ↓
+   * 客户端 value?.imminentFloor = undefined
+   *   ⇒ creditOrderOptionsOf 回落 0 ⇒ 「> 0 就算一档」
+   *   ⇒ 用户看到「临 70.96」而非「临二 70.96」，列表顺序也不对
+   * ```
+   *
+   * ⚠️ 为什么只能靠**行为级**守：`loadSnapshot` 那层代码与注释都完全正确，
+   *   静态检查（甚至读代码）必然通过；只有真的调一次 `usage.badge`
+   *   看返回值才能发现它在下一道工序掉了。
+   *
+   * ⚠️ 报障原话：「我已经重启了，还是没有生效呀，你能不能好好分析好写代码，
+   *   然后好好验证再交付呀」—— 这条用例就是那次教训的产物。
+   */
+  it('★★★ usage.badge 也必须回传三个阈值（loadSnapshot → read 的第二道手挑）', async () => {
+    const { call, pool } = makeRpc()
+    /** 种一个账号，让 `loadSnapshot` 走进带账号的真实路径。 */
+    await seed(pool, 'trae', 'trae-probe', 'trae:trae-probe')
+
+    const result = await call('usage.badge', { provider: 'trae' })
+    expect(result.ok, 'usage.badge 应成功').toBe(true)
+    const value = (result.value ?? {}) as Record<string, unknown>
+
+    /**
+     * ⚠️ 先确认「窗口字段真的到了」——若连 `windowDays` 都没有，
+     * 说明本用例没走到测的那条路（例如被降级成失败的读数），
+     * 那时下方的断言会**假绿**（三个 `hasOwnProperty` 全 false 但本就是失败态）。
+     */
+    expect(
+      Object.prototype.hasOwnProperty.call(value, 'windowDays'),
+      'usage.badge 应回传 windowDays（否则本用例没测到目标路径）',
+    ).toBe(true)
+
+    for (const key of ['imminentFloor', 'expiringFloor', 'longTermFloor']) {
+      expect(
+        Object.prototype.hasOwnProperty.call(value, key),
+        `usage.badge 必须回传 ${key}`
+          + '（read() 的字段名单漏了它 ⇒ 客户端阈值恒 undefined ⇒ 临二 不生效）',
+      ).toBe(true)
+    }
+  })
+
   it('usesExpiryWindow 的登记值与「按到期时间分桶」的实测集合一致', () => {
     // 这些是余额里带逐包到期时间、走按到期分桶的渠道。
     // 写死它是**有意**的：若有人改 registry，这条会红并要求他复核，
