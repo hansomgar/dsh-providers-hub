@@ -601,26 +601,32 @@ export function formatExpirySplitLine(split, format) {
   const shortTermAmount = Number.isFinite(split.shortTerm) && split.shortTerm > 0 ? split.shortTerm : 0;
   const hasTierSplit = imminentAmount > 0 || shortTermAmount > 0;
   /**
-   * ★★★ **一档 / 二档拆段**（2026-11-30，用户需求）。
+   * ★★★ **一档 / 二档的展示规则**（2026-11-30 用户第二次定稿）。
    *
-   * ## 用户定稿的文案规则
+   * ## 用户原话
    *
-   * > 「短只要短二，短一不需要，单单一个**短**字就是短一，
-   * >   同理**长和长二**也是」；「临二」
+   * > 「临二（短二、长二）**只有无临一档出现时才显示**好不，
+   * >   有临一和临二情况下，统一显示为**临**就行，一个总数的临，
+   * >   只有临二的情况下才显示**临二**」
    *
-   * | 档 | 文案 |
-   * |---|---|
-   * | 临期一档 | `临 100`（沿用旧字样，不写「一」）|
-   * | 临期二档 | `临二 70.96` |
-   * | 短期一档 | `短 100` |
-   * | 短期二档 | `短二 70.96` |
-   * | 长期一档 | `长 500` |
-   * | 长期二档 | `长二 70.96` |
+   * ## 规则表
    *
-   * ⚠️ **一档沿用旧字样是刻意的**：阈值关闭时（三个 floor 都是 0）全部落一档
-   * ⇒ 卡片文案与改动前**逐字节相同**（零回归）。若一档也写成「临一」，
-   * 所有用户的卡片都会变，那是无谓的视觉噪音。
-   * ⚠️ 二档为 0 时不渲染该段（与「只显示非零桶」的既有纪律一致）。
+   * | 一档量 | 二档量 | 渲染 |
+   * |---|---|---|
+   * | > 0 | > 0 | **只渲染一段** `临 (一档+二档)` —— 合并成「一个总数的临」 |
+   * | > 0 | 0 | `临 一档量` |
+   * | 0 | > 0 | `临二 二档量` —— **只有这时才出现「二」** |
+   * | 0 | 0 | 不渲染 |
+   *
+   * ## 为什么这样定
+   *
+   * 阈值是**降档判据**（「剩余不足 105 就不再算一档」），不是**展示维度**。
+   * 用户要的是「这一档还剩多少」，而一档与二档的处置方式对用户而言是同一档
+   * —— 拆成两段反而让一行里出现 `临 172.14 · 临二 100`，
+   * 既占宽度（弹窗是单行）、又让用户以为这是两笔不同的钱。
+   *
+   * ⚠️ 但「只有二档」必须显式标出「临二」：那种号在**选号层会被降档跳过**，
+   *   用户需要知道「这个号的余额是不够的」，否则会误以为是正常可用的号。
    */
   const numOf = (value) => (Number.isFinite(value) && value > 0 ? value : 0);
   const imminentTwoAmount = numOf(split.imminentTwo);
@@ -637,12 +643,18 @@ export function formatExpirySplitLine(split, format) {
   const shortOne = Math.max(0, shortTermAmount - shortTwoAmount);
   const longTermOneAmount = Math.max(0,
     (Number.isFinite(split.longTerm) && split.longTerm > 0 ? split.longTerm : 0) - longTwoAmount);
-  const imminent = imminentOne > 0 ? format(imminentOne) : null;
-  const imminentTwo = imminentTwoAmount > 0 ? format(imminentTwoAmount) : null;
-  const shortTerm = shortOne > 0 ? format(shortOne) : null;
-  const shortTwo = shortTwoAmount > 0 ? format(shortTwoAmount) : null;
-  const longOne = longTermOneAmount > 0 ? format(longTermOneAmount) : null;
-  const longTwo = longTwoAmount > 0 ? format(longTwoAmount) : null;
+  /**
+   * ★ **合并逻辑**：一档存在 ⇒ 报**母量**（一档+二档），且不出现「二」；
+   *   一档为 0 且二档存在 ⇒ 报二档并标「二」。
+   */
+  const imminentMerged = imminentOne > 0 ? format(imminentAmount) : null;
+  const imminent = imminentMerged;
+  const imminentTwo = imminentOne === 0 && imminentTwoAmount > 0 ? format(imminentTwoAmount) : null;
+  const shortTermMerged = shortOne > 0 ? format(shortTermAmount) : null;
+  const shortTerm = shortTermMerged;
+  const shortTwo = shortOne === 0 && shortTwoAmount > 0 ? format(shortTwoAmount) : null;
+  const longOne = longTermOneAmount > 0 ? format(longTermOneAmount + longTwoAmount) : null;
+  const longTwo = longTermOneAmount === 0 && longTwoAmount > 0 ? format(longTwoAmount) : null;
   // ⚠️ `expiring` 已由 `splitCreditsByExpiry` 排除掉已作废部分（2026-11-02），
   //    这里直接用；「已过期」是独立的最后一段。
   const expiredAmount = Number.isFinite(split.expired) && split.expired > 0 ? split.expired : 0;
@@ -809,10 +821,14 @@ export function expirySplitParts(split, format, now, hints) {
   const numOf = (value) => (Number.isFinite(value) && value > 0 ? value : 0);
   const longTermTotal = Number.isFinite(split.longTerm) && split.longTerm > 0 ? split.longTerm : 0;
   const longTwoAmount = numOf(split.longTermTwo);
-  /** ⚠️ 一档量 = 母量 − 二档量：兼容「老调用方拿不到子档字段」的 split（那时二档为 0）。 */
+  /** ⚠️ 一档量 = 母量 − 二档量（兼容老 split 无子档字段的情形）。 */
   const longOneAmount = Math.max(0, longTermTotal - longTwoAmount);
-  const longTerm = longOneAmount > 0 ? format(longOneAmount) : null;
-  const longTwo = longTwoAmount > 0 ? format(longTwoAmount) : null;
+  /**
+   * ★★★ **展示规则：一档存在就合并报母量，只有「一档为 0」才出现「长二」**
+   *   （2026-11-30 用户第二次定稿，详见 `formatExpirySplitLine` 的规则表）。
+   */
+  const longTerm = longOneAmount > 0 ? format(longTermTotal) : null;
+  const longTwo = longOneAmount === 0 && longTwoAmount > 0 ? format(longTwoAmount) : null;
   /**
    * ★ 临期 / 短期（2026-11-17 三档分档）。
    *
@@ -830,7 +846,12 @@ export function expirySplitParts(split, format, now, hints) {
    */
   const shortTwoAmount = numOf(split.expiringTwo);
   const shortOneAmount = Math.max(0, shortTermAmount - shortTwoAmount);
-  const shortTwo = shortTwoAmount > 0 ? format(shortTwoAmount) : null;
+  /**
+   * ★★★ **展示规则：一档存在 ⇒ 合并报母量（不出现「短二」）；
+   *   一档为 0 ⇒ 才报「短二」**（2026-11-30 用户第二次定稿）。
+   */
+  const shortMergedText = shortOneAmount > 0 ? format(shortTermAmount) : null;
+  const shortTwo = shortOneAmount === 0 && shortTwoAmount > 0 ? format(shortTwoAmount) : null;
   // ⚠️ 数值与格式化文本分成两个变量：倒计时段要用**数值**做比较
   //    （`tierEarliestAmount < tierAmount`）。拿格式化后的字符串做 `<`
   //    依赖隐式转换 —— 一旦 `format` 带上千分位（`"3,500"` → `NaN`）就静默出错。
@@ -891,16 +912,18 @@ export function expirySplitParts(split, format, now, hints) {
   /**
    * ★ 短期段（2026-11-17）。只在本后端产出 `shortTerm` 时出现。
    * 携带「最早 X 月 X 日到期」提示（与长期段同款粗粒度，不做小时级倒计时）。
+   *
+   * ★ 2026-11-30：一档存在时本段报**母量**（一档+二档合并成「一个总数的短」）。
    */
-  if (shortTermText !== null) {
+  if (shortMergedText !== null) {
     const earliestShort = typeof split.earliestShortTermAt === 'number' && split.earliestShortTermAt > 0
       ? split.earliestShortTermAt
       : null;
     parts.push({
       key: 'shortTerm',
-      amount: shortOneAmount,
-      /** ★ 单字文案（2026-11-30）：`短`（= 短一）。 */
-      text: `短 ${shortTermText}`,
+      amount: shortTermAmount,
+      /** ★ 单字文案（2026-11-30）。 */
+      text: `短 ${shortMergedText}`,
       tone: 'warn',
       ...(earliestShort !== null ? { countdown: `最早 ${formatMonthDay(earliestShort, now)}到期` } : {}),
       // ⚠️ 同 longTerm：给消费方「还有多久」的结构化字段
@@ -1016,28 +1039,35 @@ export function expirySplitParts(split, format, now, hints) {
       const hasEarliest = typeof at === 'number' && Number.isFinite(at) && at > 0
         && tierEarliestAmount > 0;
       /**
-       * ★★★ **一档 / 二档拆段**（2026-11-30 用户定稿：`临` / `临二`）。
+       * ★★★ **一档 / 二档的展示规则**（2026-11-30 用户第二次定稿）。
        *
-       * ⚠️ `tierAmount` 是这一档的**母量**；用「母量 − 二档」得出一档量，
-       *   这样旧拆分（没有子档字段）下二档为 0 ⇒ 一档 = 母量，行为不变。
-       * ⚠️ **倒计时与 earliest 只挂在「临」段上**（母量的倒计时，语义是
-       *   「这批最急的什么时候到期」）；`临二` 段不带倒计时，
-       *   否则同一时间会在两段里各出现一次（用户会以为有两批不同时刻）。
+       * > 「临二（短二、长二）**只有无临一档出现时才显示**好不，
+       * >   有临一和临二情况下，统一显示为**临**就行，一个总数的临，
+       * >   只有临二的情况下才显示**临二**」
+       *
+       * | 一档量 | 二档量 | 渲染 |
+       * |---|---|---|
+       * | > 0 | > 0 | **只渲染一段** `临 (母量)` —— 合并 |
+       * | > 0 | 0 | `临 一档量`（= 母量）|
+       * | 0 | > 0 | `临二 二档量` —— 只有这时出现「二」|
+       *
+       * ⚠️ `tierAmount` 是这一档的**母量**；旧拆分（无子档字段）下二档为 0
+       *   ⇒ 一档 = 母量，行为不变。
        */
       const tierTwoAmount = hasTierSplit ? numOf(split.imminentTwo) : 0;
       const tierOneAmount = Math.max(0, tierAmount - tierTwoAmount);
-      const tierOneText = tierOneAmount > 0 ? format(tierOneAmount) : null;
-      const tierTwoText = tierTwoAmount > 0 ? format(tierTwoAmount) : null;
-      if (tierOneText !== null) {
+      const tierMergedText = tierOneAmount > 0 ? format(tierAmount) : null;
+      const tierTwoText = tierOneAmount === 0 && tierTwoAmount > 0 ? format(tierTwoAmount) : null;
+      if (tierMergedText !== null) {
         parts.push({
           key: 'expiring',
           /**
-           * ⚠️ 临期**本段总额**（一档量）。
+           * ⚠️ 临期**本段总额**（母量 = 一档 + 二档）。
            *    旧实现第一行误用了 earliestAmount（用户报障的根因之一）。
            */
-          amount: tierOneAmount,
-          /** ★ 单字文案（2026-11-30）：`临`（= 临一）。 */
-          text: `临 ${tierOneText}`,
+          amount: tierAmount,
+          /** ★ 单字文案（2026-11-30）。 */
+          text: `临 ${tierMergedText}`,
           tone: 'error',
           ...(countdownText.length > 0 ? { countdown: countdownText } : {}),
           ...(hasEarliest ? { earliestAmount: tierEarliestAmount, earliestIn: at - now } : {}),
@@ -1054,8 +1084,8 @@ export function expirySplitParts(split, format, now, hints) {
            *   —— 否则倒计时会在一档段已经出现过一次，重复会让用户
            *   误以为「两批都要在那时到期」。
            */
-          ...(tierOneText === null && countdownText.length > 0 ? { countdown: countdownText } : {}),
-          ...(tierOneText === null && hasEarliest ? { earliestAmount: tierEarliestAmount, earliestIn: at - now } : {}),
+          ...(tierMergedText === null && countdownText.length > 0 ? { countdown: countdownText } : {}),
+          ...(tierMergedText === null && hasEarliest ? { earliestAmount: tierEarliestAmount, earliestIn: at - now } : {}),
         });
       }
     }

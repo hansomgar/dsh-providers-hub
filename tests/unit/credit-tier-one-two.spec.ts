@@ -122,11 +122,22 @@ describe('一档 / 二档拆分：文案', () => {
     expect(formatExpirySplitLine(split, fmt)).toBe('临 561.72')
   })
 
-  it('★★ 两档都有 ⇒ 「临期 X · 临二 Y」', () => {
+  /**
+   * ★★★ 2026-11-30 用户**第二次**定稿的展示规则：
+   *
+   * > 「临二（短二、长二）**只有无临一档出现时才显示**好不，
+   * >   有临一和临二情况下，统一显示为**临**就行，一个总数的临，
+   * >   只有临二的情况下才显示**临二**」
+   *
+   * ⇒ 一档存在时**合并报母量**（不出现「二」）；只有一档为 0 才出现「二」。
+   */
+  it('★★★ 一档 + 二档都有 ⇒ **合并成一个总数的「临」**，不出现「临二」', () => {
     const split = splitCreditsByExpiry(
       [pkg(70.96, 0.5), pkg(561.72, 0.5)], 2, NOW, 1, FLOORS(105),
     )
-    expect(formatExpirySplitLine(split, fmt)).toBe('临 561.72 · 临二 70.96')
+    const line = formatExpirySplitLine(split, fmt)
+    expect(line, '一档存在 ⇒ 合并报母量').toBe('临 632.68')
+    expect(line, '不得出现「临二」').not.toContain('临二')
   })
 
   it('★★ 短二 / 长二文案对称（一档仍是 短期/长期）', () => {
