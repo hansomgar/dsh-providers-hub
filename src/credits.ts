@@ -309,27 +309,43 @@ export interface CreditPackage {
    */
   expiryUnknown?: boolean
   /**
-   * 该包的**扣费截止时间**（毫秒时间戳；实测缺失或 0 = 服务端未下发）。
+   * 该包的**真实作废时刻**（毫秒时间戳；缺失或 0 = 服务端未下发）。
    *
-   * ⚠️ **这才是「这批积分什么时候作废」的字段**，与 `expiredTime` 不是一回事：
+   * ## ★★★ 2026-11-30 语义收紧：这里装的是「额度什么时候没了」
+   *
+   * 原来是直接透传上游 `DeductionEndTime`（= **账户订阅期**，实测 CodeBuddy
+   * 个人体验版是 **8 年后**）。但用户实测网页后台明确显示「下次刷新时间」
+   * 就在**本月底**，且「加购积分不随月度周期清零」反证了套餐积分**会清零**。
+   *
+   * ⇒ 现在由 `parseCreditPackage` 统一折算：
+   * **`CycleEndTime`（周期结束）优先，缺失才回落 `DeductionEndTime`**。
+   *
+   * ### ⚠️ 为什么不能用「取两者较小值」
+   *
+   * 实测 445 个裂变包上两者**完全一致**（取 min 等价）；但在订阅期短于周期的
+   * 假想形态下，min 会把「订阅到期（账号不可用）」当成「额度到期（额度作废）」，
+   * 而两者的处置方式不同 ⇒ 明确地「周期优先」更贴合语义。
+   *
+   * ### 与 `expiredTime` 不是一回事
+   *
    * 实测（2026-09-29，两站各取真实账号）有效包的 `ExpiredTime` **一律为空串**，
-   * 它只在包**真正失效之后**由服务端回填（此时 `Status` 已变 3、余额已归零）；
-   * 而 `DeductionEndTime` 在包还有效时就有值，且两站的实测分布差距极大：
-   *
-   * | 包 | `DeductionEndTime` 距今 | `CycleEndTime` 距今 |
-   * |---|---|---|
-   * | WorkBuddy「Bonus Pack」 | 9 天 | 9 天 |
-   * | WorkBuddy「Free Plan Subscription」 | **3008 天** | 2 天 |
-   * | CodeBuddy「拉新权益包 / 国内运营裂变包」 | 17～208 天 | 同左或更长 |
-   * | CodeBuddy「个人体验版」 | 3008 天 | 已到期 |
-   *
-   * ⇒ 判「会不会近期作废」**只能用本字段**：套餐（订阅）包的周期虽短，
-   * 扣费截止却在 8 年后，取 `CycleEndTime` 会把每月刷新的套餐误判成快作废。
+   * 它只在包**真正失效之后**由服务端回填（此时 `Status` 已变 3、余额归零）；
+   * 而本字段在包还有效时就有值。
    *
    * ⚠️ 可选字段：其余 provider 的余额解析器（loomy / qoder / trae / …）不产出它，
    * 依赖方必须把 `undefined` 当作「到期时间未知」而不是「已过期」。
    */
   deductionEndTime?: number
+  /**
+   * ★ 上游原始的 **`DeductionEndTime` = 账户订阅期**（毫秒）。
+   *
+   * 只在它与 {@link deductionEndTime}（真实作废时刻）**不同**时产出 ——
+   * 例如 CodeBuddy 个人体验版：订阅期 8 年、真实作废 0.4 天后。
+   *
+   * ⚠️ **不要拿它算分档**：8 年的订阅期会让即将作废的额度被判成「长期」，
+   *   那正是 2026-11-30 修掉的那个缺陷。它的用途只有「展示订阅何时到期」。
+   */
+  subscriptionEndsAt?: number
   /**
    * 本包中**即将到期**的额度（可选；`undefined` = 上游未按包下发该口径）。
    *
@@ -796,12 +812,78 @@ function parseCreditPackage(entry: Record<string, unknown>): CreditPackage {
   const expiredTime = readString(entry, 'ExpiredTime')
   // 扣费截止时间（毫秒）。0 / 缺失 = 服务端未下发，按「未知」处理而非「已过期」。
   const deductionEndTime = readNumber(entry, 'DeductionEndTime')
-  // 失效判定：Status 显式为已过期，或存在已过去的 ExpiredTime，
-  // 或扣费截止已过（实测有效包的该字段都在未来，故这条只会捞出真正作废的包）。
+  /**
+   * ★★★ **本周期结束时刻 = 这批额度的真实作废时刻**（2026-11-30 修）。
+   *
+   * ## 缺陷（用户实测，网页后台与接口数据双向对账）
+   *
+   * CodeBuddy「个人体验版」500 分的包，接口同时下发两个日期：
+   *
+   * | 字段 | 值 | 语义 |
+   * |---|---|---|
+   * | `DeductionEndTime` | **2035-01-14**（2967 天后）| **账户订阅期**（8 年）|
+   * | `CycleEndTime` | **2026-11-30 23:59:59**（0.4 天后）| **本周期结束 = 额度作废** |
+   *
+   * 而网页后台明确写「下次刷新时间：2026/12/01 00:00:00」，且下方注明
+   * 「**加购积分不随月度周期清零**，仅受自身有效期约束」
+   * ⇒ 反证：**基础（套餐）积分随月度周期清零**。
+   *
+   * 旧实现只认 `DeductionEndTime` ⇒ 把这 472 分判成「长期」⇒
+   * 用户看到「长期 3990 · 短期 100 · 临期 48.76」，**漏掉了即将作废的一大笔**，
+   * 而那正是「临期」桶存在的唯一目的。
+   *
+   * ## 为什么 `CycleEndTime` 可信（实测 456 个 active 包，零反例）
+   *
+   * | 检查 | 结果 |
+   * |---|---|
+   * | `cycleEndTime` 在未来的 active 包 | **456** |
+   * | `cycleEndTime` 已过去但包仍 active | **0** ← 无「过期还能用」的形态 |
+   * | `cycleEndTime` 缺失 | **0** |
+   *
+   * ## ⚠️ 与旧注释的冲突（如实登记，旧结论已被实测推翻）
+   *
+   * `credit-expiry.js` 与 `CreditPackage.deductionEndTime` 曾写着
+   * 「不要读 `cycleEndTime`，套餐是月度值，会把长期积分误判成快到期」。
+   * 那个判断建立在「`CycleEndTime` 只是计费周期、到期由 `DeductionEndTime` 说了算」
+   * 的前提上；**本渲染实测证明前提不成立** —— 周期结束那一刻额度就清零。
+   *
+   * ## 取值优先级
+   *
+   * `CycleEndTime`（有则用）→ `DeductionEndTime`（回落）。
+   *
+   * ⚠️ **不能取两者的 min**：`DeductionEndTime` 在「裂变包」上与
+   * `CycleEndTime` 完全一致（实测 445 个包），取 min 与取 CycleEndTime 等价；
+   * 但在订阅期短于周期的假想形态下，min 会把「订阅到期」当成「额度到期」，
+   * 而两者的处置方式不同（前者是账号不可用，后者是额度作废）。
+   * ⇒ 明确地「周期优先」比 min 更贴合语义。
+   */
+  const cycleEndText = readString(entry, 'CycleEndTime')
+  const cycleEndMs = cycleEndText.length > 0 ? Date.parse(cycleEndText.replace(' ', 'T')) : Number.NaN
+  /**
+   * ★ **形态闸门**：只接受「看起来像日期」的字符串。
+   *
+   * ## 为什么必须有（实测踩到）
+   *
+   * `Date.parse('9999')` **返回合法值**（9999-01-01），`Date.parse('9999-12-31')`
+   * 同样合法。上游若是把哨兵值/版本号之类的裸串写进 `CycleEndTime`，
+   * 会得到一个荒谬的「9999 年到期」⇒ 那笔额度被判成「长期/永久」，
+   * 而它其实可能早就该分档了。
+   *
+   * 判据：必须含 `-`（日期分隔符）且解析结果落在合理区间（1970 ~ 2100）。
+   * 后者防的是「9999 年」这类哨兵 —— 真实积分不可能 75 年后才到期。
+   */
+  const cycleEndLooksLikeDate = cycleEndText.includes('-')
+    && Number.isFinite(cycleEndMs)
+    && cycleEndMs > 0
+    && cycleEndMs < Date.UTC(2100, 0, 1)
+  const cycleEndTime = cycleEndLooksLikeDate ? cycleEndMs : undefined
+  /** ★ 分档/展示都用这个：周期结束优先，回落扣费截止。 */
+  const expiresAt = cycleEndTime ?? deductionEndTime
+  // 失效判定：Status 显式为已过期，或存在已过去的 ExpiredTime，或真实到期时刻已过。
   const expiredAt = expiredTime.length > 0 ? Date.parse(expiredTime.replace(' ', 'T')) : Number.NaN
   const active = status !== PACKAGE_STATUS_EXPIRED
     && !(Number.isFinite(expiredAt) && Date.now() >= expiredAt)
-    && !(deductionEndTime > 0 && Date.now() >= deductionEndTime)
+    && !(expiresAt > 0 && Date.now() >= expiresAt)
   return {
     name,
     unit,
@@ -810,9 +892,18 @@ function parseCreditPackage(entry: Record<string, unknown>): CreditPackage {
     used: readPreciseNumber(entry, 'CycleCapacityUsed'),
     active,
     cycleStartTime: readString(entry, 'CycleStartTime'),
-    cycleEndTime: readString(entry, 'CycleEndTime'),
+    cycleEndTime: cycleEndText,
     expiredTime,
-    ...deductionEndTime > 0 ? { deductionEndTime } : {},
+    /**
+     * ⚠️ 这个字段现在装的是**真实作废时刻**（周期结束优先），不再是原始
+     * `DeductionEndTime`。原始订阅期值仍保留在下面那个可选的
+     * `subscriptionEndsAt` 里，供「订阅到期」这类判断使用。
+     */
+    ...expiresAt > 0 ? { deductionEndTime: expiresAt } : {},
+    /** ★ 原始 `DeductionEndTime`（账户订阅期；与额度作废不是一回事）。 */
+    ...deductionEndTime > 0 && deductionEndTime !== expiresAt
+      ? { subscriptionEndsAt: deductionEndTime }
+      : {},
   }
 }
 

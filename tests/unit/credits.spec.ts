@@ -196,6 +196,34 @@ describe('积分签到模块', () => {
  * 与 IDE 顶部 "Credits Balance 347.87" 一致。
  */
 describe('积分余额查询', () => {
+  /**
+   * ★ 2026-11-30：周期日期改为**相对当前时间动态生成**。
+   *
+   * ## 为什么（真实回归）
+   *
+   * 原 fixture 写死了 `CycleEndTime: '2026-09-28 10:05:56'`（那份报文是 9 月抓的）。
+   * 而 2026-11-30 起 `CycleEndTime` 成了**到期时刻的权威来源**
+   *（见 `src/credits.ts` 的 `parseCreditPackage`）⇒ 这两个包在断言那一刻
+   * 「周期已结束」⇒ 被判 `active: false` ⇒ 总额从 347.87 变成 0，两条用例变红。
+   *
+   * ⚠️ **这不是代码缺陷，是 fixture 里的绝对日期腐坏**（本仓已复发多次的同型问题）。
+   * ⇒ 改成「相对 now 的偏移」，让用例在任何日期都表达同一语义：
+   *   - Bonus Pack：周期还剩 14 天（在 15 天窗口内 ⇒ 仍算有效）
+   *   - Free Plan：周期还剩 30 天
+   *
+   * ⚠️ 同时保留**原始报文的相对间隔**（14 天 / 30 天），金额与包数一格未动 ——
+   * 这两条用例要钉的是「本周期口径」而不是具体日期。
+   */
+  const DAY = 86_400_000
+  const NOW = Date.now()
+  /** 把「距现在 N 天」格式化成上游那种 `YYYY-MM-DD HH:mm:ss` 本地串。 */
+  const plusDays = (days: number): string => {
+    const d = new Date(NOW + days * DAY)
+    const p = (n: number): string => String(n).padStart(2, '0')
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} `
+      + `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+  }
+
   const REAL_BALANCE_RESPONSE = {
     code: 0,
     msg: 'OK',
@@ -223,8 +251,9 @@ describe('积分余额查询', () => {
               CycleCapacityUsedPrecise: '2.13',
               Status: 0,
               ExpiredTime: '',
-              CycleStartTime: '2026-09-14 10:05:57',
-              CycleEndTime: '2026-09-28 10:05:56',
+              /** 周期还剩 14 天（原始报文是 09-14 → 09-28）。 */
+              CycleStartTime: plusDays(-14),
+              CycleEndTime: plusDays(14),
             },
             {
               PackageName: 'Free Plan Subscription',
@@ -239,8 +268,9 @@ describe('积分余额查询', () => {
               CycleCapacitySizePrecise: '100',
               Status: 0,
               ExpiredTime: '',
-              CycleStartTime: '2026-09-01 00:00:00',
-              CycleEndTime: '2026-09-30 23:59:59',
+              /** 周期还剩 30 天（原始报文是 09-01 → 09-30）。 */
+              CycleStartTime: plusDays(-30),
+              CycleEndTime: plusDays(30),
             },
           ],
         },
@@ -266,7 +296,12 @@ describe('积分余额查询', () => {
     expect(balance!.packages[1]).toMatchObject({
       name: 'Free Plan Subscription', remaining: 100, total: 100, used: 0, active: true,
     })
-    expect(balance!.packages[0].cycleEndTime).toBe('2026-09-28 10:05:56')
+    /**
+     * ⚠️ 不再断言**具体日期**（fixture 已改成相对时间，见 `plusDays` 的注释）。
+     * 改为断言「`cycleEndTime` 原样透传了上游那个串」——
+     * 这才是本用例真正要守的东西（解析层不改写上游字段）。
+     */
+    expect(balance!.packages[0].cycleEndTime).toBe(REAL_BALANCE_RESPONSE.data.Response.Data.Accounts[0].CycleEndTime)
   })
 
   it('总额与 IDE 的 Credits Balance 一致（347.87）', async () => {
