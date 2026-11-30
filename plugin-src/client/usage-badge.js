@@ -1731,7 +1731,41 @@ function UsageBadgeActive(props) {
    *
    * ⚠️ `modelInfo === null`（快照未就绪）⇒ 整块不渲染。
    */
-  const isSubagentBadge = rotationState !== null && rotationState.selectedAccountName !== null
+  /**
+   * ├── 2026-11-30 修复：**模型段不得依赖账号名**
+   *
+   * ## 缺陷（用户截图实测）
+   *
+   * 旧写法：
+   *
+   * ```js
+   * const isSubagentBadge = rotationState !== null && rotationState.selectedAccountName !== null
+   * const modelPill = isSubagentBadge && modelInfo !== null ? (…) : null
+   * ```
+   *
+   * ⇒ `selectedAccountName` 为 null 时，**模型段整块消失**，尽管模型信息明明有。
+   *
+   * `selectedAccountName` 为 null 的三种情况里，有两种是**子代理但还没数据**：
+   * 1. 主代理（本不该显示 —— 宿主已有模型选择器）；
+   * 2. **子代理首轮还没写起点**；
+   * 3. 子代理首轮还没登记分配记录。
+   *
+   * ⇒ 2 / 3 时用户看到「积分胶囊只剩渠道名」，模型和强度都没了（正是本次报障）。
+   *
+   * ## 修法
+   *
+   * 服务端新下发独立的 `isSubagentSession`，模型段用它判 ——
+   * 与「有没有账号名」彻底分开。
+   *
+   * ⚠️ 兼容老服务端（`isSubagentSession === undefined`）⇒ 回落旧判据，
+   *    保证升级过程中不出现「主代理页面突然多出模型段」。
+   */
+  const isSubagentBadge = rotationState === null
+    ? false
+    : rotationState.isSubagentSession === undefined
+      /** 老服务端：回落旧判据（逐字节兼容）。 */
+      ? rotationState.selectedAccountName !== null
+      : rotationState.isSubagentSession === true
   const modelPill = isSubagentBadge && modelInfo !== null
     ? React.createElement('span', {
       key: 'model',

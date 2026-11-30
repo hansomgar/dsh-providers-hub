@@ -8633,6 +8633,30 @@ function registerJetHubEndpoints(
             selectedPosition,
             ...(modelDisplayName === undefined ? {} : { modelName: modelDisplayName }),
             ...(selectedAccountName === undefined ? {} : { selectedAccountName }),
+            /**
+             * ├── 2026-11-30 新增：**本会话是不是子代理**（独立标志）。
+             *
+             * ## 为什么必须独立于 `selectedAccountName`
+             *
+             * 客户端曾用 `selectedAccountName !== null` 判「是否子代理」，
+             * 并**同时**用它当「模型段要不要渲染」的条件：
+             *
+             * ```js
+             * // usage-badge.js（旧）
+             * const isSubagentBadge = rotationState !== null && rotationState.selectedAccountName !== null
+             * const modelPill = isSubagentBadge && modelInfo !== null ? (…) : null
+             * ```
+             *
+             * ⇒ 账号名缺失时，**模型段整块消失**（用户截图实测：三个症状同时出现）。
+             *
+             * 而 `selectedAccountName` 为 `undefined` 有三种情况：
+             * 1. 主代理（本就不该显示）；
+             * 2. **子代理首轮还没写起点**（`selectedId === null`）；
+             * 3. 子代理首轮还没登记分配记录。
+             *
+             * ⇒ 2 / 3 时**模型信息明明有**，却因为耦合被一起跳过。这条新字段把它们分开。
+             */
+            isSubagentSession: isSubagentSessionForBadge,
             locked,
             /**
              * ★ **起点选定时的档位快照**（S6，2026-11-20）。

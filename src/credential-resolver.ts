@@ -771,6 +771,51 @@ export function createCredentialResolver<TCredential>(
      */
     const firstFree = plan?.kind === 'buddy' ? await plan.isFreeModel(modelId) : false
 
+    /**
+     * ├── 2026-11-30 修复 **「首轮不写起点」**
+     *
+     * ## 缺陷（用户实测：子代理只跑 1 步时，三个症状同时出现）
+     *
+     * ```
+     * 子代理只发 1 次请求（steps = 1）：
+     *   ① 不切换起点   ② 积分胶囊不显示账号
+     *   ③ 不显示模型和强度（连带：模型段的渲染条件依赖账号名）
+     * ```
+     *
+     * ## 根因：**判定发生在登记之前**
+     *
+     * 本函数里两段的执行顺序是：
+     *
+     * | 行 | 做什么 |
+     * |---|---|
+     * | 本处（`shouldDecideSubagentStartOnFirstUse`）| **判定**「该不该算起点」，其中一条是 `hasAssignment` |
+     * | 下方 `registerSubagentStartIfNeeded` | 才**登记**分配记录 |
+     *
+     * ⇒ 首轮请求时分配表里还没有自己 ⇒ `hasAssignment === false` ⇒ 判定为 false
+     * ⇒ **起点不写**。等第二发请求时，登记早已完成 ⇒ 才生效。
+     *
+     * ⇒ 只有**发了 ≥2 次请求**的子代理才会写入起点。
+     *   实测 21 个子代理：`steps = 1` 的 8 个全部没有起点，`steps ≥ 2` 的全部有。
+     *
+     * ## 修法：**判定之前先把登记做掉**
+     *
+     * 登记是幂等的（`recordSubagentStart` 内部保留原 slot），
+     * 且它只对「确实是子代理」的会话生效（`shouldRegisterSubagentStart` 判三条）。
+     * ⇒ 提前调一次不会产生副作用，只是让 `hasAssignment` 在本轮就可见。
+     *
+     * ⚠️ 下方原有的那次登记**保留**（不放走）：它对「不满足本块前置条件」
+     *   （免费模型 / 已写过起点）的路径仍是唯一登记点。两次调用幂等。
+     */
+    if (sessionId !== undefined && sessionId.length > 0) {
+      registerSubagentStartIfNeeded({
+        pool: deps.pool,
+        providerId,
+        sessionId,
+        parentSessionId: parentOfSession(sessionId),
+        setting: deps.pool.subagentRotationFor?.(providerId),
+      })
+    }
+
     if (firstFree !== true && shouldDecideSubagentStartOnFirstUse({
       sessionId,
       setting: deps.pool.subagentRotationFor?.(providerId),
