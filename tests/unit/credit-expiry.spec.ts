@@ -171,6 +171,22 @@ function expectSplit(
     expiring: legacy.expiring,
     imminent,
     shortTerm,
+    /**
+     * ★ 一档 / 二档子量（2026-11-30）。
+     *
+     * ⚠️ 本辅助函数是 `splitCreditsByExpiry` 返回形状的**契约镜像** ——
+     * 函数加键就必须在这里加，否则 `toEqual` 逐键比对当场红
+     *（这正是 `deeply equal` 报「…(15) vs …(9)」的原因）。
+     *
+     * 本文件所有用例都**不传 `floors`** ⇒ 三个 floor 都是 0
+     * ⇒ 全部落「一档」、二档恒 0（零回归语义）。
+     */
+    imminentOne: imminent,
+    imminentTwo: 0,
+    expiringOne: shortTerm,
+    expiringTwo: 0,
+    longTermOne: legacy.longTerm,
+    longTermTwo: 0,
     ...legacy.expired === undefined ? {} : { expired: legacy.expired },
     longTerm: legacy.longTerm,
     permanent: legacy.permanent,
@@ -383,7 +399,7 @@ describe('splitCreditsByExpiry（前端三档分桶）', () => {
     const parts = expirySplitParts(split, (v) => String(v), NOW)
     const shortPart = parts.find((p) => p.key === 'shortTerm')
     // ★ 数字用总额（合计守恒）；倒计时只说明最早那批什么时候到。
-    expect(shortPart?.text).toBe('短期 20856')
+    expect(shortPart?.text).toBe('短 20856')
     expect(shortPart?.countdown, '日期提示只指向最早那批')
       .toBe(`最早 ${formatMonthDay(NOW + 5 * DAY, NOW)}到期`)
     // 临期段不存在（本夹具没有 5 天内的批次）
@@ -687,7 +703,7 @@ describe('与后端 splitBuddyCreditsByExpiry 对账', () => {
         { imminent: 500, earliestImminentAt: base + 1 * DAY, earliestImminentAmount: 500 },
       ))
     expect(formatExpirySplitLine(splitCreditsByExpiry(traePackages, WINDOW_DAYS, base, IMMINENT_DAYS), v => String(v)))
-      .toBe('长期 450 · 临期 500')
+      .toBe('长 450 · 临 500')
     // 与后端同规则（TRAE 复用 buddy 的分桶判据，不存在第二套标准）——
     // 前端三档归约成后端两档后必须逐分不差。
     const frontend = splitCreditsByExpiry(traePackages, WINDOW_DAYS, base, IMMINENT_DAYS)
@@ -885,11 +901,11 @@ describe('formatExpirySplitLine（卡片那一行）', () => {
    */
   it('永久在前、长期居中、临期在后', () => {
     expect(formatExpirySplitLine({ permanent: 3852, longTerm: 3753, expiring: 100 }, format))
-      .toBe('永久 3852 · 长期 3753 · 临期 100')
+      .toBe('永久 3852 · 长 3753 · 临 100')
     expect(formatExpirySplitLine({ permanent: 0, longTerm: 100.5, expiring: 250 }, format))
-      .toBe('长期 100.50 · 临期 250')
+      .toBe('长 100.50 · 临 250')
     expect(formatExpirySplitLine({ permanent: 0, longTerm: 0, expiring: 74.61 }, format))
-      .toBe('临期 74.61')
+      .toBe('临 74.61')
   })
 
   it('分类不可用时返回 null（调用方据此不渲染）', () => {
@@ -1051,15 +1067,15 @@ describe('expirySplitParts（三档带色分段）', () => {
     )
     expect(parts).toEqual([
       { key: 'permanent', amount: 3852, text: '永久 3852', tone: 'ok' },
-      { key: 'longTerm', amount: 3753, text: '长期 3753', tone: 'okSoft' },
+      { key: 'longTerm', amount: 3753, text: '长 3753', tone: 'okSoft' },
       // ⚠️ 2026-11-18：longTerm/shortTerm 新增 earliestAt / earliestIn（供弹窗 tooltip
       //    写「还有 N 天」）。两者只在**有确切时刻**时出现。
       {
-        key: 'shortTerm', amount: 200, text: '短期 200', tone: 'warn',
+        key: 'shortTerm', amount: 200, text: '短 200', tone: 'warn',
         countdown: `最早 ${formatMonthDay(NOW_MS + 10 * DAY, NOW_MS)}到期`,
         earliestAt: NOW_MS + 10 * DAY, earliestIn: 10 * DAY,
       },
-      { key: 'expiring', amount: 100, text: '临期 100', tone: 'error', countdown: '2 天 0 小时' },
+      { key: 'expiring', amount: 100, text: '临 100', tone: 'error', countdown: '2 天 0 小时' },
     ])
   })
 
@@ -1072,8 +1088,8 @@ describe('expirySplitParts（三档带色分段）', () => {
     )
     expect(parts).toEqual([
       { key: 'permanent', amount: 3852, text: '永久 3852', tone: 'ok' },
-      { key: 'longTerm', amount: 3753, text: '长期 3753', tone: 'okSoft' },
-      { key: 'expiring', amount: 100, text: '临期 100', tone: 'error', countdown: '2 天 0 小时' },
+      { key: 'longTerm', amount: 3753, text: '长 3753', tone: 'okSoft' },
+      { key: 'expiring', amount: 100, text: '临 100', tone: 'error', countdown: '2 天 0 小时' },
     ])
   })
 
@@ -1084,7 +1100,7 @@ describe('expirySplitParts（三档带色分段）', () => {
       NOW_MS,
     )
     expect(parts).toEqual([
-      { key: 'expiring', amount: 50, text: '临期 50', tone: 'error', countdown: '5 小时 20 分钟' },
+      { key: 'expiring', amount: 50, text: '临 50', tone: 'error', countdown: '5 小时 20 分钟' },
     ])
   })
 
@@ -1105,16 +1121,16 @@ describe('expirySplitParts（三档带色分段）', () => {
    */
   it('最早作废时刻缺失/已过期时不给倒计时', () => {
     expect(expirySplitParts({ permanent: 0, longTerm: 0, expiring: 50, earliestExpiringAt: null }, format, NOW_MS))
-      .toEqual([{ key: 'expiring', amount: 50, text: '临期 50', tone: 'error' }])
+      .toEqual([{ key: 'expiring', amount: 50, text: '临 50', tone: 'error' }])
     expect(expirySplitParts({ permanent: 0, longTerm: 0, expiring: 50, earliestExpiringAt: NOW_MS - DAY }, format, NOW_MS))
-      .toEqual([{ key: 'expiring', amount: 50, text: '临期 50', tone: 'error' }])
+      .toEqual([{ key: 'expiring', amount: 50, text: '临 50', tone: 'error' }])
   })
 
   /**
    * ## ★★ 三档合计必须恒等于 `total`（2026-10-21 用户报障）
    *
    * 用户报障截图（CodeArts 账号卡片）原文：
-   * `积分 25500  永久 22000 · 临期 500（5 天 20 小时）`
+   * `积分 25500  永久 22000 · 临 500（5 天 20 小时）`
    * ⇒ `22000 + 500 = 22500 ≠ 25500`，**差的 3000 在任何地方都没出现**。
    *
    * 根因：本函数曾用 `earliestExpiringAmount`（只统计**带 `deductionEndTime`
@@ -1158,7 +1174,7 @@ describe('expirySplitParts（三档带色分段）', () => {
       expect(visible, '★ 卡片可见数字合计必须等于 total，否则用户一加就发现少了')
         .toBe(25500)
       // 三档后这 3500 归「短期」段（临期段为空）。
-      expect(parts.find((p) => p.key === 'shortTerm')?.text).toBe('短期 3500')
+      expect(parts.find((p) => p.key === 'shortTerm')?.text).toBe('短 3500')
       expect(parts.find((p) => p.key === 'expiring')).toBeUndefined()
     })
 
@@ -1190,7 +1206,7 @@ describe('expirySplitParts（三档带色分段）', () => {
       expect(split!.shortTerm).toBe(3000)
       const parts = expirySplitParts(split, format, NOW)
       const expiring = parts.find((p) => p.key === 'expiring')
-      expect(expiring?.text).toBe('临期 500')
+      expect(expiring?.text).toBe('临 500')
       // 倒计时覆盖全部临期（只有那一批有日期）⇒ 不加「其中」
       expect(expiring?.countdown).toBe('3 天 0 小时')
       // 守恒照旧
@@ -1205,7 +1221,7 @@ describe('expirySplitParts（三档带色分段）', () => {
         NOW_MS,
       )
       expect(parts).toEqual([
-        { key: 'expiring', amount: 500, text: '临期 500',
+        { key: 'expiring', amount: 500, text: '临 500',
           tone: 'error',
           countdown: '3 天 0 小时',
           /**
@@ -1226,7 +1242,7 @@ describe('expirySplitParts（三档带色分段）', () => {
       )
       expect(parts).toEqual([
         { key: 'permanent', amount: 22000, text: '永久 22000', tone: 'ok' },
-        { key: 'expiring', amount: 3000, text: '临期 3000', tone: 'error' },
+        { key: 'expiring', amount: 3000, text: '临 3000', tone: 'error' },
       ])
     })
 
@@ -1242,7 +1258,7 @@ describe('expirySplitParts（三档带色分段）', () => {
         NOW_MS,
       )
       const expiring = parts.find((p) => p.key === 'expiring')
-      expect(expiring?.text, '数字仍带千分位').toBe('临期 3,500')
+      expect(expiring?.text, '数字仍带千分位').toBe('临 3,500')
       expect(expiring?.countdown, '★ 千分位不许把「其中」限定弄丢')
         .toBe('其中 500 于 3 天 0 小时后到期')
     })
@@ -1262,9 +1278,9 @@ describe('expirySplitParts（三档带色分段）', () => {
        * 故字符串版应显示「短期 3500」，分段版同段。
        * 两条必须一致（同一数据的两种呈现，本用例的全部价值）。
        */
-      expect(formatExpirySplitLine(split, format), '字符串版用该段总额').toBe('永久 22000 · 短期 3500')
+      expect(formatExpirySplitLine(split, format), '字符串版用该段总额').toBe('永久 22000 · 短 3500')
       expect(expirySplitParts(split, format, NOW).find((p) => p.key === 'shortTerm')?.text)
-        .toBe('短期 3500')
+        .toBe('短 3500')
     })
 
     /**
@@ -1282,7 +1298,7 @@ describe('expirySplitParts（三档带色分段）', () => {
         NOW_MS,
       )
       // 无倒计时可给 ⇒ 只给金额，且**不许**留「其中 …于」的空壳
-      expect(parts).toEqual([{ key: 'expiring', amount: 3500, text: '临期 3500', tone: 'error' }])
+      expect(parts).toEqual([{ key: 'expiring', amount: 3500, text: '临 3500', tone: 'error' }])
     })
   })
 })
@@ -1357,7 +1373,7 @@ describe('formatPoolSplitLine（当日池单独显示）', () => {
       pkg({ name: '充值积分', remaining: 2000 }),
     ]
     // 其余池求和：100 + 2000 = 2100
-    expect(formatPoolSplitLine(packages, format, '长期')).toBe('长期 2100 · 每日 500')
+    expect(formatPoolSplitLine(packages, format, '长')).toBe('长 2100 · 每日 500')
   })
 
   it('没有当日池时返回 null（调用方据此不渲染，退回到期分桶）', () => {
@@ -1379,7 +1395,7 @@ describe('formatPoolSplitLine（当日池单独显示）', () => {
       pkg({ name: '奖励积分', remaining: 100 }),
       pkg({ name: '充值积分', remaining: 999, active: false }),
     ]
-    expect(formatPoolSplitLine(packages, format, '长期')).toBe('长期 100 · 每日 500')
+    expect(formatPoolSplitLine(packages, format, '长')).toBe('长 100 · 每日 500')
   })
 })
 
@@ -1398,7 +1414,7 @@ describe('formatPoolSplitLine（当日池单独显示）', () => {
  * ⇒ 新增本函数，**逐池按服务端下发的名字列出**。
  *
  * ⚠️ **刻意不改 `formatPoolSplitLine`**：它的输出是既有契约
- * （`'长期 2100 · 每日 500'` / `'永久 15000 · 每日 4992'`，见上面那组用例），
+ * （`'长 2100 · 每日 500'` / `'永久 15000 · 每日 4992'`，见上面那组用例），
  * 而 loomy / raccoon 走的就是它 —— 改它等于同时改两家已验收的显示。
  */
 describe('formatNamedPoolLine（逐命名池全列，Accio）', () => {

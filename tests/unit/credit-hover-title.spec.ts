@@ -190,8 +190,8 @@ describe('★★ hover 全文：必须是数字，不是名词解释', () => {
     const firstBlock = title.split('\n\n')[0]!
     expect(firstBlock, '第一段缺主数值').toContain('2870.57')
     expect(firstBlock, '第一段缺永久分桶').toMatch(/永久/)
-    expect(firstBlock, '第一段缺长期分桶').toMatch(/长期/)
-    expect(firstBlock, '第一段缺临期分桶').toMatch(/临期/)
+    expect(firstBlock, '第一段缺长期分桶').toMatch(/长 /)
+    expect(firstBlock, '第一段缺临期分桶').toMatch(/临 /)
     expect(firstBlock, '第一段缺独立池').toMatch(/专属/)
   })
 
@@ -231,9 +231,9 @@ describe('★★ hover 全文：必须是数字，不是名词解释', () => {
     expect(expiringLine, '临期定义必须独立成行（且以「临期 =」开头）').toBeDefined()
     // 反向钉子：同一行里不许再出现另一档的定义（那是「用分号拼成一段」的形态）。
     expect(permanentLine, '永久那一行里混进了长期定义 ⇒ 没有真正分行')
-      .not.toContain('长期 =')
+      .not.toContain('长 =')
     expect(longTermLine, '长期那一行里混进了临期定义 ⇒ 没有真正分行')
-      .not.toContain('临期 =')
+      .not.toContain('临 =')
   })
 
   it('★★ 逐条成行用单换行，不是段落分隔（避免 tooltip 里多空行）', async () => {

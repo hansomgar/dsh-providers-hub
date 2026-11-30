@@ -55,14 +55,14 @@ describe('已作废额度（issue：面板「临期 7」但标签写「已过期
     const split = splitCreditsByExpiry([permPkg, farPkg, soonPkg, expiredPkg], 30, NOW)
     const parts = expirySplitParts(split, (v) => String(v), NOW)
     const byKey = Object.fromEntries(parts.map((p) => [p.key, p.text]))
-    expect(byKey.expiring).toBe('临期 300')
+    expect(byKey.expiring).toBe('临 300')
     expect(byKey.expired).toBe('已过期 7')
     // 四段合计 === total（守恒改成四段，用户照样能加平）
     expect(split.permanent + split.longTerm + split.expiring + split.expired).toBe(1807)
     // 且「临期」不再含那 7
     expect(split.expiring).toBe(300)
     expect(byKey.permanent).toBe('永久 1000')
-    expect(byKey.longTerm).toBe('长期 500')
+    expect(byKey.longTerm).toBe('长 500')
   })
 
   it('★ 没有已作废额度时**不出现** expired 键（不制造恒 0 噪音）', () => {
@@ -75,7 +75,7 @@ describe('已作废额度（issue：面板「临期 7」但标签写「已过期
   it('★ 纯文本行（tooltip 用）同样拆开', () => {
     const split = splitCreditsByExpiry([soonPkg, expiredPkg], 30, NOW)
     const line = formatExpirySplitLine(split, (v) => String(v))
-    expect(line).toBe('临期 300 · 已过期 7')
+    expect(line).toBe('临 300 · 已过期 7')
   })
 
   it('★ 全部作废 ⇒ 只剩「已过期」段（不显示空的「临期 0」）', () => {

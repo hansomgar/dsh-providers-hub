@@ -1666,7 +1666,7 @@ function formatPackageLine(pkg, windowDays, now, imminentDays) {
  * @param windowDays - 后端 `credits.balances` 回传的「临时积分」窗口（天）。
  *   有它才显示**临时 / 长期**两桶（CodeBuddy / WorkBuddy / TRAE / LobsterAI 带）。
  */
-function CreditBalanceRow({ balance, error, loading, windowDays, imminentDays, provider, actions }) {
+function CreditBalanceRow({ balance, error, loading, windowDays, imminentDays, floors, provider, actions }) {
   /**
    * 有 `actions`（重测 / 重置 / 停用 / 删除）时，这一行是**三列**网格：
    * `标签 | 余额 | 按钮`，按钮贴最右 —— 用户报障「底部那排按钮别单独占一行」。
@@ -1774,7 +1774,15 @@ function CreditBalanceRow({ balance, error, loading, windowDays, imminentDays, p
    * 数字本身也正是这些时刻才重拉，无需额外的常驻定时器。
    */
   const now = Date.now();
-  const split = splitCreditsByExpiry(all, windowDays, now, imminentDays);
+  /**
+   * ★★★ **`floors` 必须传进去**（2026-11-30 修）。
+   *
+   * 不传 ⇒ 卡片上的「临/短/长」按「> 0 就算一档」算 ⇒ 与按阈值选号的后端
+   * **分叉**：用户看到「临 70.96」，而实际它只值临期二档。
+   * 传了之后，`split` 会多出 `imminentTwo` / `expiringTwo` / `longTermTwo`，
+   * 展示层据此显示「临二 70.96」。
+   */
+  const split = splitCreditsByExpiry(all, windowDays, now, imminentDays, floors);
   /**
    * 「临期 / 短期」是否真的分了档。
    *
@@ -2170,7 +2178,15 @@ function AccountCard({ account, index, order, provider, onToggle, onDelete, onRe
   onOpenWebSession,
   // ⚠️ **本 fork 独有**（MonkeyCode 两站 / 百智云）：两个「改 Key」+ 一个「登录」。
   // 同为 props 存在性开关（而非 provider 硬判断），见各自按钮处注释。
-  onEditMonkeycodeKey, onEditBaizhiKey, onReadSession, onEditTodayCookie }) {
+  onEditMonkeycodeKey, onEditBaizhiKey, onReadSession, onEditTodayCookie,
+  /**
+   * ★★★ **三个积分阈值**（2026-11-30）。
+   *
+   * 透传给 `CreditBalanceRow` 的 `splitCreditsByExpiry` —— 不传 ⇒ 卡片上的
+   * 「临/短/长」按「> 0 就算一档」算，与按阈值选号的后端分叉
+   *（用户实测：卡片写「临 70.96」，而它其实只是临期二档）。
+   */
+  floors }) {
   /**
    * 「这个号还能不能用」的判据全部收在 `account-status.js`（纯函数，有单测）：
    * 那里区分了**逐模型限流**（会自己好）与**账号级封禁**（只能重新登录），
@@ -2618,6 +2634,8 @@ function AccountCard({ account, index, order, provider, onToggle, onDelete, onRe
             windowDays,
             // 「临期」子窗口天数 —— 与 `windowDays` 成对到达；缺席则面板退化成三段。
             imminentDays,
+            /** ★ 三个积分阈值（2026-11-30）：决定一档/二档的文案（`临二 70.96`）。 */
+            floors,
             // 池名分桶（loomy / raccoon）要按 provider 决定另一个池的标签。
             provider,
             // 操作按钮（重测 / 重置 / 停用 / 删除）挂在积分这一行的最右侧，
@@ -5391,6 +5409,21 @@ function ProviderPanel({
   /** 「临期」子窗口天数（后端 `imminentDays`）—— 与 `expiryWindowDays` 成对到达。 */
   const [imminentWindowDays, setImminentWindowDays] = React.useState(null);
   /**
+   * ★★★ **三个积分阈值**（2026-11-30）—— 决定「一档 / 二档」的边界。
+   *
+   * | 字段 | 判据 |
+   * |---|---|
+   * | `imminentFloor` | 临期剩余 `>=` 它 ⇒ 一档，`<` ⇒ 二档 |
+   * | `expiringFloor` | 短期同理 |
+   * | `longTermFloor` | 长期同理 |
+   *
+   * ⚠️ **不传进卡片 ⇒ 一档/二档分不出来**（用户实测：阈值 105 时
+   *   卡片写「临 70.96」，而实际它只是临期二档，后端早按二档选号了）。
+   * ⚠️ 与 `windowDays` / `imminentDays` **同批写入**（三处 write 点），
+   *   漏一处会让那一条路径的卡片退回「不分子档」且**零报错**。
+   */
+  const [expiryFloors, setExpiryFloors] = React.useState(null);
+  /**
    * 弹窗被拦截时展示给用户手动打开的登录链接。
    *
    * 保留它而不是直接失败：弹窗拦截取决于浏览器设置，用户手动点一下就能继续，
@@ -5887,9 +5920,15 @@ function ProviderPanel({
       setCredits(next);
       // 窗口天数随余额一起回来（buddy 系 + TRAE 带）——积分行据此分「临时 / 长期」。
       setExpiryWindowDays(res?.windowDays ?? null);
-        // ⚠️ 与 windowDays **成对**写入：漏这一行会让面板退化成三段（临期段消失），
-          //    且**不会有任何报错** —— 与当年漏传 `windowDays` 的症状同型。
-          setImminentWindowDays(res?.imminentDays ?? null);
+      // ⚠️ 与 windowDays **成对**写入：漏这一行会让面板退化成三段（临期段消失），
+      //    且**不会有任何报错** —— 与当年漏传 `windowDays` 的症状同型。
+      setImminentWindowDays(res?.imminentDays ?? null);
+      /** ★ 三个阈值（2026-11-30）：与窗口天数同批写，漏则卡片不显示「临二」。 */
+      setExpiryFloors(res ? {
+        imminentFloor: res.imminentFloor,
+        expiringFloor: res.expiringFloor,
+        longTermFloor: res.longTermFloor,
+      } : null);
       // ⚠️ 补读必须走 `quiet` 变体：普通 `loadAccounts` 首行是
       // `setPhase('loading')`，那会把整块列表切成「正在读取账号列表…」，
       // 自愈成功那一刻用户会看到列表闪一下（本函数只是顺带同步有效期，
@@ -6210,6 +6249,15 @@ function ProviderPanel({
         // ⚠️ 与 windowDays **成对**写入：漏这一行会让面板退化成三段（临期段消失），
           //    且**不会有任何报错** —— 与当年漏传 `windowDays` 的症状同型。
           setImminentWindowDays(res?.imminentDays ?? null);
+      /**
+       * ★ 三个阈值与窗口天数**同批写入**（2026-11-30）。
+       * ⚠️ 漏这一行 ⇒ 该路径的卡片不分子档、且**零报错**（同 windowDays 历史坑）。
+       */
+      setExpiryFloors(res === null || res === undefined ? null : {
+        imminentFloor: res.imminentFloor,
+        expiringFloor: res.expiringFloor,
+        longTermFloor: res.longTermFloor,
+      });
       } catch (caught) {
         // 读失败不阻塞面板：保持「解锁」这一保守默认值（与后端缺省一致）。
         console.error('[jet-hub] load permanent lock failed:', caught);
@@ -6254,6 +6302,15 @@ function ProviderPanel({
         // ⚠️ 与 windowDays **成对**写入：漏这一行会让面板退化成三段（临期段消失），
           //    且**不会有任何报错** —— 与当年漏传 `windowDays` 的症状同型。
           setImminentWindowDays(res?.imminentDays ?? null);
+      /**
+       * ★ 三个阈值与窗口天数**同批写入**（2026-11-30）。
+       * ⚠️ 漏这一行 ⇒ 该路径的卡片不分子档、且**零报错**（同 windowDays 历史坑）。
+       */
+      setExpiryFloors(res === null || res === undefined ? null : {
+        imminentFloor: res.imminentFloor,
+        expiringFloor: res.expiringFloor,
+        longTermFloor: res.longTermFloor,
+      });
       setLockNotice({
         tone: 'ok',
         text: next ? lockCopy.lockedNotice : lockCopy.unlockedNotice,
@@ -9155,6 +9212,8 @@ function ProviderPanel({
                 // 「临时 / 长期」分桶的窗口天数（buddy 系 + TRAE + LobsterAI 才有值）。
                 windowDays: expiryWindowDays,
                 imminentDays: imminentWindowDays,
+                /** ★ 三个积分阈值（2026-11-30）：决定卡片显示「临 100」还是「临二 70.96」。 */
+                floors: expiryFloors,
                 // 卡片级「重测 / 重置」：只对会返回限流错误的 provider 渲染。
                 showRateLimitActions: supportsRateLimit(provider),
                 onToggle: toggleAccount,

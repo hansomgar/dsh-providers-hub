@@ -519,7 +519,7 @@ import {
 } from './badge-preferences.js'
 import { createReasoningPreferenceStore } from './reasoning-preferences.js'
 import { createLoginPreferenceStore } from './login-preferences.js'
-import { createUsageBadge, type BadgeRpcResult } from './usage-badge.js'
+import { badgeWindowFieldsOf, createUsageBadge, type BadgeRpcResult } from './usage-badge.js'
 import { createAutoCheckin, createAutoCheckinStore } from './auto-checkin.js'
 
 /** Jet Hub RPC API 路径 */
@@ -4833,9 +4833,57 @@ function registerJetHubEndpoints(
          */
         const result = raw as BadgeRpcResult<RpcCreditsBalancesResponse>
         if (result.ok === true && result.value !== null && typeof result.value === 'object') {
+          /**
+           * ★★★ **窗口天数 + 三个积分阈值也在这里统一补**（2026-11-30 修）。
+           *
+           * ## 缺陷（用户实测：弹窗顺序与真实选号分叉）
+           *
+           * 阈值 `imminentFloor: 105` 时：
+           * - 后端正确把「临期 70.96」判成**临期二档**（选号对了）；
+           * - 但弹窗列表仍把它排第 1 位（因为它按「> 0 就算一档」算）。
+           *
+           * 根因：`credits.balances` 有**六个返回分支**，只有走 `usesWindow`
+           * 的才带 floor，其余（opencode / 无账号 / 各特例）**一律不带**
+           * ⇒ 弹窗拿到的 `imminentFloor` 是 `undefined` ⇒ 客户端回落 0。
+           *
+           * ## 为什么补在这一层
+           *
+           * 与 `locked` **完全相同**的理由（见上方长注释）：六个分支分散、
+           * 形态各异（`satisfies` / 裸对象 / 空数组早退），逐处加必然漏。
+           * 而本函数是徽标读数的**唯一入口** ⇒ 包一层覆盖全部路径。
+           *
+           * ⚠️ 用 `??` 而不是直接覆盖：**分支已经给了值就尊重它**
+           *   （有的分支按 per-provider 现算，可能与这里的默认读不同）。
+           * ⚠️ `0` 是合法值（显式关闭阈值），`??` 正确地只跳过 `undefined`
+           *   —— 这正是不能用 `||` 的原因。
+           */
+          /**
+           * ⚠️ **只对「按到期时间分桶」的渠道注入**（`usesExpiryWindow`）。
+           *
+           * 这是 `credits-runtime-parity.spec.ts` 明令的约束：
+           * > opencode 不该回传 windowDays（它没有按到期时间分桶的概念）
+           *
+           * ⇒ 无脑统一注入会把 opencode 变成「按到期分桶」，那是**改变语义**，
+           *   不是补漏。故这里必须与 `credits.balances` 主出口用**同一判据**
+           *   （`descriptorOf(provider)?.usesExpiryWindow === true`）。
+           */
+          const usesWindow = descriptorOf(provider)?.usesExpiryWindow === true
+          const w = usesWindow
+            ? resolveCreditWindow(provider, safeCreditWindowReader(pool))
+            : undefined
           return {
             ...result,
-            value: { ...result.value, locked: pool.permanentLocked(provider) === true },
+            value: {
+              ...result.value,
+              locked: pool.permanentLocked(provider) === true,
+              ...(w === undefined ? {} : {
+                windowDays: result.value.windowDays ?? w.windowDays,
+                imminentDays: result.value.imminentDays ?? w.imminentDays,
+                imminentFloor: result.value.imminentFloor ?? w.imminentFloor,
+                expiringFloor: result.value.expiringFloor ?? w.expiringFloor,
+                longTermFloor: result.value.longTermFloor ?? w.longTermFloor,
+              }),
+            },
           }
         }
         return result
@@ -10434,7 +10482,28 @@ function registerJetHubEndpoints(
                   : {}),
             }
           })
-          return { ok: true, value: { accounts: values } satisfies RpcCreditsBalancesResponse }
+          return {
+            ok: true,
+            value: {
+              accounts: values,
+              /**
+               * ⚠️⚠️ **本分支（opencode 的「通道可用性」形态）刻意不回传窗口字段。**
+               *
+               * 我上一版在这里加了
+               * `...badgeWindowFieldsOf(resolveCreditWindow(...))`，理由是
+               * 「弹窗拿不到 imminentFloor ⇒ 排序按 > 0 算」。**那是错的**：
+               * opencode 的「余额」表达的是**通道是否可用**，压根没有
+               * 「按到期时间分桶」的概念（`usesExpiryWindow` 未登记）。
+               *
+               * ⇒ 给它注入 windowDays 等于**把语义改成「按到期分桶」**，
+               *   被 `credits-runtime-parity.spec.ts` 当场打红：
+               *   > `opencode` 不该回传 `windowDays`（它没有按到期时间分桶的概念）
+               *
+               * 真正的修复在 `collectBalances` 那一层（那里按 `usesExpiryWindow`
+               * 判断，只对需要的渠道注入）。
+               */
+            } satisfies RpcCreditsBalancesResponse,
+          }
         }
         if (isQoderFamily(req.provider)) {
           const { product } = requireQoderFamily(req.provider)

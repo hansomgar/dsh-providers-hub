@@ -148,7 +148,7 @@ export function daysUntilExpiry(pkg, now) {
  */
 const MAX_PLAUSIBLE_DAYS = 36_500;
 
-export function splitCreditsByExpiry(packages, windowDays, now, imminentDays) {
+export function splitCreditsByExpiry(packages, windowDays, now, imminentDays, floors) {
   const days = normalizeWindowDays(windowDays);
   if (days === null || !Array.isArray(packages)) return null;
   const windowMs = days * DAY_MS;
@@ -159,6 +159,16 @@ export function splitCreditsByExpiry(packages, windowDays, now, imminentDays) {
   const imminentMs = imminentDaysValue * DAY_MS;
   const at = typeof now === 'number' && Number.isFinite(now) ? now : Date.now();
   /**
+   * ★★★ **三个积分阈值**（2026-11-30）。`floors` 缺席 ⇒ 全部按 0 = 不分子档。
+   *
+   * ⚠️ 判据与后端 `buddyTierRank` 逐格同构（`>= floor` 归**一档**）。
+   * ⚠️ 用 `Number.isFinite` 挡 `NaN` / 字符串，与 `creditOrderOptionsOf` 同款。
+   */
+  const floorOf = (value) => (Number.isFinite(value) && value > 0 ? value : 0);
+  const imminentFloor = floorOf(floors?.imminentFloor);
+  const expiringFloor = floorOf(floors?.expiringFloor);
+  const longTermFloor = floorOf(floors?.longTermFloor);
+  /**
    * **临期**：距到期不足 `imminentDays` 的部分（原「临期」桶里最急的那批）。
    *
    * ⚠️ `imminent` 是 `expiring` 的**子量**（`0 <= imminent <= expiring`），
@@ -167,8 +177,19 @@ export function splitCreditsByExpiry(packages, windowDays, now, imminentDays) {
    * `expiringOf()` 用它判「锁定永久积分时该号还能不能用」，改含义会让锁定态误判。
    */
   let imminent = 0;
+  /**
+   * ★ **临期一档 / 二档**（2026-11-30）。恒有 `imminentOne + imminentTwo === imminent`。
+   *
+   * 阈值关闭（`imminentFloor <= 0`）时全部落一档 ⇒ 展示层不出现「临二」字样，
+   * 与改动前逐字节一致。
+   */
+  let imminentOne = 0;
+  let imminentTwo = 0;
   /** **短期**：距到期在 `imminentDays ~ windowDays` 之间的部分。 */
   let shortTerm = 0;
+  /** ★ **短期一档 / 二档**：恒有 `expiringOne + expiringTwo === shortTerm`。 */
+  let expiringOne = 0;
+  let expiringTwo = 0;
   /**
    * 临期桶里**最早**的作废时刻 / 对应量（临期段倒计时用）。
    * ⚠️ 与 `earliestExpiringAt` **并列而非替代**：后者覆盖整个窗口（15 天内），
@@ -204,6 +225,12 @@ export function splitCreditsByExpiry(packages, windowDays, now, imminentDays) {
    */
   let expired = 0;
   let longTerm = 0;
+  /**
+   * ★ **长期一档 / 二档**（2026-11-30）。恒有 `longTermOne + longTermTwo === longTerm`。
+   * ⚠️ `permanent` 不在此列（无到期日期 ⇒ 没有「一档/二档」可言）。
+   */
+  let longTermOne = 0;
+  let longTermTwo = 0;
   let permanent = 0;
   /**
    * `permanent` 桶里，**上游明说这池子会过期、但逐笔时刻拿不到**的那部分
@@ -317,6 +344,17 @@ export function splitCreditsByExpiry(packages, windowDays, now, imminentDays) {
          *    差的 3000 在任何地方都没出现）—— 正是 2026-10-21 那个报障的复发形态。
          */
         shortTerm += capped;
+        /**
+         * ★ **子档也必须在守恒里**（2026-11-30）：`expiringOne + expiringTwo === shortTerm`。
+         *
+         * ⚠️ 这份**归「短一」**（`expiringOne`），不按 `expiringFloor` 二分 ——
+         * 理由是它**没有逐笔时刻**，连「哪一天到期」都不知道，
+         * 更无从判断「剩余量是否低于阈值」。按仓库红线「绝不编造」，
+         * 只能放进最保守的位置：一档。
+         * ⚠️ 漏掉这一行 ⇒ 守恒式破 ⇒ `deeply equal` 的逐键比对当场红
+         *   （实测：`shortTerm=2000` 而 `expiringOne+expiringTwo=0`）。
+         */
+        expiringOne += capped;
         toPermanent = remaining - capped;
       }
       permanent += toPermanent;
@@ -346,6 +384,22 @@ export function splitCreditsByExpiry(packages, windowDays, now, imminentDays) {
        */
       if (end - at < imminentMs) {
         imminent += remaining;
+        /**
+         * ★★★ **临期一档 / 二档二分**（2026-11-30）。
+         *
+         * ## 判据（与后端 `buddyTierRank` 逐格同构）
+         *
+         * ```
+         * remaining >= imminentFloor  ⇒ 临期一档
+         * remaining <  imminentFloor  ⇒ 临期二档
+         * ```
+         *
+         * ⚠️ `imminentFloor` 缺席或 `<= 0` ⇒ **不分子档**（全部算一档）
+         *   —— 与「阈值关闭时行为逐字节不变」那条纪律一致。
+         * ⚠️ 边界是 `>=` 归**一档**：用户原话「临期剩余 < 105 积分就算二档」。
+         */
+        if (imminentFloor > 0 && remaining < imminentFloor) imminentTwo += remaining;
+        else imminentOne += remaining;
         if (end > at && (earliestImminentAt === null || end < earliestImminentAt)) {
           earliestImminentAt = end;
           earliestImminentAmount = remaining;
@@ -355,6 +409,11 @@ export function splitCreditsByExpiry(packages, windowDays, now, imminentDays) {
         // 临期也属于「短期区间」的组成部分，但不计入 shortTerm（避免重复计数）。
       } else {
         shortTerm += remaining;
+        /**
+         * ★ **短期一档 / 二档二分**：判据与临期同构，用 `expiringFloor`。
+         */
+        if (expiringFloor > 0 && remaining < expiringFloor) expiringTwo += remaining;
+        else expiringOne += remaining;
         if (end > at && (earliestShortTermAt === null || end < earliestShortTermAt)) {
           earliestShortTermAt = end;
         }
@@ -377,6 +436,14 @@ export function splitCreditsByExpiry(packages, windowDays, now, imminentDays) {
       }
     } else {
       longTerm += remaining;
+      /**
+       * ★ **长期一档 / 二档二分**（2026-11-30）：判据与临期同构，用 `longTermFloor`。
+       *
+       * ⚠️ `permanent`（无到期日期）**不参与**这个二分 —— 它是「永不按时间作废」，
+       *   与「长期但还很远」不是一回事（本仓 `unknownExpiry` 那条注释同理）。
+       */
+      if (longTermFloor > 0 && remaining < longTermFloor) longTermTwo += remaining;
+      else longTermOne += remaining;
     }
   }
   // ⚠️ `expired` 只在**有已作废额度时**才出现（与 `modelRateLimits` 那类「无值即不写键」
@@ -393,6 +460,22 @@ export function splitCreditsByExpiry(packages, windowDays, now, imminentDays) {
     expiring,
     imminent,
     shortTerm,
+    /**
+     * ★★★ **一档 / 二档子量**（2026-11-30）。
+     *
+     * 恒有：`imminentOne + imminentTwo === imminent`、
+     *       `expiringOne + expiringTwo === shortTerm`、
+     *       `longTermOne + longTermTwo === longTerm`。
+     *
+     * ⚠️ 阈值全关（三个 floor 都是 0）时：全部落「一档」、二档恒 0
+     *   ⇒ 展示层不出现「临二/短二/长二」字样，与改动前逐字节一致。
+     */
+    imminentOne,
+    imminentTwo,
+    expiringOne,
+    expiringTwo,
+    longTermOne,
+    longTermTwo,
     ...(expired > 0 ? { expired } : {}),
     longTerm,
     permanent,
@@ -510,7 +593,6 @@ export function formatExpirySplitLine(split, format) {
   const knownPermanent = Math.max(0, permanentTotal - unknownAmount);
   const permanent = knownPermanent > 0 ? format(knownPermanent) : null;
   const unknownExpiry = unknownAmount > 0 ? format(unknownAmount) : null;
-  const longTerm = split.longTerm > 0 ? format(split.longTerm) : null;
   /**
    * ★ 临期 / 短期（2026-11-17 三档分档）。
    * ⚠️ 兼容旧后端：两键都缺席 ⇒ 两者皆 0 ⇒ 退回用 `expiring` 母量当「临期」。
@@ -518,8 +600,49 @@ export function formatExpirySplitLine(split, format) {
   const imminentAmount = Number.isFinite(split.imminent) && split.imminent > 0 ? split.imminent : 0;
   const shortTermAmount = Number.isFinite(split.shortTerm) && split.shortTerm > 0 ? split.shortTerm : 0;
   const hasTierSplit = imminentAmount > 0 || shortTermAmount > 0;
-  const imminent = imminentAmount > 0 ? format(imminentAmount) : null;
-  const shortTerm = shortTermAmount > 0 ? format(shortTermAmount) : null;
+  /**
+   * ★★★ **一档 / 二档拆段**（2026-11-30，用户需求）。
+   *
+   * ## 用户定稿的文案规则
+   *
+   * > 「短只要短二，短一不需要，单单一个**短**字就是短一，
+   * >   同理**长和长二**也是」；「临二」
+   *
+   * | 档 | 文案 |
+   * |---|---|
+   * | 临期一档 | `临 100`（沿用旧字样，不写「一」）|
+   * | 临期二档 | `临二 70.96` |
+   * | 短期一档 | `短 100` |
+   * | 短期二档 | `短二 70.96` |
+   * | 长期一档 | `长 500` |
+   * | 长期二档 | `长二 70.96` |
+   *
+   * ⚠️ **一档沿用旧字样是刻意的**：阈值关闭时（三个 floor 都是 0）全部落一档
+   * ⇒ 卡片文案与改动前**逐字节相同**（零回归）。若一档也写成「临一」，
+   * 所有用户的卡片都会变，那是无谓的视觉噪音。
+   * ⚠️ 二档为 0 时不渲染该段（与「只显示非零桶」的既有纪律一致）。
+   */
+  const numOf = (value) => (Number.isFinite(value) && value > 0 ? value : 0);
+  const imminentTwoAmount = numOf(split.imminentTwo);
+  const shortTwoAmount = numOf(split.expiringTwo);
+  const longTwoAmount = numOf(split.longTermTwo);
+  /**
+   * ⚠️ **一档量 = 母量 − 二档量**（而不是直接用 `split.imminentOne`）。
+   *
+   * 原因：老调用方（不传 `floors`）拿到的是**没有子档字段**的 split
+   * ⇒ `imminentOne` 是 `undefined` ⇒ 若直接用，整段会消失。
+   * 用「母量减二档」可以**同时兼容**新旧两种 split 形状。
+   */
+  const imminentOne = Math.max(0, imminentAmount - imminentTwoAmount);
+  const shortOne = Math.max(0, shortTermAmount - shortTwoAmount);
+  const longTermOneAmount = Math.max(0,
+    (Number.isFinite(split.longTerm) && split.longTerm > 0 ? split.longTerm : 0) - longTwoAmount);
+  const imminent = imminentOne > 0 ? format(imminentOne) : null;
+  const imminentTwo = imminentTwoAmount > 0 ? format(imminentTwoAmount) : null;
+  const shortTerm = shortOne > 0 ? format(shortOne) : null;
+  const shortTwo = shortTwoAmount > 0 ? format(shortTwoAmount) : null;
+  const longOne = longTermOneAmount > 0 ? format(longTermOneAmount) : null;
+  const longTwo = longTwoAmount > 0 ? format(longTwoAmount) : null;
   // ⚠️ `expiring` 已由 `splitCreditsByExpiry` 排除掉已作废部分（2026-11-02），
   //    这里直接用；「已过期」是独立的最后一段。
   const expiredAmount = Number.isFinite(split.expired) && split.expired > 0 ? split.expired : 0;
@@ -528,10 +651,24 @@ export function formatExpirySplitLine(split, format) {
   const expired = expiredAmount > 0 ? format(expiredAmount) : null;
   if (permanent !== null) parts.push(`永久 ${permanent}`);
   if (unknownExpiry !== null) parts.push(`到期未知 ${unknownExpiry}`);
-  if (longTerm !== null) parts.push(`长期 ${longTerm}`);
-  if (shortTerm !== null) parts.push(`短期 ${shortTerm}`);
-  if (imminent !== null) parts.push(`临期 ${imminent}`);
-  if (expiring !== null) parts.push(`临期 ${expiring}`);
+  /**
+   * ⚠️ 段顺序：**一档在前、二档紧随**。
+   *
+   * ★★★ 2026-11-30 用户定稿：
+   * > 「不要用长期、短期和临期，而是用**长、短、临**和**长二、短二、临二**」
+   *
+   * ⇒ 一档改单字 `长/短/临`，二档 `长二/短二/临二`。
+   * ⚠️ 阈值关闭（三个 floor 都是 0）时全部落一档 ⇒ 文案是 `长 X · 短 Y · 临 Z`，
+   *   与「弹窗」那一侧（`SHORT_PREFIX`）**逐字同形**（两处必须一致：
+   *   用户会同时看到卡片与弹窗）。
+   */
+  if (longOne !== null) parts.push(`长 ${longOne}`);
+  if (longTwo !== null) parts.push(`长二 ${longTwo}`);
+  if (shortTerm !== null) parts.push(`短 ${shortTerm}`);
+  if (shortTwo !== null) parts.push(`短二 ${shortTwo}`);
+  if (imminent !== null) parts.push(`临 ${imminent}`);
+  if (imminentTwo !== null) parts.push(`临二 ${imminentTwo}`);
+  if (expiring !== null) parts.push(`临 ${expiring}`);
   if (expired !== null) parts.push(`已过期 ${expired}`);
   return parts.length === 0 ? null : parts.join(' · ');
 }
@@ -659,7 +796,23 @@ export function expirySplitParts(split, format, now, hints) {
   const knownPermanent = Math.max(0, permanentTotal - unknownAmount);
   const permanent = knownPermanent > 0 ? format(knownPermanent) : null;
   const unknownExpiryText = unknownAmount > 0 ? format(unknownAmount) : null;
-  const longTerm = split.longTerm > 0 ? format(split.longTerm) : null;
+  /**
+   * ★★★ **一档 / 二档拆段**（2026-11-30，用户定稿）。
+   *
+   * 用户原话：
+   * > 「不要用长期、短期和临期，而是用**长、短、临**和**长二、短二、临二**」
+   *
+   * ⇒ 本仓所有展示层统一成单字一档 + 带「二」的二档（不再是 `长期/短期/临期`）。
+   * ⚠️ 与 `formatExpirySplitLine` **同口径**（同一条判据只留一处语义）。
+   * ⚠️ 二档为 0 时该段不渲染（与「只显示非零桶」的既有纪律一致）。
+   */
+  const numOf = (value) => (Number.isFinite(value) && value > 0 ? value : 0);
+  const longTermTotal = Number.isFinite(split.longTerm) && split.longTerm > 0 ? split.longTerm : 0;
+  const longTwoAmount = numOf(split.longTermTwo);
+  /** ⚠️ 一档量 = 母量 − 二档量：兼容「老调用方拿不到子档字段」的 split（那时二档为 0）。 */
+  const longOneAmount = Math.max(0, longTermTotal - longTwoAmount);
+  const longTerm = longOneAmount > 0 ? format(longOneAmount) : null;
+  const longTwo = longTwoAmount > 0 ? format(longTwoAmount) : null;
   /**
    * ★ 临期 / 短期（2026-11-17 三档分档）。
    *
@@ -671,6 +824,13 @@ export function expirySplitParts(split, format, now, hints) {
   const shortTermAmount = Number.isFinite(split.shortTerm) && split.shortTerm > 0 ? split.shortTerm : 0;
   const imminentText = imminentAmount > 0 ? format(imminentAmount) : null;
   const shortTermText = shortTermAmount > 0 ? format(shortTermAmount) : null;
+  /**
+   * ★ **短一 / 短二**（2026-11-30）：判据与长期同构，母量 − 二档 = 一档。
+   * ⚠️ 老 split（无子档字段）⇒ 二档 0 ⇒ 一档 = 母量，行为不变。
+   */
+  const shortTwoAmount = numOf(split.expiringTwo);
+  const shortOneAmount = Math.max(0, shortTermAmount - shortTwoAmount);
+  const shortTwo = shortTwoAmount > 0 ? format(shortTwoAmount) : null;
   // ⚠️ 数值与格式化文本分成两个变量：倒计时段要用**数值**做比较
   //    （`tierEarliestAmount < tierAmount`）。拿格式化后的字符串做 `<`
   //    依赖隐式转换 —— 一旦 `format` 带上千分位（`"3,500"` → `NaN`）就静默出错。
@@ -689,8 +849,12 @@ export function expirySplitParts(split, format, now, hints) {
     parts.push({
       key: 'longTerm',
       /** 原始数值（弹窗要按「方案 B」重新格式化，不能复用 text 里的字符串）。 */
-      amount: split.longTerm,
-      text: `长期 ${longTerm}`,
+      amount: longOneAmount,
+      /**
+       * ★★★ 文案改成**单字**（2026-11-30 用户定稿）：
+       * > 「不要用长期、短期和临期，而是用**长、短、临**和**长二、短二、临二**」
+       */
+      text: `长 ${longTerm}`,
       // ★ 2026-11-17 改：长期从 warn（黄）改 okSoft（浅绿）。
       //   理由：三档并存时「长期」与「短期」都用黄 ⇒ 用户分不出哪个更急。
       //   语义上长期就是「不用管」，与深绿的「永久」同族但更浅 ——
@@ -706,6 +870,25 @@ export function expirySplitParts(split, format, now, hints) {
     });
   }
   /**
+   * ★ **长二**（2026-11-30）：长期里**剩余量 < `longTermFloor`** 的那部分。
+   *
+   * 为什么单独成段而不是合并进「长」：用户明确要求「长二」可见 ——
+   * 那笔钱虽然还远，但量太小、不值得为它留号，与「长」的处置不同。
+   * ⚠️ 与「长」共用 `earliestLongTermAt` 提示（两者同属长期窗口）。
+   */
+  if (longTwo !== null) {
+    const earliestLong = hints && typeof hints.earliestLongTermAt === 'number' ? hints.earliestLongTermAt : null;
+    parts.push({
+      key: 'longTermTwo',
+      amount: longTwoAmount,
+      text: `长二 ${longTwo}`,
+      /** ⚠️ 比「长」更深一档的绿：两者必须能分辨（同「永久 vs 长期」那条既有要求）。 */
+      tone: 'okSoft',
+      ...(earliestLong !== null ? { countdown: `最早 ${formatMonthDay(earliestLong, now)}到期` } : {}),
+      ...(earliestLong !== null ? { earliestAt: earliestLong, earliestIn: earliestLong - now } : {}),
+    });
+  }
+  /**
    * ★ 短期段（2026-11-17）。只在本后端产出 `shortTerm` 时出现。
    * 携带「最早 X 月 X 日到期」提示（与长期段同款粗粒度，不做小时级倒计时）。
    */
@@ -715,11 +898,29 @@ export function expirySplitParts(split, format, now, hints) {
       : null;
     parts.push({
       key: 'shortTerm',
-      amount: shortTermAmount,
-      text: `短期 ${shortTermText}`,
+      amount: shortOneAmount,
+      /** ★ 单字文案（2026-11-30）：`短`（= 短一）。 */
+      text: `短 ${shortTermText}`,
       tone: 'warn',
       ...(earliestShort !== null ? { countdown: `最早 ${formatMonthDay(earliestShort, now)}到期` } : {}),
       // ⚠️ 同 longTerm：给消费方「还有多久」的结构化字段
+      ...(earliestShort !== null ? { earliestAt: earliestShort, earliestIn: earliestShort - now } : {}),
+    });
+  }
+  /**
+   * ★ **短二**（2026-11-30）：短期里**剩余量 < `expiringFloor`** 的那部分。
+   * ⚠️ 与「短」共用 `earliestShortTermAt`。
+   */
+  if (shortTwo !== null) {
+    const earliestShort = typeof split.earliestShortTermAt === 'number' && split.earliestShortTermAt > 0
+      ? split.earliestShortTermAt
+      : null;
+    parts.push({
+      key: 'shortTermTwo',
+      amount: shortTwoAmount,
+      text: `短二 ${shortTwo}`,
+      tone: 'warn',
+      ...(earliestShort !== null ? { countdown: `最早 ${formatMonthDay(earliestShort, now)}到期` } : {}),
       ...(earliestShort !== null ? { earliestAt: earliestShort, earliestIn: earliestShort - now } : {}),
     });
   }
@@ -814,19 +1015,49 @@ export function expirySplitParts(split, format, now, hints) {
        */
       const hasEarliest = typeof at === 'number' && Number.isFinite(at) && at > 0
         && tierEarliestAmount > 0;
-      parts.push({
-        key: 'expiring',
-        /**
-         * ⚠️ 临期**总额**（= imminent，旧后端时 = expiring 母量）。
-         *    tooltip 第一行必须用它；第二行才写「其中 <最早批次>」。
-         *    旧实现第一行误用了 earliestAmount（用户报障的根因之一）。
-         */
-        amount: tierAmount,
-        text: `临期 ${tierText}`,
-        tone: 'error',
-        ...(countdownText.length > 0 ? { countdown: countdownText } : {}),
-        ...(hasEarliest ? { earliestAmount: tierEarliestAmount, earliestIn: at - now } : {}),
-      });
+      /**
+       * ★★★ **一档 / 二档拆段**（2026-11-30 用户定稿：`临` / `临二`）。
+       *
+       * ⚠️ `tierAmount` 是这一档的**母量**；用「母量 − 二档」得出一档量，
+       *   这样旧拆分（没有子档字段）下二档为 0 ⇒ 一档 = 母量，行为不变。
+       * ⚠️ **倒计时与 earliest 只挂在「临」段上**（母量的倒计时，语义是
+       *   「这批最急的什么时候到期」）；`临二` 段不带倒计时，
+       *   否则同一时间会在两段里各出现一次（用户会以为有两批不同时刻）。
+       */
+      const tierTwoAmount = hasTierSplit ? numOf(split.imminentTwo) : 0;
+      const tierOneAmount = Math.max(0, tierAmount - tierTwoAmount);
+      const tierOneText = tierOneAmount > 0 ? format(tierOneAmount) : null;
+      const tierTwoText = tierTwoAmount > 0 ? format(tierTwoAmount) : null;
+      if (tierOneText !== null) {
+        parts.push({
+          key: 'expiring',
+          /**
+           * ⚠️ 临期**本段总额**（一档量）。
+           *    旧实现第一行误用了 earliestAmount（用户报障的根因之一）。
+           */
+          amount: tierOneAmount,
+          /** ★ 单字文案（2026-11-30）：`临`（= 临一）。 */
+          text: `临 ${tierOneText}`,
+          tone: 'error',
+          ...(countdownText.length > 0 ? { countdown: countdownText } : {}),
+          ...(hasEarliest ? { earliestAmount: tierEarliestAmount, earliestIn: at - now } : {}),
+        });
+      }
+      if (tierTwoText !== null) {
+        parts.push({
+          key: 'imminentTwo',
+          amount: tierTwoAmount,
+          text: `临二 ${tierTwoText}`,
+          tone: 'error',
+          /**
+           * ⚠️ 只有当**一档为 0**（整段都是二档）时，倒计时才挂到二档上
+           *   —— 否则倒计时会在一档段已经出现过一次，重复会让用户
+           *   误以为「两批都要在那时到期」。
+           */
+          ...(tierOneText === null && countdownText.length > 0 ? { countdown: countdownText } : {}),
+          ...(tierOneText === null && hasEarliest ? { earliestAmount: tierEarliestAmount, earliestIn: at - now } : {}),
+        });
+      }
     }
   }
   /**
@@ -1048,7 +1279,7 @@ export function findDailyPool(packages) {
  *   Raccoon 用「长期」（奖励/会员/充值三种池的到期规则各不相同，不能统称永久）。
  * @returns 文案；没有当日池时返回 null。
  */
-export function formatPoolSplitLine(packages, format, longTermLabel = '长期') {
+export function formatPoolSplitLine(packages, format, longTermLabel = '长') {
   const daily = findDailyPool(packages);
   if (daily === null) return null;
   const restSum = packages.reduce((sum, pkg) => {

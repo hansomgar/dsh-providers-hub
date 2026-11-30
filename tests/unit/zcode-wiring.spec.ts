@@ -423,7 +423,10 @@ describe('ZCode 客户端接入（缺口 3 / 4 / 5）', () => {
     // 2026-11-13 fork: doubao（豆包）-> 30 -> 31.
     // 2026-11-19 fork: agnescode + agnescodeintl -> 31 -> 33.
     // today + todayintl -> 33 -> 35.
-    expect(ids).toHaveLength(35)
+    // 2026-11-30 fork: qwenworkintl（千问办公国际站，提交 08b0083c）-> 35 -> 36.
+    //   ⚠️ 那次加 provider 时**漏同步了本断言**，导致它红了近两周才被发现
+    //   （本仓教训：加 provider 的清单里必须包含「更新数量断言」这一步）。
+    expect(ids).toHaveLength(36)
   })
 
   it('展示名与产品配置一致（避免两处漂移）', () => {
@@ -674,7 +677,8 @@ describe('ZCode RPC 分派（缺口 2：接线）', () => {
     // 2026-11-13 fork: doubao -> 30 -> 31（客户端图标表同步加了一项）。
     // 2026-11-19 fork: agnescode + agnescodeintl -> 31 -> 33（图标表同步加两项）。
     // today + todayintl -> 33 -> 35.
-    expect(clientIds.length).toBe(35)
+    // 2026-11-30 fork: qwenworkintl -> 35 -> 36（图标表同步加一项）。
+    expect(clientIds.length).toBe(36)
     // ⚠️ **21 个 auth 键**（23 个客户端 id − opencode − aggregate）。
     //    ⚠️ 2026-10-22（A6）：codely **已接续期**（`CodelyAuth` 签名修正为单参
     //    `refreshAll(pool)`，并接入 `index.ts` 的 `auths`）⇒ 它不再是豁免项。
@@ -686,7 +690,9 @@ describe('ZCode RPC 分派（缺口 2：接线）', () => {
     // 2026-11-13: doubao 是 `channel: false`（无 auth 服务）⇒ 键位仍是 28。
     // 2026-11-19: agnescode + agnescodeintl（`AgnescodeAuth` 两站实例）⇒ 28 -> 30。
     // today + todayintl（`TodayAuth` 两站实例）⇒ 30 -> 32。
-    expect(keys).toHaveLength(32)
+    // 2026-11-30 fork: qwenworkintl 有独立的 `QwenworkIntlAuth`
+    //   （`src/index.ts:5464`，服务名 `ctx.qwenworkintlAuth`）⇒ 32 -> 33。
+    expect(keys).toHaveLength(33)
     const withoutKey = clientIds.filter((id) => !keys.includes(id))
     expect([...withoutKey].sort()).toEqual(['aggregate', 'doubao', 'opencode'])
   })

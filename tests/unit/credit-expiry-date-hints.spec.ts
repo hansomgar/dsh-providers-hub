@@ -1,7 +1,7 @@
 /**
  * 卡片分段行的日期提示（`expiryDateHints` + `expirySplitParts` 第 4 参）。
  *
- * 报障（2026-11-14）：Qoder 卡片显示「长期 400 · 临期 192（7 天 7 小时）」，倒计时属于
+ * 报障（2026-11-14）：Qoder 卡片显示「长期 400 · 临 192（7 天 7 小时）」，倒计时属于
  * 套餐额度的刷新日，而资源包的到期日在卡片上完全看不到 ⇒ 被读成「资源包到期时间算错了」。
  */
 import { describe, expect, it } from 'vitest'
@@ -56,18 +56,18 @@ describe('卡片分段行的日期提示', () => {
    *    长期段的行为与改动前逐字一致（最早到期日仍在）。
    */
   it('报障原样：长期带最早到期日，短期标最早到期日', () => {
-    expect(line(qoder)).toBe('长期 400（最早 12月7日到期） · 短期 192（最早 11月21日到期）')
+    expect(line(qoder)).toBe('长 400（最早 12月7日到期） · 短 192（最早 11月21日到期）')
   })
 
   it('不传提示 ⇒ 只少日期提示，分段与数字不变', () => {
     // 短期段的日期来自 split.earliestShortTermAt（不依赖 hints）⇒ 仍在；
     // hints 只影响**长期段**的「最早 X 日到期」提示（那份要扫全量包）。
-    expect(line(qoder, false)).toBe('长期 400 · 短期 192（最早 11月21日到期）')
+    expect(line(qoder, false)).toBe('长 400 · 短 192（最早 11月21日到期）')
   })
 
   it('临期最早那批不是套餐 ⇒ 照旧只给倒计时；长期仍带日期', () => {
     const packages = [pkg('赠包', 50, NOW + 3 * DAY), pkg('赠包', 80, NOW + 40 * DAY)]
-    expect(line(packages)).toBe(`长期 80（最早 ${formatMonthDay(NOW + 40 * DAY, NOW)}到期） · 临期 50（3 天 0 小时）`)
+    expect(line(packages)).toBe(`长 80（最早 ${formatMonthDay(NOW + 40 * DAY, NOW)}到期） · 临 50（3 天 0 小时）`)
   })
 
   it('同一时刻既有套餐又有别的包 ⇒ 不说是套餐刷新', () => {

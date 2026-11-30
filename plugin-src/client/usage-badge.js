@@ -3243,7 +3243,25 @@ function UsageBadgeActive(props) {
            */
           const splitNote = row.balance === null
             ? null
-            : renderSplitNote(splitParts(row.balance, windowDays, provider, imminentDays));
+            : renderSplitNote(splitParts(row.balance, windowDays, provider, imminentDays, {
+              /**
+               * ★★★ **三个阈值必须传进弹窗**（2026-11-30）。
+               *
+               * 用户实测：阈值 `imminentFloor: 105` 时，位次1（临期 70.96）
+               * 后端已判成**临期二档**（选号正确），但弹窗列表把它排在第 1 位、
+               * 段文案也写「临 70.96」而不是「临二 70.96」。
+               *
+               * 根因：`splitParts` 的签名里从来没有 `floors` ⇒ 它调
+               * `splitCreditsByExpiry` 时不传 ⇒ 一档/二档结构根本不存在。
+               *
+               * ⚠️ 服务端已在 `collectBalances` 统一注入这五个字段
+               *   （`jet-hub-rpc.ts` 的 `usesExpiryWindow` 分支），
+               *   故这里 `value?.imminentFloor` 真的有值。
+               */
+              imminentFloor: value?.imminentFloor,
+              expiringFloor: value?.expiringFloor,
+              longTermFloor: value?.longTermFloor,
+            }));
           /**
            * ★★ **合并成一列**（用户 2026-11-18：「位次列不需要跟帐号列分成两列，
            * 做成一列就行」）：
@@ -3432,11 +3450,25 @@ function UsageBadgeActive(props) {
     if (!Array.isArray(parts) || parts.length === 0) return null;
     const children = [];
     /**
-     * 段前缀缩写表（**只此一处**）。
+     * 段前缀表（**只此一处**）。
+     *
+     * ★★★ 2026-11-30 用户定稿：
+     * > 「不要用长期、短期和临期，而是用**长、短、临**和**长二、短二、临二**」
+     *
+     * ⚠️ `expirySplitParts` 产出的 `text` 已带单字前缀（`长 1600`），
+     *   本表只覆盖它的**显示前缀**（弹窗更窄，前缀后**不留空格**：
+     *   `长1600` 而不是 `长 1600`）。
      * ⚠️ permanent / expired / unknownExpiry 不在表里：它们本来就短
      *    （「永久 100」「已过期 7」），缩写反而难懂。
      */
-    const SHORT_PREFIX = { longTerm: '长', shortTerm: '短', expiring: '临' };
+    const SHORT_PREFIX = {
+      longTerm: '长',
+      longTermTwo: '长二',
+      shortTerm: '短',
+      shortTermTwo: '短二',
+      expiring: '临',
+      imminentTwo: '临二',
+    };
 
     parts.forEach((part, index) => {
       if (index > 0) {
@@ -3446,7 +3478,20 @@ function UsageBadgeActive(props) {
         }, '·'));
       }
 
-      const isImminent = part.key === 'expiring';
+      /**
+       * ★★★ 2026-11-30：**`imminentTwo` 也是临期族**。
+       *
+       * 用户要求「只有临期二档的积分显示**临二 70.96**」，且弹窗形态是
+       * `临二70.96（20小时21分钟）` —— 括号倒计时必须跟着走，
+       * 否则「临二」段会变成一个**没有时间**的孤零零数字
+       * （用户无从判断它还剩多久作废，而那正是临期桶的全部意义）。
+       *
+       * ⚠️ 但 `expirySplitParts` 只在「一档为 0」时才给二档挂
+       *   `earliestIn` / `earliestAmount`（见那里的注释），故当一档与二档
+       *   同时存在时，二档段的 `earliestIn` 是 `undefined` ⇒ 下面
+       *   `hasBracket` 自然为假，**不会重复显示同一个倒计时**。
+       */
+      const isImminent = part.key === 'expiring' || part.key === 'imminentTwo';
       const prefix = SHORT_PREFIX[part.key];
       /**
        * ⚠️ 金额格式（用户 2026-11-18 定：**方案 B**）：
@@ -3783,7 +3828,7 @@ function balanceLine(balance) {
  *   `formatPoolSplitLine` 的单串口径（那两家的池没有到期维度），统一包成
  *   **无色的 `muted` 段**；到期分桶走 `expirySplitParts` 的**三档带色**分段。
  */
-function splitParts(balance, windowDays, provider, imminentDays) {
+function splitParts(balance, windowDays, provider, imminentDays, floors) {
   const packages = balance.packages || [];
   const unit = packages.find((pkg) => pkg && pkg.unit)?.unit;
   /**
@@ -3804,7 +3849,7 @@ function splitParts(balance, windowDays, provider, imminentDays) {
     return parts;
   }
   const format = (value) => formatUnits(value, unit);
-  const poolText = formatPoolSplitLine(packages, format, provider === 'loomy' ? '永久' : '长期');
+  const poolText = formatPoolSplitLine(packages, format, provider === 'loomy' ? '永久' : '长');
   // 当日池（loomy / raccoon）：池按名字分，没有到期维度 ⇒ 单段无色。
   if (poolText !== null) return [{ key: 'pool', text: poolText, tone: 'muted' }];
   // 其余渠道：按到期时间分**三档**，逐段带色（永久绿 / 长期黄 / 临期红 + 倒计时）。
@@ -3816,7 +3861,8 @@ function splitParts(balance, windowDays, provider, imminentDays) {
    * 「最早 X月X日到期」、弹窗没有），而两处都是用户能同时看到的。
    */
   const parts = expirySplitParts(
-    splitCreditsByExpiry(packages, windowDays, now, imminentDays),
+    /** ★ `floors` 透传（2026-11-30）：不传 ⇒ 一档/二档分不出来（用户实测的缺陷）。 */
+    splitCreditsByExpiry(packages, windowDays, now, imminentDays, floors),
     format,
     now,
     expiryDateHints(packages, windowDays, now, imminentDays),
