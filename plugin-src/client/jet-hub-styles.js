@@ -825,6 +825,31 @@ const STYLES = `
 /* 已关闭的模型连图标一起降透明度：只淡文字会让图标显得「亮着但不可用」。 */
 .dim-jh-modelRow[data-disabled="true"] > .dim-jh-providerIcon { opacity: 0.5; }
 
+/* 左侧 rail 的供应商行拖拽排序（2026-11-30）。
+   视觉语言与账号卡片 / 弹窗模型行完全一致：源行淡出虚线、落点行画插入线。
+   ⚠️ 作用域收窄到 .dim-jh-providerRow：.dim-jh-providerRow 只在 rail 里用，
+   但它与 .dim-jh-provider（按钮）是父子同名族，故选择器写全两层避免误伤。
+   ⚠️⚠️ 本文件整体是一个 JS 模板字符串：注释里禁止出现反引号。 */
+.dim-jh-providerRow { position: relative; }
+.dim-jh-providerRow[data-dragging="true"] { opacity: 0.4; }
+.dim-jh-providerRow[data-dragging="true"] > .dim-jh-provider { border-style: dashed; }
+.dim-jh-providerRow[data-drop-target="before"]::before,
+.dim-jh-providerRow[data-drop-target="after"]::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--dsw-alias-brand-primary, #1677ff);
+  pointer-events: none;
+}
+.dim-jh-providerRow[data-drop-target="before"]::before { top: -2px; }
+.dim-jh-providerRow[data-drop-target="after"]::after { bottom: -2px; }
+/* 可拖的行给个抓取光标（拖拽在视觉上无线索，光标是最低成本的提示）。 */
+.dim-jh-providerRow[draggable="true"] > .dim-jh-provider { cursor: grab; }
+.dim-jh-providerRow[data-dragging="true"] > .dim-jh-provider { cursor: grabbing; }
+
 /* 「供应商开关」弹窗的行拖拽（2026-10-06）。
    视觉语言与账号卡片（.dim-jh-accountCard[data-dragging] 系）完全一致：
    源行淡出虚线、落点行画插入线。

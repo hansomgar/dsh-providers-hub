@@ -573,7 +573,9 @@ describe('供应商开关的接线（源码级回归）', () => {
    * 操作挂在导航栏上，既容易误点，也让窄栏长出了控件。
    */
   it('⚠️ 左侧供应商行里不再有开关（只剩一个 tab 按钮）', () => {
-    const start = source.indexOf('const renderProviderRow = (p) => {')
+    // ★ 2026-11-30：签名加了第二参 `dragCtx`（rail 拖拽排序）。
+    //   用**前缀匹配**而不是全等，这样将来再加参数不会误红。
+    const start = source.indexOf('const renderProviderRow = (p')
     expect(start).toBeGreaterThan(-1)
     // ⚠️ 结束锚点必须是**紧接着的**下一个声明（renderRailIcon）：2026-11-05
     //    设置弹窗（renderSettingsPanel）也插在 renderRail 之前，而它里面有
@@ -1885,9 +1887,18 @@ describe('供应商弹窗的自定义排序（2026-10-06 拖拽需求）', () =>
       // `providerOrder` 里缺失的新增 provider 补回声明位置
       //（否则 `minimaxintl` 会被缀到末尾）。故判据不能写死旧的两参形态 ——
       // 用正则在「已打开组」那段里找调用，允许任意实参列表。
-      expect(source).toMatch(/sortOpenProvidersByOrder\(\s*sections\.open,\s*providerOrder\b/)
+      //
+      // ★ 2026-11-30：排序结果先存进 `openRows` / `closedRows` 两个变量
+      //（rail 拖拽需要把它们当 `dragCtx` 的 openIds/closedIds），
+      // 再由 `group(...)` 渲染 ⇒ 断言改为「变量名 + 调用存在」两条。
+      expect(source).toMatch(
+        /const openRows = [\s\S]{0,200}?sortOpenProvidersByOrder\(\s*sections\.open,\s*providerOrder\b/,
+      )
       // 关闭组不参与自定义排序（用户口径：「这个逻辑不变」）。
-      expect(source).toContain("group(`已关闭 (${sections.closed.length})`, sections.closed, 'closed')")
+      expect(source).toContain('const closedRows = providerStatuses === null ? [] : sections.closed')
+      expect(source).toContain(
+        "group(`已关闭 (${sections.closed.length})`, closedRows, 'closed', closedDragCtx)",
+      )
       /**
        * ⚠️ **第三个实参必须真的传**（否则修复静默失效）：
        * `sortOpenProvidersByOrder` 在缺省第三参时会退化为「缺失项缀尾」的旧行为 ——

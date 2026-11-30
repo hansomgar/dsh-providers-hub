@@ -13308,6 +13308,96 @@ export function JetHubPage({ rpcCall }) {
     }
   }, [rpcCall, loadProviderOrder]);
 
+  /**
+   * ├── 2026-11-30 新增：**左侧 rail 的拖拽排序**
+   *
+   * ## 用户需求
+   *
+   * > 「jet hub 的设置界面，providers 的列表，支持上下拖动排序，
+   * >   然后模型列表就按照我拖动的顺序来展示」
+   *
+   * ## 为什么只差「接线」
+   *
+   * 存储（`providerOrder`）、RPC（`provider.setOrder`）、排序纯函数
+   * （`nextProviderOrderAfterGroupDrop` / `sortOpenProvidersByOrder`）、
+   * 「供应商开关」弹窗里的拖拽 —— **全都早已存在**。
+   * 唯一缺的是：右侧 rail 的 `renderProviderRow` **没挂拖拽属性**。
+   *
+   * ⇒ 这里补三件事：① 三个 state；② 一个与弹窗同构的 props 构造器；
+   *   ③ 落到 `commitProviderOrder`（它已自带失败回滚 + 提交期上锁）。
+   *
+   * ⚠️ **不复用弹窗那份实现**的原因是作用域：那份在 `ProviderSwitchPanel`
+   * 内部、依赖它自己的 state。两处各自持有 state 但**共用同一套纯函数**
+   * （`nextProviderOrderAfterGroupDrop`）⇒ 语义只有一份，不存在漂移。
+   */
+  const [railDraggingId, setRailDraggingId] = React.useState(null);
+  const [railDropTargetId, setRailDropTargetId] = React.useState(null);
+  const [railDropPosition, setRailDropPosition] = React.useState('before');
+
+  /**
+   * 构造 rail 某一行的拖拽属性。
+   *
+   * ## 参数说明
+   * @param rowId 被拖/被落的供应商 id
+   * @param groupOpenIds 该行所在分组、**当前展示顺序**下的 id 列表
+   * @param groupClosedIds 另一分组（已关闭）的 id 列表
+   * @param draggable 该行是否允许拖（「跨渠道」块与单行时禁用）
+   *
+   * ## ⚠️ 三个必须做对的点
+   *
+   * 1. **`dataTransfer.setData` 不能省**：不设的话 Firefox 根本不触发 dragstart。
+   * 2. **`onDragOver` 必须 `preventDefault`**：否则浏览器不允许 drop，用户会看到
+   *    拖到目标行时鼠标变成「禁止」符号、松手没反应。
+   * 3. **落点按指针在行内的纵向位置判**（`dropPositionFromPointer`）：只用
+   *    `draggingId !== rowId` 判「插到前面」会让「往下拖」永远插到目标上方，
+   *    用户拖到第 5 行下面却插到它上面。
+   */
+  const railDragPropsFor = (rowId, groupOpenIds, groupClosedIds, draggable) => {
+    if (draggable !== true) return { enabled: false };
+    return {
+      enabled: true,
+      isDragging: railDraggingId === rowId,
+      isDropTarget: railDropTargetId === rowId
+        && railDraggingId !== null && railDraggingId !== rowId,
+      dropPosition: railDropPosition,
+      onDragStart: (event) => {
+        setRailDraggingId(rowId);
+        try { event.dataTransfer.setData('text/plain', rowId); } catch { /* 忽略 */ }
+        if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
+      },
+      onDragEnd: () => {
+        setRailDraggingId(null);
+        setRailDropTargetId(null);
+      },
+      onDragOver: (event) => {
+        if (railDraggingId === null || railDraggingId === rowId) return;
+        event.preventDefault();
+        if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+        if (railDropTargetId !== rowId) setRailDropTargetId(rowId);
+        const rect = event.currentTarget?.getBoundingClientRect?.();
+        const next = dropPositionFromPointer(event.clientY, rect);
+        if (next !== railDropPosition) setRailDropPosition(next);
+      },
+      onDrop: (event) => {
+        event.preventDefault();
+        const sourceId = railDraggingId;
+        setRailDraggingId(null);
+        setRailDropTargetId(null);
+        if (sourceId === null || sourceId === rowId) return;
+        /**
+         * ⚠️ **必须传当前的 `providerOrder`**（旧顺序）：已关闭 id 的位置由
+         * 「它在旧顺序里的直接前驱」决定，漏传就退化成按展示序缀尾
+         * （弹窗那边同一条注释，PR #63 初版的真实缺陷）。
+         */
+        const next = nextProviderOrderAfterGroupDrop(
+          groupOpenIds, groupClosedIds, sourceId, rowId, railDropPosition, providerOrder,
+        );
+        // `null` = 跨组拖拽 ⇒ 组间顺序固定，静默忽略（与弹窗一致）。
+        if (next !== null) void commitProviderOrder(next);
+      },
+    };
+  };
+
   const selectProvider = (id) => {
     // 用户手动点过卡片 → 「打开 Jet Hub 默认选中自定义序首位」的纠偏不再生效。
     providerTouchedRef.current = true;
@@ -13775,9 +13865,29 @@ export function JetHubPage({ rpcCall }) {
    * 行上也不再挂 onClick 之外的交互，原「开关必须是 button 兄弟节点」那条约束
    * 随开关一起消失（弹窗里的行是 `<label>` + 单个 checkbox，另有一套约束）。
    */
-  const renderProviderRow = (p) => {
+  /**
+   * 渲染 rail 里的一行供应商。
+   *
+   * ## 2026-11-30：加了拖拽排序
+   *
+   * @param p 供应商
+   * @param dragCtx 拖拽上下文（`{ openIds, closedIds, draggable }`）；
+   *                不传 ⇒ 该行不可拖（「跨渠道」块就走这条路）。
+   */
+  const renderProviderRow = (p, dragCtx) => {
     const closed = providerStatuses?.[p.id]?.closed === true;
     const pinned = isPinnedProvider(p.id);
+    /**
+     * ★ 拖拽属性。
+     *
+     * ⚠️ **「跨渠道」（`pinned`）块不可拖**：`aggregate` 是虚拟供应商
+     *   （按额度跨渠道选号），它不在 `providerOrder` 里，拖了也存不下
+     *   ⇒ 前端会「拖完弹回原位」，比不给拖更糟。
+     * ⚠️ 组内只有 1 个时也不可拖（拖了没有任何效果）。
+     */
+    const dragProps = pinned || dragCtx === undefined
+      ? { enabled: false }
+      : railDragPropsFor(p.id, dragCtx.openIds, dragCtx.closedIds, dragCtx.draggable);
     // 已关闭的供应商整行置灰（2026-11-06 用户要求「已关闭的供应商置灰」）。
     // ⚠️ 置灰的是**行容器**的类，但 CSS 只作用在 `.dim-jh-provider`（按钮）
     //    上，**不动开关** —— 开关在关闭态本来就是灰色的，再叠一层不透明度
@@ -13789,6 +13899,21 @@ export function JetHubPage({ rpcCall }) {
       key: p.id,
       'data-provider': p.id,
       'data-pinned': pinned ? 'true' : undefined,
+      /** ★ 拖拽排序（2026-11-30）：属性只在允许拖时挂，否则完全等同改动前。 */
+      ...(dragProps.enabled !== true ? {} : {
+        draggable: 'true',
+        onDragStart: dragProps.onDragStart,
+        onDragEnd: dragProps.onDragEnd,
+        onDragOver: dragProps.onDragOver,
+        onDrop: dragProps.onDrop,
+        'data-dragging': dragProps.isDragging ? 'true' : undefined,
+        'data-drop-target': dragProps.isDropTarget ? dragProps.dropPosition : undefined,
+        /**
+         * ⚠️ **不在行容器上写 `title`**：内层 button 已有 title 且铺满整行，
+         * 行容器的 title 永远不会显示（鼠标永远落在 button 上）。
+         * ⇒ 拖拽提示挂在 button 的 title 里（见下方，追加「拖动可调整顺序」）。
+         */
+      }),
     },
       React.createElement('button', {
         type: 'button',
@@ -13797,9 +13922,11 @@ export function JetHubPage({ rpcCall }) {
         'aria-selected': p.id === selected,
         // 标题带上关闭状态：行本身已经没有开关，用户得知道去哪儿打开它。
         // ⚠️ 按钮名是「供应商」（页头），文案要与它一致，否则用户找不到。
-        title: closed
+        // ★ 2026-11-30：允许拖时追加「拖动可调整顺序」——否则用户根本不知道能拖
+        //   （拖拽在视觉上完全无线索，本仓记过「功能存在但用户不知道」的先例）。
+        title: (closed
           ? `${p.label}（已关闭，可在页头「供应商」按钮里打开）`
-          : p.label,
+          : p.label) + (dragProps.enabled === true ? '（拖动可调整顺序）' : ''),
         onClick: () => selectProvider(p.id),
       },
       React.createElement(ProviderLogo, { provider: p.id }),
@@ -14174,29 +14301,52 @@ export function JetHubPage({ rpcCall }) {
     // 源码断言（`const { pinned } = splitPinnedProviders(PROVIDERS); const channels = PROVIDERS;`
     // 以及把 `groupProviders(channels, …)` 换成别名）—— 两句都绿、聚合却回到了渠道组里。
     const sections = buildRailSections(PROVIDERS, providerStatuses);
+    /**
+     * ★ 2026-11-30：拖拽上下文。
+     *
+     * ⚠️ `openIds` / `closedIds` 必须是**当前展示顺序**（不是声明顺序）：
+     *   纯函数 `nextProviderOrderAfterGroupDrop` 按「源与目标在各自组里的位置」
+     *   算新顺序，喂错顺序会让「往下拖一格」变成「跳到末尾」。
+     *
+     * ⚠️ 组内 < 2 个时不可拖：拖了没有任何效果，还让用户以为功能坏了。
+     */
+    const openRows = providerStatuses === null
+      ? sections.channels
+      : sortOpenProvidersByOrder(sections.open, providerOrder, PROVIDERS.map(p => p.id));
+    const closedRows = providerStatuses === null ? [] : sections.closed;
+    const openIds = openRows.map(p => p.id);
+    const closedIds = closedRows.map(p => p.id);
+    const openDragCtx = {
+      openIds,
+      closedIds,
+      draggable: openIds.length >= 2,
+    };
+    const closedDragCtx = {
+      openIds,
+      closedIds,
+      draggable: closedIds.length >= 2,
+    };
     const pinnedBlock = sections.pinned.length > 0
       ? React.createElement('div', { className: 'dim-jh-railPinned', key: 'pinned' },
           React.createElement('div', { className: 'dim-jh-railGroupTitle' }, '跨渠道'),
+          // ⚠️ 不传 dragCtx ⇒ `aggregate` 不可拖（见 renderProviderRow 的注释）。
           sections.pinned.map(p => renderProviderRow(p)))
       : null;
     if (providerStatuses === null) {
-      return [pinnedBlock, ...sections.channels.map(p => renderProviderRow(p))];
+      // 状态未读回时只有一组（全部当已打开）⇒ 用 open 的上下文。
+      return [pinnedBlock, ...openRows.map(p => renderProviderRow(p, openDragCtx))];
     }
-    const group = (title, list, key) => React.createElement('div', { className: 'dim-jh-railGroup', key },
+    const group = (title, list, key, dragCtx) => React.createElement('div', { className: 'dim-jh-railGroup', key },
       React.createElement('div', { className: 'dim-jh-railGroupTitle' }, title),
-      list.map(p => renderProviderRow(p)));
+      list.map(p => renderProviderRow(p, dragCtx)));
     return [
       pinnedBlock,
       // ⚠️ 第三个实参 = **声明顺序**（注册表全量 id）。传它才能让
       // `providerOrder` 里缺失的**新增** provider 落回它该在的位置，
       // 而不是被缀到末尾（真实缺陷，2026-10-17 用户报障
       // 「minimax 国际版的顺序应该在中国版下面」）。
-      group(
-        `已打开 (${sections.open.length})`,
-        sortOpenProvidersByOrder(sections.open, providerOrder, PROVIDERS.map(p => p.id)),
-        'open',
-      ),
-      group(`已关闭 (${sections.closed.length})`, sections.closed, 'closed'),
+      group(`已打开 (${sections.open.length})`, openRows, 'open', openDragCtx),
+      group(`已关闭 (${sections.closed.length})`, closedRows, 'closed', closedDragCtx),
     ];
   };
 

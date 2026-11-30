@@ -73,11 +73,16 @@ describe('splitPinnedProviders（纯逻辑）', () => {
 
 describe('左侧导航接线（源码级）', () => {
   const start = hub.indexOf('const renderRail = () =>')
-  // ⚠️ 先剥注释再断言：函数体里用注释写了「不要这样写」的**反例**（含
-  // `splitPinnedProviders(PROVIDERS)` 等字样），不剥注释会让 `not.toContain`
-  // 反而红。注释不是接线。
+  /**
+   * ⚠️ 切到「下一个顶层函数声明」为止，**不要**用 `hub.indexOf('};', start)`。
+   *
+   * 2026-11-30 起 renderRail 内部有嵌套对象字面量（rail 拖拽的 `openDragCtx`），
+   * 那些 `};` 会把切片提前截断 ⇒ 后续断言读到半截函数体（实测
+   * 「expected '' to contain …」）。
+   */
+  const nextFn = hub.slice(start + 10).search(/\n(?:export )?(?:const \w+ =|function )/)
   const rail = hub
-    .slice(start, hub.indexOf('};', start))
+    .slice(start, nextFn === -1 ? undefined : start + 10 + nextFn)
     .replace(/\/\*[\s\S]*?\*\//g, '')
     .replace(/^\s*\/\/.*$/gm, '')
 
@@ -93,11 +98,15 @@ describe('左侧导航接线（源码级）', () => {
 
   it('置顶块排在两个分组之前；状态未读到时也排在最前', () => {
     expect(rail).toMatch(/return \[\s*pinnedBlock,/)
-    expect(rail).toContain('return [pinnedBlock, ...sections.channels.map(')
+    // ★ 2026-11-30：rail 拖拽后，未读回状态那一支改用 `openRows`（它此时 =
+    //   全部渠道，因为没有 closed 组）。语义不变：pinned 仍排最前。
+    expect(rail).toMatch(/return \[pinnedBlock, \.\.\.(?:sections\.channels|openRows)\.map\(/)
   })
 
   it('置顶行带强调类名与副标题，且仍是 role=tab 的按钮（导航语义不变）', () => {
-    const rowStart = hub.indexOf('const renderProviderRow = (p) => {')
+    // ★ 2026-11-30：签名加了第二参 dragCtx，锚点用前缀匹配。
+    const rowStart = hub.indexOf('const renderProviderRow = (p')
+    expect(rowStart).toBeGreaterThan(-1)
     const row = hub.slice(rowStart, start)
     expect(row).toContain("'dim-jh-provider dim-jh-provider--pinned'")
     expect(row).toContain("'data-pinned': pinned ? 'true' : undefined")
