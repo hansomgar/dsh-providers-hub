@@ -38,6 +38,8 @@ import { AccountPool, asProxyText, isPolicyBlockedAccount } from './account-pool
 import { AUTO_PROVIDER as AUTO_PROVIDER_ID } from './auto-adapter.js'
 import { resolveAutoBadgeRewrite, type AutoBadgeState } from './auto-badge.js'
 import { broadcastCatalogChanged } from './catalog-broadcast.js'
+/** ★ 2026-11-30：供应商拖动顺序 ⇒ 重排 `ctx.llm.adapters`（模型选择器分组序）。 */
+import { reorderLlmAdapters } from './llm-adapters-order.js'
 // ★ 余额磁盘缓存（qoder 特例分支也要用，见 credits.balances 里那段说明）。
 import { noteDiskReading, readDiskReading } from './balance-disk-cache.js'
 import { gatewayPublicUrl, isGatewayEnabled, isGatewayHostFromEnv } from './openai-gateway/config.js'
@@ -12644,6 +12646,32 @@ function registerJetHubEndpoints(
         // 数组中不认识 / 缺失的 id 都有稳定兜底，并发下列表过期也不需要让用户
         // 重试，接受最后一次拖拽的结果即可。
         await pool.setProviderOrder(req.order)
+        /**
+         * ★★ 2026-11-30：**顺序变了就立刻重排 llm adapters**（实时生效）
+         *
+         * 用户需求：拖动供应商顺序 ⇒ 模型选择器里的分组跟着换序。
+         *
+         * 生效链路（宿主源码 + 实测）：
+         * ```
+         * ctx.llm.adapters（Map 插入序） → listProviders()
+         *   → buildModelCatalog 的 groups 顺序 → 模型选择器的 provider 分组
+         * ```
+         *
+         * ⚠️ `reorderLlmAdapters` 内部会 `emit('llm/adapters-updated')` ——
+         *   客户端 `ModelCatalogDirectory` 只在几个宿主事件上 `refresh()`，
+         *   不广播的话数据变了但下拉框仍是旧顺序。
+         *
+         * ⚠️ 全部包 try：重排失败不能让「顺序已落盘」这件事变成 RPC 失败
+         *   （用户看到报错会重复拖，而实际已经存好了）。
+         */
+        try {
+          const outcome = reorderLlmAdapters(ctx, req.order)
+          if (!outcome.changed && outcome.reason !== undefined) {
+            ctx.logger.info(`[jet-hub] 供应商顺序已存，但未重排 adapters：${outcome.reason}`)
+          }
+        } catch (error) {
+          ctx.logger.warn(`[jet-hub] 重排 llm adapters 异常: ${String(error)}`)
+        }
         ctx.logger.info(`[jet-hub] 已更新供应商自定义显示顺序（${req.order.length} 项）`)
         return { ok: true, value: undefined }
       }

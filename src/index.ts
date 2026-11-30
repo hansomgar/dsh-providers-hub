@@ -10,6 +10,8 @@ import { codeartsImagePart, codeartsVisionModel, registerCodeArtsLlm, PROVIDER a
 import { installAnalyzeImage } from './analyze-image.js'
 import { selectPrewarmProviders, startCatalogPrewarm } from './catalog-prewarm.js'
 import { broadcastCatalogChanged } from './catalog-broadcast.js'
+/** ★ 2026-11-30：`ctx.llm.adapters` 可操作性探针（供应商顺序 ⇒ 模型选择器分组序）。 */
+import { probeLlmAdapters, reorderLlmAdapters, writeApplyAliveMarker, writeLlmAdaptersProbe } from './llm-adapters-order.js'
 import { registerBuddyLlm } from './buddy-adapter.js'
 import { registerLobsteraiLlm } from './lobsterai-adapter.js'
 import { registerQoderLlm } from './qoder-adapter.js'
@@ -374,6 +376,29 @@ function lazyOpencodeUserAgent(): () => string {
  * 8 秒足够覆盖正常路径（实测首字节 720ms 量级），又不会让 UI 干等太久。
  */
 const OPENCODE_CATALOG_TIMEOUT_MS = 8_000
+
+/**
+ * ├── 2026-11-30 **模块顶层存活标记**（比 `apply()` 更早、零依赖）
+ *
+ * ## 为什么还要这一层
+ *
+ * 把标记接在 `apply()` 第一行后，**连续两轮重启都没产出任何文件**
+ * （连 TEMP 兜底也没有）。而更早那一轮的 TEMP 标记是有的 ⇒
+ * 说明存在「`apply()` 未被执行」的时刻。
+ *
+ * 本段在**模块被 import 的那一刻**就写文件：
+ *
+ * | 结果 | 含义 |
+ * |---|---|
+ * | 只有 `module-load` 标记 | 模块被加载，但 `apply()` 没跑（fiber 未激活 / 插件被跳过）|
+ * | 两个标记都有 | 正常，问题在探针内部 |
+ * | 都没有 | 模块根本没被加载（`dsh.profile.bundles` / 依赖链问题）|
+ *
+ * ⚠️ 全部包 try：模块顶层抛错会让**整个插件**加载失败，代价最大。
+ */
+try {
+  writeApplyAliveMarker(undefined, 'module-load')
+} catch { /* 标记失败绝不影响插件加载 */ }
 
 export const name = 'codearts-auth'
 // `connection` 刻意不列入静态 inject：它只由 Web bundle（dsh-client-connection）
@@ -1292,6 +1317,50 @@ export const probeById: Record<string, NonNullable<ProviderRuntime['probe']>> = 
 
 /** 注册 codeartsAuth 服务与 codearts LLM 路由（不注册斜杠命令）。 */
 export function apply(ctx: Context): void {
+  /**
+   * ├── 2026-11-30 **探针：`ctx.llm.adapters` 可操作性**（放在 apply 最开头）
+   *
+   * 用户需求：Jet Hub 拖动供应商顺序 ⇒ **模型选择器里的分组也跟着换序**。
+   *
+   * ## 为什么放最开头（第一次放末尾，实测没执行到）
+   *
+   * 探针原先接在 `apply()` 收尾处，重启后 `llm-adapters-probe.json`
+   * **根本没生成**。而探针函数本身自测完全正常（假 ctx 能写盘）
+   * ⇒ 只能是 `apply()` **在到达末尾之前就中断了**（中间某段抛错被 cordis 吞掉）。
+   *
+   * ⇒ 挪到最开头：不依赖后面任何逻辑，必定执行。
+   *
+   * ## 已查实的机制（读宿主 `app.asar` 的 `dsh-llm/lib/index.js`）
+   *
+   * ```js
+   * // L1872  class LlmRuntime
+   * // L1918  ⚠️ 普通属性，**不是** # 私有字段
+   * adapters = new Map()
+   * // L2014
+   * listProviders() { return [...this.adapters.values()] }   // ← Map 插入序
+   * ```
+   *
+   * 宿主 `buildModelCatalog` 用 `listProviders()` 建 groups ⇒ **重排该 Map 即可换序**。
+   *
+   * ## 本段只做**探测**，不改顺序
+   *
+   * ⚠️ 全部包在 try 里：探针失败绝不能让 Jet Hub 起不来。
+   */
+  try {
+    writeApplyAliveMarker(ctx, 'apply-entry')
+    const probe = probeLlmAdapters(ctx)
+    const written = writeLlmAdaptersProbe(ctx, probe)
+    if (probe.isMap) {
+      ctx.logger?.info?.(
+        `[jet-hub] llm.adapters 可操作（${probe.size} 个，顺序 ${probe.listProviders.slice(0, 6).join(', ')}…）→ ${written ?? '未写盘'}`,
+      )
+    } else {
+      ctx.logger?.warn?.(`[jet-hub] llm.adapters 探针: ${probe.error ?? '未知'} → ${written ?? '未写盘'}`)
+    }
+  } catch (error) {
+    ctx.logger?.warn?.(`[jet-hub] llm.adapters 探针异常: ${String(error)}`)
+  }
+
   // 本插件自带 Jet Hub 设置页，关闭 0.1.7 起由 Config schema 反渲染的自动表单
   // （老契约没有 configure()，静默跳过）。
   suppressAutoSettingsPage(ctx)
@@ -8607,6 +8676,43 @@ async function fetchBalanceReading(
       try { stopEnd() } catch { /* 忽略 */ }
     })
   })
+
+  /**
+   * ├── 2026-11-30 **按用户拖动的顺序重排 llm adapters**
+   *
+   * 用户需求：Jet Hub 设置页拖动供应商顺序 ⇒ **模型选择器里的分组跟着换序**。
+   *
+   * ## 为什么放在 `apply()` 末尾
+   *
+   * 探针在开头只看到 **3 个**系统 provider（`deepseek-official` /
+   * `deepseek-account` / `capi`），本插件的 30 个 adapter **还没注册**。
+   * 那时重排等于没做 ⇒ 必须在全部注册完成之后。
+   *
+   * ## 生效链路（宿主源码 + 实测）
+   *
+   * ```
+   * ctx.llm.adapters（Map 插入序）        ← 本段重排
+   *   → listProviders()
+   *   → buildModelCatalog 的 groups 顺序
+   *   → 模型选择器的 provider 分组
+   * ```
+   *
+   * ⚠️ 宿主把 `adapters` 改成私有字段时会**静默失效**（拿不到 Map），
+   *   故这里把 `reason` 写进日志，便于将来发现。
+   */
+  try {
+    const desired = pool.providerOrder()
+    const outcome = reorderLlmAdapters(ctx, desired)
+    if (outcome.changed) {
+      ctx.logger.info(
+        `[jet-hub] 已按自定义顺序重排 llm adapters（${outcome.before.length} 个）`,
+      )
+    } else if (outcome.reason !== undefined) {
+      ctx.logger.info(`[jet-hub] 未重排 llm adapters：${outcome.reason}`)
+    }
+  } catch (error) {
+    ctx.logger.warn(`[jet-hub] 重排 llm adapters 异常: ${String(error)}`)
+  }
 }
 
 
