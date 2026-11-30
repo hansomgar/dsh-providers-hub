@@ -2016,9 +2016,39 @@ function rotateRows(rows, startId, flatOf, flatGroupOf, enabledAccountIds, tierA
    *   与后端 `byRank` 同构；**只有判据这一格**改用元组。
    */
   const startRank = (typeof rankOf === 'function' ? rankOf : () => [CREDIT_ORDER_TIER.none, 0])(startRow);
+  /**
+   * ★★★ **掉档判据必须用「用户选的那个号」，不是 `startRow`**
+   *   （2026-11-30 第五次修正 —— 与后端 `rotateFromPreferred` 逐字节同构）。
+   *
+   * ## 缺陷（实测抓到的）
+   *
+   * `startRow` 在上方 ② 已被**「向后找第一个可用项」替换**：
+   * 用户选 `p5`（当前不可用）⇒ `anchor` 绕回 0 ⇒ `startRow = p1`。
+   * 于是这里算的是 `p1` 的档位，与 `selRank` 相等
+   * ⇒ `tierStillHeld = true` ⇒ 走「起点占首位」分支 ⇒ **p1 排第一**。
+   *
+   * 用户看到的正是这个：`p1 p2 p3 p4 p6 p7 p8 p5`
+   *（而他要 `p6 p7 p8 p1 p2 p3 p4 p5`）。
+   *
+   * ## 修法
+   *
+   * 判据改用**真正被选中的那个账号**（`startId` 对应的行）：
+   * - 它在候选里 ⇒ 用它自己的档位；
+   * - 它不在候选里（被滤掉）⇒ 视为「档位已丢失」⇒ 交出首位。
+   *
+   * ⚠️ 用户原则「循环起点不可用，则切换循环」—— 即使「选中时它就是
+   *   `none` 档、现在还是 `none`」（没变差），也必须走环切分支，
+   *   否则起点会以一个「不可用」的身份占首位。
+   */
+  const chosenRow = rows.find((row) => row?.accountId === startId);
+  const chosenRank = chosenRow === undefined
+    ? undefined
+    : (typeof rankOf === 'function' ? rankOf : () => [CREDIT_ORDER_TIER.none, 0])(chosenRow);
   const selRank = rotationStartTierRank(tierAtSelection);
-  const tierStillHeld = selRank !== undefined
-    && (startRank[0] < selRank[0] || (startRank[0] === selRank[0] && startRank[1] <= selRank[1]));
+  const chosenUnusable = chosenRank === undefined || chosenRank[0] >= CREDIT_ORDER_TIER.none;
+  const tierStillHeld = !chosenUnusable && selRank !== undefined && chosenRank !== undefined
+    && (chosenRank[0] < selRank[0] || (chosenRank[0] === selRank[0] && chosenRank[1] <= selRank[1]));
+  void startRank;
 
   if (!tierStillHeld) {
     /**
@@ -2053,39 +2083,96 @@ function rotateRows(rows, startId, flatOf, flatGroupOf, enabledAccountIds, tierA
      * | 没掉档（不变/变好）| **整表第一** | 起点之后循环，绕回档首至起点之前 |
      * | **掉档**（变差）| 按档序（更高档整档在前）| **以起点为循环起点** |
      */
-    /** 按八档 + 位次先排基准序。 */
-    const base = [...rows]
+    /**
+     * ★★★ **以起点的「池位次」为循环起点，做全序环切**
+     *   （2026-11-30 第四次修正 —— 与后端 `rotateFromPreferred` 逐字节同构）。
+     *
+     * ## 用户报障（原话）
+     *
+     * > 「这里选择了位次5 作为轮换起点，当它没有短临积分后，它就禁用了，
+     * >   这个没问题，交出首位，但是为什么首位是位次1，
+     * >   应该是位次5 的后面也就是位次6 呀，选择了位次5 作为循环起点，
+     * >   所以排序要从 5 开始，**5678-1234** 这样，当 5 不可用了，
+     * >   则变成 **678-1234-5** 这样呀」
+     *
+     * > 「选择轮换起点要记得这是起点，循环起点，所以作为一个原则，
+     * >   **循环起点不可用，则切换循环**」
+     *
+     * ## 缺陷
+     *
+     * 上一版把「起点所在档」当锚点做**档内循环**。起点掉到 `none` 档时，
+     * `none` 档在档序里排最后 ⇒ 其它档整档原样追加在前面 ⇒
+     * 输出变成 `1 2 3 4 6 7 8 | 5`（从位次1 开始，正是用户看到的错误）。
+     *
+     * ## 修法：**两条独立坐标轴**
+     *
+     * | 轴 | 作用 | 依据 |
+     * |---|---|---|
+     * | **循环轴** | 从谁的位次开始绕 | **池位次**（`enabledAccountIds`），与档位无关 |
+     * | **可用性轴** | 不可用的沉底 | 档位元组（`none` 最后）|
+     *
+     * ```
+     * ① 池位次环切：池 [1,2,3,4,5,6,7,8]、起点 5 ⇒ [6,7,8,1,2,3,4,5]
+     * ② 稳定排序：按档位元组排序（不可用沉底），同档**保持 ① 的相对序**
+     * ```
+     *
+     * ⚠️ 两步不能颠倒：先按档位排会丢失「从哪开始绕」的信息。
+     *
+     * ⚠️⚠️ **锚点用 `startId`（用户选的那个号），不能用 `startRow`** ——
+     *   后者已被「向后找第一个可用项」替换掉了。
+     *
+     * ⚠️⚠️ **环切必须两段都取**：`[起点之后…末尾] + [开头…起点]`。
+     *   只取前半段会让前面的号**静默消失**（实测：8 个号只剩 4 个，
+     *   界面上那些账号整个不见了 ⇒ 用户会以为账号被删）。
+     *
+     * ⚠️ 池缺席 / 起点不在池里 ⇒ 用候选原序当基准（等同旧行为，不引入新行为）。
+     */
+    const poolIds = Array.isArray(enabledAccountIds) ? enabledAccountIds : [];
+    const poolPosOf = (row) => {
+      const at = poolIds.indexOf(row?.accountId);
+      return at < 0 ? Number.MAX_SAFE_INTEGER : at;
+    };
+    const byPool = poolIds.length === 0
+      ? [...rows]
+      : [...rows].sort((a, b) => poolPosOf(a) - poolPosOf(b));
+    /**
+     * ★ **环切锚点 = 池里「起点之后」的第一个账号**。
+     *
+     * ⚠️ 起点**不一定在 `rows` 里**（被封禁 / 限流被候选过滤掉），而用户规则是
+     *   「循环起点不可用，则切换循环」—— 切换后从「起点位次的下一位」开始绕，
+     *   与起点本身在不在候选集无关。
+     *
+     * 三种定位（按优先级）：
+     * 1. 起点在 `byPool` 里 ⇒ 从它的**下一位**开始；
+     * 2. 起点不在 `byPool` 但**在池里**（被滤掉的形态）⇒ 从「池位次 > 起点」的
+     *    第一个候选开始；
+     * 3. 起点连池里都没有（账号已删）⇒ 不环切（原样，等同旧行为）。
+     */
+    /**
+     * ★ 环切起点：
+     * - **起点不可用** ⇒ 从它位次的**下一位**开始绕（用户原则「切换循环」）；
+     * - **起点可用**（只是档位变了 / 无快照）⇒ 从**起点本身**开始绕。
+     *
+     * ⚠️ 这个区分是关键：`tierStillHeld === false` 有两条成因，
+     *   一条是「起点不可用」（要切换循环），另一条是「档位变了但还可用」
+     *   （只是不再占整表第一，循环起点仍是它自己）。
+     */
+    const startAt = byPool.findIndex((row) => row?.accountId === startId);
+    let cutAt = startAt < 0 ? -1 : startAt + (chosenUnusable ? 1 : 0);
+    if (cutAt < 0) {
+      const startPos = poolIds.indexOf(startId);
+      if (startPos >= 0) {
+        cutAt = byPool.findIndex((row) => poolPosOf(row) > startPos);
+        if (cutAt < 0) cutAt = 0;
+      }
+    }
+    if (cutAt < 0) return [...rows];
+    const rotatedBase = [...byPool.slice(cutAt), ...byPool.slice(0, cutAt)];
+    /** ② 稳定排序：按档位元组（不可用沉底），同档保持 ① 的相对序。 */
+    return rotatedBase
       .map((row, index) => ({ row, index, rank: rankOf(row) }))
       .sort((a, b) => compareTierRank(a.rank, b.rank) || (a.index - b.index))
       .map((entry) => entry.row);
-    /** 再按「起点所在档 = 循环起点」重排。 */
-    const grouped = new Map();
-    for (const row of base) {
-      const key = groupKeyOf(row);
-      const list = grouped.get(key);
-      if (list === undefined) grouped.set(key, [row]);
-      else list.push(row);
-    }
-    const orderedKeys = [...grouped.keys()].sort((a, b) => {
-      const x = keyRankOf(a);
-      const y = keyRankOf(b);
-      return ((x[0] || 0) - (y[0] || 0)) || ((x[1] || 0) - (y[1] || 0));
-    });
-    const anchorKey = groupKeyOf(startRow);
-    const result = [];
-    for (const key of orderedKeys) {
-      const group = grouped.get(key);
-      if (key !== anchorKey) {
-        result.push(...group);
-        continue;
-      }
-      /** ★ 起点所在档：**以起点为循环起点**（起点 → 其后 → 绕回档首）。 */
-      const posInTier = group.findIndex((row) => row?.accountId === startRow?.accountId);
-      result.push(...(posInTier >= 0
-        ? [...group.slice(posInTier), ...group.slice(0, posInTier)]
-        : group));
-    }
-    return result;
   }
 
   // 按档分组（保持组内原序）

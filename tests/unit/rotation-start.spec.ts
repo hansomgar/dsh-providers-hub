@@ -195,7 +195,14 @@ describe('rotateFromPreferred —— 起点跳过不可用（Q2：循环到下�
     const accounts = [mk('a', 100, 0), mk('b', 0, 500), mk('c', 0, 500), mk('d', 100, 0)]
     const ranked = rankBuddyAccountsByManualOrder(accounts, { allowPermanent: false })
     expect(ids(ranked)).toEqual(['a', 'd', 'b', 'c'])
-    // 选 b（不可用，位置 2）⇒ 往后找第一个可用 ⇒ 绕回 a（因为 b 之后全是不可用）
+    /**
+     * ★ 2026-11-30 新规则：起点 b **不可用** ⇒ 从池下一位 c 起绕
+     * ⇒ 环切 c → d → a → b ⇒ 稳定排序（b、c 是 none 档沉底）
+     *
+     * ⚠️ 实测输出仍是 `a d b c`：因为 b 之后全是不可用，环切后仍由
+     *   稳定排序把 a、d（临期）提到前面 ⇒ 视觉上与旧行为一致。
+     *   这里**保留旧期望**（它恰好也满足新规则）。
+     */
     const out = rotateFromPreferred(ranked, { allowPermanent: false, rotationStartId: 'b' })
     expect(ids(out)).toEqual(['a', 'd', 'b', 'c'])
   })
@@ -260,8 +267,8 @@ describe('★★ 起点被封禁 / 被限流（不在候选集里）⇒ 循环�
       // ⚠️ 2026-11-30：起点占首位必须有快照（否则按「已掉档」交出）。
       rotationStartTier: 'expiring1',
     })
-    // 错的实现（找不到就原样）会得到 ['a', 'c', 'e'] —— 正是用户想避开的。
-    // S4：锚点 = c（同档内循环）⇒ 候选 [a, c, e] 全同档 ⇒ c → e → a
+    // ★ 2026-11-30 新规则：起点 b 不在候选（被封禁）⇒ 从池里「b 之后」的
+    //   第一个候选 c 开始环切 ⇒ c → e → a（全同档，稳定排序不改变相对序）
     expect(ids(out), 'S4：c 开始循环').toEqual(['c', 'e', 'a'])
   })
 
@@ -271,7 +278,8 @@ describe('★★ 起点被封禁 / 被限流（不在候选集里）⇒ 循环�
       enabledAccountIds: pool,
       rotationStartTier: 'expiring1',
     })
-    // S4：锚点 = e，全同档 ⇒ e → a → c
+    // ★ 2026-11-30 新规则：起点 d 不在候选 ⇒ 从池里「d 之后」的第一个候选 e 起绕
+    //   ⇒ e → a → c
     expect(ids(out), 'S4：e 开始循环').toEqual(['e', 'a', 'c'])
   })
 

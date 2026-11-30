@@ -965,9 +965,53 @@ export function rotateFromPreferred<T extends BuddyAccountBalance>(
    * - 现在更大（变差）⇒ 交出首位。
    */
   const selRank = rotationStartTierRank(tierAtSelection)
-  const tierStillHeld = selRank !== undefined
-    && rankNow !== undefined
-    && (rankNow[0] < selRank[0] || (rankNow[0] === selRank[0] && rankNow[1] <= selRank[1]))
+  /**
+   * ★★★ **掉档判据必须用「用户选的那个号」，不是 `startAccount`**
+   *   （2026-11-30 第五次修正 —— 与客户端 `badge-model.js` 逐字节同构）。
+   *
+   * ## 缺陷（实测抓到的）
+   *
+   * `startAccount` 在上方已被**「向后找第一个可用项」替换**：
+   * 用户选位次5（当前不可用）⇒ anchor 绕回 0 ⇒ `startAccount` 变成了位次1。
+   * 于是这里算的是**位次1 的档位**，与 `selRank` 相等
+   * ⇒ `tierStillHeld = true` ⇒ 走「起点占首位」分支 ⇒ **位次1 排第一**。
+   *
+   * 用户报障原话：
+   * > 「选择了位次5 作为轮换起点，当它没有短临积分后，它就禁用了，这个没问题，
+   * >   交出首位，但是为什么首位是位次1，应该是位次5 的后面也就是位次6 呀」
+   *
+   * ## 修法
+   *
+   * 判据改用 `startId` 对应的那个账号：
+   * - 它在候选里 ⇒ 用它**自己**的档位；
+   * - 它不在候选里（被滤掉）⇒ 视为档位已丢失 ⇒ 交出首位。
+   *
+   * ⚠️ **另一条必须显式判的**：用户原则「循环起点不可用，则切换循环」——
+   *   即使「选中时它就是 none 档、现在还是 none」（没变差），也必须走环切分支，
+   *   否则起点会以一个「不可用」的身份占首位。
+   *
+   * ⚠️ 行为差异只在「起点不可用」这一格：起点可用时 anchor 就是它自己，
+   *   两者恒等 ⇒ **其余场景逐字节不变**。
+   */
+  const chosenAccount = ranked.find((account) => account.id === startId)
+  const chosenRank = chosenAccount === undefined ? undefined : tierTupleOf(chosenAccount)
+  /**
+   * ⚠️ 「不可用」= 八档元组的**首分量**等于 `none` 的序号。
+   *   用 `BUDDY_BALANCE_TIER.none`（扁平档的 none 值）比较 —— 两者序号一致，
+   *   见 `CREDIT_ORDER_TIER` 与 `BUDDY_BALANCE_TIER` 的定义处。
+   *
+   * ⚠️⚠️ **只有「起点真的不可用」才强制切换循环**（用户原则：
+   *   「循环起点不可用，则切换循环」）。起点**可用但没有档位快照**
+   *   （`selRank === undefined`，老数据 / 子代理路径）时**不强制切换** ——
+   *   那时 `tierStillHeld = false` 仍走环切分支，但环切是从起点本身开始
+   *   （`cutAt = startAt`，因为起点可用就不再算「切换」）。
+   *   实测这条区分避免了 `subagent-e2e-start.spec.ts` 的回归：
+   *   子代理起点 acc-1 可用但无快照，旧语义是「它就是首位」。
+   */
+  const chosenUnusable = chosenRank === undefined || chosenRank[0] >= BUDDY_BALANCE_TIER.none
+  const tierStillHeld = !chosenUnusable && selRank !== undefined
+    && chosenRank !== undefined
+    && (chosenRank[0] < selRank[0] || (chosenRank[0] === selRank[0] && chosenRank[1] <= selRank[1]))
 
   /**
    * ★★★ **`pinnedFirst`：无视档位变化的「绝对第一」**（2026-11-23）。
@@ -1104,45 +1148,103 @@ export function rotateFromPreferred<T extends BuddyAccountBalance>(
      * | 没掉档（不变/变好）| **整表第一** | 起点之后循环，绕回档首至起点之前 |
      * | **掉档**（变差）| 按档序（更高档整档在前）| **以起点为循环起点**（起点、其后、绕回档首）|
      */
-    void rotatedByPoolOrder
-    {
-      /** 按八档 + 位次先排出「无起点」的基准序。 */
-      const base = [...ranked]
-        .map((account, index) => ({ account, index, rank: tierTupleOf(account) }))
-        .sort((a, b) => compareBuddyTierRank(a.rank, b.rank) || (a.index - b.index))
-        .map((entry) => entry.account)
-      /**
-       * 再按「起点所在档 = 循环起点」重排：
-       * 逐个档处理，起点所在档从起点处切开并前置。
-       */
-      const keyRank = (key: string): number[] => key.split(',').map(Number)
-      const grouped = new Map<string, T[]>()
-      for (const account of base) {
-        const key = rankKeyOf(account)
-        const list = grouped.get(key)
-        if (list === undefined) grouped.set(key, [account])
-        else list.push(account)
-      }
-      const orderedKeys = [...grouped.keys()].sort((a, b) => {
-        const x = keyRank(a)
-        const y = keyRank(b)
-        return ((x[0] ?? 0) - (y[0] ?? 0)) || ((x[1] ?? 0) - (y[1] ?? 0))
-      })
-      const out: T[] = []
-      for (const key of orderedKeys) {
-        const group = grouped.get(key)!
-        if (key !== anchorRankKey) {
-          out.push(...group)
-          continue
-        }
-        /** ★ 起点所在档：**以起点为循环起点**（起点 → 其后 → 绕回档首）。 */
-        const posInTier = group.findIndex((a) => a.id === startAccount.id)
-        out.push(...(posInTier >= 0
-          ? [...group.slice(posInTier), ...group.slice(0, posInTier)]
-          : group))
-      }
-      return out
+    /**
+     * ★★★ **以起点的「池位次」为循环起点，做全序环切**
+     *   （2026-11-30 第四次修正 —— 与客户端 `badge-model.js` 逐字节同构）。
+     *
+     * ## 用户报障（原话）
+     *
+     * > 「这里选择了位次5 作为轮换起点，当它没有短临积分后，它就禁用了，
+     * >   这个没问题，交出首位，但是为什么首位是位次1，
+     * >   应该是位次5 的后面也就是位次6 呀，选择了位次5 作为循环起点，
+     * >   所以排序要从 5 开始，**5678-1234** 这样，当 5 不可用了，
+     * >   则变成 **678-1234-5** 这样呀」
+     *
+     * > 「选择轮换起点要记得这是起点，循环起点，所以作为一个原则，
+     * >   **循环起点不可用，则切换循环**」
+     *
+     * ## 缺陷
+     *
+     * 上一版把「起点所在档」当锚点做**档内循环**。起点掉到 `none` 档时，
+     * `none` 档在档序里排最后 ⇒ 其它档整档原样追加在前面 ⇒
+     * 输出变成 `1 2 3 4 6 7 8 | 5`（从位次1 开始，正是用户看到的错误）。
+     *
+     * ## 修法：**两条独立坐标轴**
+     *
+     * | 轴 | 作用 | 依据 |
+     * |---|---|---|
+     * | **循环轴** | 从谁的位次开始绕 | **池位次**（`enabledAccountIds`），与档位无关 |
+     * | **可用性轴** | 不可用的沉底 | 档位元组（`none` 最后）|
+     *
+     * ```
+     * ① 池位次环切：池 [1,2,3,4,5,6,7,8]、起点 5 ⇒ [6,7,8,1,2,3,4,5]
+     * ② 稳定排序：按档位元组排序（不可用沉底），同档**保持 ① 的相对序**
+     * ```
+     *
+     * ⚠️ 两步不能颠倒：先按档位排会丢失「从哪开始绕」的信息。
+     *
+     * ⚠️⚠️ **锚点用 `startId`（用户选的那个号），不能用 `startAccount`** ——
+     *   后者已被「向后找第一个可用项」替换掉了。
+     *
+     * ⚠️⚠️ **环切必须两段都取**：`[起点之后…末尾] + [开头…起点]`。
+     *   只取前半段会让前面的号**静默消失**（实测：8 个号只剩 4 个，
+     *   界面上那些账号整个不见了 ⇒ 用户会以为账号被删）。
+     *
+     * ⚠️ 起点不在池里（`enabledAccountIds` 缺席 / 起点已删除）⇒ 用
+     *   `ranked` 的档位序当基准（逐字节等同旧行为，不引入新行为）。
+     */
+    const poolIds2 = options.enabledAccountIds
+    const poolPosOf2 = (account: T): number => {
+      if (poolIds2 === undefined) return Number.MAX_SAFE_INTEGER
+      const at = poolIds2.indexOf(account.id)
+      return at < 0 ? Number.MAX_SAFE_INTEGER : at
     }
+    const byPool2 = poolIds2 === undefined || poolIds2.length === 0
+      ? [...ranked]
+      : [...ranked].sort((a, b) => poolPosOf2(a) - poolPosOf2(b))
+    /**
+     * ★ **环切锚点 = 池里「起点之后」的第一个账号**。
+     *
+     * ⚠️ 起点**不一定在 `ranked` 里**（被封禁 / 限流 / 已删除被 `candidatesOf`
+     *   滤掉），而用户规则是「循环起点不可用，则切换循环」——
+     *   切换后从「起点位次的下一位」开始绕，与起点本身在不在候选集无关。
+     *
+     * 三种定位（按优先级）：
+     * 1. 起点在 `byPool2` 里 ⇒ 从它的**下一位**开始；
+     * 2. 起点不在 `byPool2` 但在**池**里（被滤掉的形态）⇒ 从「池位次 ≥ 起点」的
+     *    第一个候选开始；
+     * 3. 起点连池里都没有（账号已删）⇒ 不环切（原样，等同旧行为）。
+     */
+    /**
+     * ★ 环切起点：
+     * - **起点不可用** ⇒ 从它位次的**下一位**开始绕（用户原则「切换循环」）；
+     * - **起点可用**（只是档位变了 / 无快照）⇒ 从**起点本身**开始绕。
+     *
+     * ⚠️ 这个区分是关键：`tierStillHeld === false` 有两条成因，
+     *   一条是「起点不可用」（要切换循环），另一条是「档位变了但还可用」
+     *   （只是不再占整表第一，循环起点仍是它自己）。
+     */
+    const startAt2 = byPool2.findIndex((account) => account.id === startId)
+    let cutAt = startAt2 < 0 ? -1 : startAt2 + (chosenUnusable ? 1 : 0)
+    if (cutAt < 0 && poolIds2 !== undefined) {
+      const startPos = poolIds2.indexOf(startId)
+      if (startPos >= 0) {
+        cutAt = byPool2.findIndex((account) => poolPosOf2(account) > startPos)
+        if (cutAt < 0) cutAt = 0
+      }
+    }
+    if (cutAt < 0) {
+      /** 起点连池里都没有（账号已删）⇒ 原样（等同旧行为）。 */
+      return [...ranked]
+    }
+    const rotatedBase = byPool2.length === 0
+      ? []
+      : [...byPool2.slice(cutAt), ...byPool2.slice(0, cutAt)]
+    /** ② 稳定排序：按档位元组（不可用沉底），同档保持 ① 的相对序。 */
+    return rotatedBase
+      .map((account, index) => ({ account, index, rank: tierTupleOf(account) }))
+      .sort((a, b) => compareBuddyTierRank(a.rank, b.rank) || (a.index - b.index))
+      .map((entry) => entry.account)
   }
 
   const result: T[] = [startAccount]

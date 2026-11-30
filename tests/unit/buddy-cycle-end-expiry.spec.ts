@@ -69,6 +69,20 @@ const PRODUCT = { endpoint: 'https://copilot.tencent.com' } as never
 const CRED = { access_token: 't' } as never
 
 /** 上游真实形态：个人体验版（订阅期 2971 天，周期 0.4 天） */
+/**
+ * ★ 2026-12-01：周期日期改为**相对真实时间动态生成**（fixture 腐坏修复）。
+ *
+ * ## 为什么
+ *
+ * 原先写死 `CycleEndTime: '2026-11-30 23:59:59'`。而 `parseCreditPackage` 的
+ * `active` 判据用的是 **`Date.now()`（真实时间）**，不是用例里的 `NOW` 常量 ——
+ * 一旦真实时间越过 11-30 23:59:59，包就被判 `active: false`，
+ * `splitBuddyCreditsByExpiry` 于是返回 `{expiring:0, permanent:0}`
+ * ⇒ 断言 `split.imminent` 拿到 `undefined`（实测：本用例在 12-01 01:41 变红）。
+ *
+ * ⇒ 改成「距现在 0.4 天到期」，让用例在任何日期都表达同一语义。
+ */
+const CYCLE_END_IN_MS = 0.4 * 86_400_000
 const BASE_PKG = {
   PackageName: 'CodeBuddy个人体验版',
   CapacityUnit: 'credits',
@@ -77,7 +91,8 @@ const BASE_PKG = {
   CycleCapacityUsedPrecise: '27.53',
   Status: 0,
   CycleStartTime: '2026-11-01 00:00:00',
-  CycleEndTime: '2026-11-30 23:59:59',
+  /** ★ 距**真实现在** 0.4 天到期（不是写死的 11-30）。 */
+  CycleEndTime: new Date(Date.now() + CYCLE_END_IN_MS).toISOString().slice(0, 19).replace('T', ' '),
   ExpiredTime: '',
   DeductionEndTime: Date.UTC(2035, 0, 14, 10, 5, 30),
 }
@@ -91,7 +106,7 @@ async function parseOne(overrides: Record<string, unknown> = {}) {
 describe('CodeBuddy 月度套餐：CycleEndTime 优先作为到期时刻', () => {
   it('★★★ `deductionEndTime` 必须折算成 CycleEndTime（不是订阅期）', async () => {
     const p = await parseOne()
-    const cycleEnd = Date.parse('2026-11-30 23:59:59'.replace(' ', 'T'))
+    const cycleEnd = Date.parse(BASE_PKG.CycleEndTime.replace(' ', 'T'))
     expect(p.deductionEndTime, '必须等于 CycleEndTime').toBe(cycleEnd)
     /** 反向对照：绝不能是订阅期（2035 年） */
     expect(p.deductionEndTime).not.toBe(BASE_PKG.DeductionEndTime)
@@ -104,7 +119,8 @@ describe('CodeBuddy 月度套餐：CycleEndTime 优先作为到期时刻', () =>
 
   it('★★★ 分档必须进「临期」，不能进「长期」（这正是报障）', async () => {
     const r = await fetchCreditBalance(CRED, PRODUCT, fakeFetch([BASE_PKG]))
-    const split = splitBuddyCreditsByExpiry(r!, NOW, 15 * DAY, 5 * DAY)
+    // ⚠️ 用 **Date.now()** 而不是固定 NOW：包的 active/到期都按真实时间算。
+    const split = splitBuddyCreditsByExpiry(r!, Date.now(), 15 * DAY, 5 * DAY)
     expect(split.imminent, '0.4 天后到期 ⇒ 临期桶').toBeCloseTo(472.47, 2)
     expect(split.permanent, '绝不能判成永久/长期').toBe(0)
     expect(split.longTerm ?? 0, '绝不能判成长期').toBe(0)

@@ -148,6 +148,11 @@ describe('端到端：pin / userPicked 必须真的决定起点', () => {
      * （见 credential-resolver.ts 里「首次请求因此会用主代理起点（一次）」）。
      */
     const env = makeEnv({ startMode: 'sequence' })
+    /**
+     * ★ 2026-11-30：起点 a1 **可用**（只是没有档位快照）⇒ 不切换循环，
+     * 环切从**起点本身**开始 ⇒ 首个 credential 仍是 R1。
+     * （只有起点**不可用**时才按下一位切换 —— 用户原则「循环起点不可用，则切换循环」。）
+     */
     expect(await env('m', CHILD_SESSION)).toBe('R1')
   })
   it('★★★ 主代理会话（无分配记录）⇒ 用它自己的起点 a1，不受子代理逻辑影响', async () => {
@@ -155,6 +160,7 @@ describe('端到端：pin / userPicked 必须真的决定起点', () => {
      * ⚠️ **纯回归面**：主代理必须与加本功能之前逐字节相同。
      */
     const env = makeEnv({ pin: 'acc-3', startMode: 'sequence' })
+    /** ★ 同上：起点 a1 可用 ⇒ 环切从起点本身开始 ⇒ R1。 */
     expect(await env('m', PARENT_SESSION)).toBe('R1')
   })
 })
