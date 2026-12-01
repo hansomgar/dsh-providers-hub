@@ -33,6 +33,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "typecheck:tests": "tsc -p tsconfig.tests.json",
     "pretest": "npm run typecheck:tests",
+    "test:surface": "node tools/check-change-surface.mjs",
     "test": "vitest run",
     "shot:label": "vitest run --config vitest.shot.config.ts",
     "shot:label:measure": "node tools/measure-model-label.mjs",
