@@ -55,13 +55,40 @@ export interface RenewRescueResult {
 }
 
 /**
+ * ★★★ **是否允许写真实目录**（2026-12-01，测试污染事故后新增）。
+ *
+ * ## 事故
+ *
+ * 本模块第一版直接 `homedir()` 落盘。跑 `vitest` 时，
+ * `qwenwork-renewal.spec.ts` / `cline-auth.spec.ts` 等用例会真的走到
+ * 「200 但解析失败」分支 ⇒ **在用户的真实 `~/.dsh/jet-hub/renew-rescue/`
+ * 里写进了 10 个测试替身文件**（accountId 是 `unknown` / `qwenworkintl-t1`）。
+ *
+ * 危害：① 污染用户目录；② 抢救文件**含令牌**，测试假数据混进去会干扰
+ * 真正需要人工核对的现场；③ 每个跑测试的开发者都会留下垃圾。
+ *
+ * ## 修法
+ *
+ * 判据取 `NODE_ENV === 'test'` 与 `VITEST`（vitest 会自动设后者）。
+ * 命中时**默认不落盘**，但允许调用方用 `home` 显式指定临时目录
+ * （`renew-rescue.spec.ts` 就是这么测的）。
+ *
+ * ⚠️ 这条守卫**不得**放宽成「生产也跳过」—— 生产环境抢救是唯一救命通道。
+ */
+function isTestEnvironment(): boolean {
+  return process.env.NODE_ENV === 'test'
+    || process.env.VITEST !== undefined
+    || process.env.VITEST_WORKER_ID !== undefined
+}
+
+/**
  * 把「200 但无法解析」的续期响应原文落盘。
  *
  * @param params.provider provider id（如 `'cline'`），用于文件名前缀。
  * @param params.accountId 账号 id；缺失时用 `'unknown'`（仍落盘，便于排查）。
  * @param params.rawText 响应体原文。
- * @param params.reason 为什么解析失败（写进文件名旁的 `.meta.json`，便于排查）。
- * @param params.home 覆盖 home 目录（单测注入用）。
+ * @param params.reason 为什么解析失败（写进 `.meta.json`，便于排查）。
+ * @param params.home 覆盖 home 目录（**单测必须传**，否则测试环境下不落盘）。
  * @returns 落盘结果；**任何异常都被吞掉**并返回 `{ saved: false }`。
  */
 export async function rescueRenewResponse(params: {
@@ -71,6 +98,12 @@ export async function rescueRenewResponse(params: {
   reason: string
   home?: string
 }): Promise<RenewRescueResult> {
+  /**
+   * ⚠️ **测试环境且未显式给 `home` ⇒ 不落盘**（见 `isTestEnvironment`）。
+   *   显式给了 `home`（临时目录）就照常写 —— 那是用例自己的沙箱。
+   */
+  if (params.home === undefined && isTestEnvironment()) return { saved: false }
+
   try {
     const dir = join(params.home ?? homedir(), '.dsh', 'jet-hub', RESCUE_DIR)
     await mkdir(dir, { recursive: true })

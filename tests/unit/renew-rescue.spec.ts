@@ -126,3 +126,37 @@ describe('rescueRenewResponse：200 后解析失败的抢救通道', () => {
     }
   })
 })
+
+describe('★ 测试隔离：不得污染真实 ~/.dsh', () => {
+  /**
+   * 2026-12-01 事故：本模块第一版直接 `homedir()` 落盘，跑 vitest 时
+   * 在用户真实目录写进 10 个测试替身文件（含令牌）。
+   */
+  it('★★★ 测试环境下、未显式给 home ⇒ 必须**不落盘**', async () => {
+    /** 不传 home ⇒ 走默认路径分支。 */
+    const r = await rescueRenewResponse({
+      provider: 'cline',
+      accountId: 'should-not-be-written',
+      rawText: '{"x":1}',
+      reason: '测试隔离验证',
+    })
+    expect(r.saved, '测试环境默认不得落盘').toBe(false)
+    expect(r.path, '不该返回路径').toBeUndefined()
+  })
+
+  it('★★ 显式给 home（临时目录）⇒ 照常落盘（用例自己的沙箱）', async () => {
+    const home = makeHome()
+    try {
+      const r = await rescueRenewResponse({
+        provider: 'cline',
+        accountId: 'sandboxed',
+        rawText: 'x',
+        reason: 'r',
+        home,
+      })
+      expect(r.saved, '显式沙箱必须能写').toBe(true)
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+})
