@@ -2726,7 +2726,18 @@ col.dim-jh-ledgerColAccount { width: 12.68%; }
  * 实测效果：15 个号的弹窗 504px → 约 430px。
  */
 .dim-jh-badgeRow.dim-jh-badgeRowInline { margin-top: 0; }
-.dim-jh-badgeRow.dim-jh-badgeRowInline + .dim-jh-badgeRow.dim-jh-badgeRowInline { margin-top: -4px; }
+/**
+ * ★★★ 2026-12-01 用户要求：**行距改成 20px**。
+ *
+ * 历史：这条曾是 margin-top: -4px，把实际行距从 20px 压到 16px
+ *（当初为了「默认显示 15 个」硬压高度，注释见上方）。
+ * 用户现在明确要 20px ⇒ 去掉负边距，行距 = line-height = 20px。
+ *
+ * ⚠️ 代价：29 个账号的列表会比之前高 29×4 = 116px。
+ *   由 .dim-jh-badgeScroll 的 max-height 吸收（超出滚动），
+ *   不会把弹窗撑高。
+ */
+.dim-jh-badgeRow.dim-jh-badgeRowInline + .dim-jh-badgeRow.dim-jh-badgeRowInline { margin-top: 0; }
 
 /**
  * ⚠️⚠️ **'display: contents' 在这里是错的 —— 必须用 'display: inline'**

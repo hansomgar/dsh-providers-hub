@@ -231,3 +231,31 @@ describe('★ 弹窗只在账号列表滚动（2026-12-01 用户要求）', () =
     expect(body, '★★★ 行高必须是 20px').toMatch(/line-height:\s*20px/)
     expect(body, '★★ 必须仍是 display:block（flex 会拆行）').toMatch(/display:\s*block/)
   })
+
+  it('★★★ 账号行距必须是 20px（用户 2026-12-01 明确要求）', () => {
+    /**
+     * 历史：相邻账号行曾有 `margin-top: -4px`，把实际行距从 20px 压到 16px
+     *（当初为了「默认显示 15 个」硬压高度）。
+     *
+     * 用户 2026-12-01 明确要求「行距改成 20px」⇒ 去掉负边距，
+     * 行距 = line-height = 20px。
+     *
+     * ⚠️ 代价：29 个账号的列表高 29×4 = 116px，由滚动区吸收
+     *   （实测弹窗总高仍 488px 不变）。
+     */
+    const styles = read('jet-hub-styles.js')
+    const code = styles.replace(/\/\*[\s\S]*?\*\//g, '')
+
+    /** ① 行高声明必须是 20px。 */
+    const rowRule = /\.dim-jh-badgeRow\.dim-jh-badgeRowInline \{([^}]*)\}/.exec(code)
+    expect(rowRule, '必须有 RowInline 规则').not.toBeNull()
+    expect(rowRule![1], '★★★ line-height 必须是 20px').toMatch(/line-height:\s*20px/)
+
+    /** ② 相邻行之间**不得**再有负边距。 */
+    const adj = /\.dim-jh-badgeRow\.dim-jh-badgeRowInline \+ \.dim-jh-badgeRow\.dim-jh-badgeRowInline \{([^}]*)\}/.exec(code)
+    expect(adj, '必须有相邻行规则').not.toBeNull()
+    expect(
+      adj![1],
+      '★★★ 相邻行不得有负边距 —— 它会把行距压成 16px',
+    ).not.toMatch(/margin-top:\s*-/)
+  })
