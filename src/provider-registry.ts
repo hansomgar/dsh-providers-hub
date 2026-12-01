@@ -418,6 +418,23 @@ export const PROVIDER_REGISTRY: readonly ProviderDescriptor[] = Object.freeze([
     //    实现在 `raccoon-credits.ts` 的 `claimRaccoonDailyCheckin`。
     //    `onboardingTasks` 是 3000 分的**幂等一次性**桌面端登录奖励。
     credits: { balance: true, dailyCheckin: true, onboardingTasks: true },
+    /**
+     * ★★★ **2026-12-01：开启「分笔到期」两个能力位**（用户要求照 buddy 系）。
+     *
+     * 真机取证（4 个账号、`GET /points/v2/bills?type=income` 逐条）：
+     * 每条 `daily_grant` 都带 `grant_at` + **`expire_at`**（发放日 +6 天 23:59:59），
+     * 而 `reward_grant`（注册礼包/邀请奖励）**两者都没有** ⇒ 上游明确它不过期。
+     *
+     * ⇒ 每日积分现在**逐笔一个 `CreditPackage`**（各带真实的 `deductionEndTime`），
+     *   于是：
+     * - `creditPackages: true` —— 悬停列出每一笔（含「距到期 N 天」）；
+     * - `usesExpiryWindow: true` —— 让这 7 天窗口真正参与「临期/短期」分档
+     *   （不开这格时，`windowDays`/阈值都不会下发，逐笔到期信息就用不上）。
+     *
+     * ⚠️ 实现在 `raccoon-credits.ts` 的 `dailyPackagesOf`（含 FEFO 夹取的理由）。
+     */
+    creditPackages: true,
+    usesExpiryWindow: true,
     settingsNamespace: 'llm-raccoon',
     channel: true,
   },

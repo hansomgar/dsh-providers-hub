@@ -102,7 +102,17 @@ describe('★★★ 档次窗口弹窗的入口：必须是「窗口 ∪ 锁定�
       WINDOW_ONLY,
       '★★★ 「有窗口但没锁定」的家：弹窗里不渲染锁行是正确的，'
       + '但若新增了家，请确认它真的没有锁定需求',
-    ).toEqual(['codearts', 'doubao', 'today', 'todayintl'])
+    ).toEqual([
+      /**
+       * ⚠️ 顺序 = **registry 注册顺序**（`WINDOWED` 直接由 registry 过滤而来，
+       *    没有排序）⇒ 这里必须按注册顺序写，不能按字母序。
+       */
+      'codearts',
+      /** ⚠️ raccoon 2026-12-01 加入 `usesExpiryWindow`（分笔到期）；它**不**开锁定。 */
+      'raccoon',
+      'doubao',
+      'today', 'todayintl',
+    ])
   })
 
   it('★★★ 窗口那几行仍按 `usesExpiryWindow` 门控（loomy 不该看到窗口输入框）', () => {

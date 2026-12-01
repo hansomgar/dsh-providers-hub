@@ -587,7 +587,10 @@ describe('★ windowDays 由 registry 的 usesExpiryWindow 驱动（不是「是
       // ⚠️ 顺序必须与 `withWindow` 的 `.sort()` 一致（字典序）。
       'astudio', 'autoclaw', 'autoclawintl', 'buddy', 'codearts', 'doubao', 'lobsterai',
       'magicrew', 'magicrewintl', 'minimax', 'minimaxintl', 'officeace', 'qoder', 'qodercn',
-      'qwenworkintl', 'today', 'todayintl', 'trae', 'workbuddy',
+      'qwenworkintl',
+      // ⚠️ raccoon 2026-12-01 加入（分笔到期，见 raccoon-credits.ts）
+      'raccoon',
+      'today', 'todayintl', 'trae', 'workbuddy',
     ])
   })
 })

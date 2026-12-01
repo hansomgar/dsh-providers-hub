@@ -628,9 +628,17 @@ export class RaccoonAuth extends Service {
     return this.resolveDefaultCredential()
   }
 
-  /** 查询积分余额（供 Jet Hub 账号卡片）。 */
+  /**
+   * 查询积分余额（供 Jet Hub 账号卡片）。
+   *
+   * ★ 2026-12-01：`includeExpiry: true` —— 让「每日积分」按上游账单的
+   *   `expire_at` 拆成**逐笔到期**的包（每个带真实的 `deductionEndTime`），
+   *   于是卡片与弹窗都能显示「距到期 N 天」、并参与临期/短期分档。
+   *   ⚠️ 代价是多打一次 `/points/v2/bills`（只读）——
+   *   签到对账那条路**不走这里**，故不受影响。
+   */
   async fetchCreditBalance(credential: RaccoonCredential): Promise<CreditBalance | null> {
-    return fetchRaccoonCreditBalance(this.product, credential, this.fetchImpl)
+    return fetchRaccoonCreditBalance(this.product, credential, this.fetchImpl, { includeExpiry: true })
   }
 
   /** 领取一次性登录奖励。 */

@@ -1768,6 +1768,20 @@ describe('supportsCreditPackageList 的门控', () => {
     }
   })
 
+  /**
+   * ★ **raccoon 于 2026-12-01 转为真**（用户要求「真实到期 + 分笔到期」）。
+   *
+   * 真机取证（4 个账号、`GET /points/v2/bills?type=income` 逐条）：
+   * 每笔 `daily_grant` 都带 `grant_at` + **`expire_at`**（发放日 +6 天
+   * 23:59:59），而 `reward_grant` 两者都没有 ⇒ 上游明确它不过期。
+   *
+   * ⇒ `raccoon-credits.ts` 的 `dailyPackagesOf` 把每日积分拆成**逐笔包**
+   *   （各带真实 `deductionEndTime`），列表才有东西可列、才分得出「距到期 N 天」。
+   */
+  it('raccoon 为真（2026-12-01：每日积分已按上游 expire_at 逐笔拆包）', () => {
+    expect(supportsCreditPackageList('raccoon')).toBe(true)
+  })
+
   /** 关键：loomy 虽支持「锁定永久积分」，但**不能**挂包列表。 */
   it('loomy 为假（它的两个池是合成的、无到期字段，列出会把每日赠送标成永久）', () => {
     expect(supportsCreditPackageList('loomy')).toBe(false)
@@ -1779,7 +1793,7 @@ describe('supportsCreditPackageList 的门控', () => {
     //    `deductionEndTime`），并登记了 `creditPackages: true` ——
     //    `provider-registry.spec.ts` 的「usesExpiryWindow 必须有 creditPackages」
     //    守卫强制两者一致。它**不**开 `permanentLock`，与本用例无关。
-    for (const p of ['cline', 'raccoon', '', undefined]) {
+    for (const p of ['cline', '', undefined]) {
       expect(supportsCreditPackageList(p as never), String(p)).toBe(false)
     }
   })

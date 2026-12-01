@@ -736,7 +736,14 @@ export function createProviderCredits(
         const viaInstance = deps.raccoon?.fetchCreditBalance
         const balance = typeof viaInstance === 'function'
           ? await viaInstance.call(deps.raccoon, credential as RaccoonCredential)
-          : await fetchRaccoonCreditBalance(RACCOON, credential as RaccoonCredential)
+          /**
+           * ★ 2026-12-01：兜底腿也必须 `includeExpiry: true`。
+           *
+           * ⚠️ 主路径（`viaInstance` = `raccoon-auth.ts` 的方法）已带上它，
+           *   这条兜底是「实例未注入」时的替代实现 —— **两条腿口径必须相同**，
+           *   否则同一次展示会因走哪条腿而有无逐笔到期（本仓 failure-class #1）。
+           */
+          : await fetchRaccoonCreditBalance(RACCOON, credential as RaccoonCredential, fetch, { includeExpiry: true })
         // ⚠️ 查不到时带原因（**不显示成 0** —— 0 是「已用光」的语义，
         // 把「查询失败」显示成 0 会让用户以为自己积分没了）。
         return balance === null ? fail('积分查询失败（凭据失效或响应异常）') : ok(balance)

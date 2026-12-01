@@ -311,7 +311,7 @@ describe('从 registry 派生的能力表与既有断言逐条相等', () => {
     ])
   })
 
-  it('usesExpiryWindow 恰好是 16 家（loomy 不在内，它没有窗口概念；autoclaw 2026-10-17、qoder/qodercn/astudio/minimax/minimaxintl/codearts 2026-10-20、magicrew/magicrewintl 2026-11-01、doubao 2026-11-26 加入）', () => {
+  it('usesExpiryWindow 恰好是 17 家（raccoon 2026-12-01 加入）（loomy 不在内，它没有窗口概念；autoclaw 2026-10-17、qoder/qodercn/astudio/minimax/minimaxintl/codearts 2026-10-20、magicrew/magicrewintl 2026-11-01、doubao 2026-11-26 加入）', () => {
     const win = PROVIDER_REGISTRY.filter((d) => d.usesExpiryWindow === true)
       .map((d) => d.id).sort()
     // ⚠️ autoclaw 2026-10-17 加入：流水每笔发放带 `wallet_expires_at`，未过期批次
@@ -347,6 +347,12 @@ describe('从 registry 派生的能力表与既有断言逐条相等', () => {
       //    「长期 / 临期」两段可分。它与上面的 `permanentLock: true` 是**两个位**，
       //    两处都必须登记（漏一处 ⇒ 面板有窗口但锁定不生效，或反之）。
       'qwenworkintl',
+      // ⚠️ raccoon 2026-12-01 加入（用户要求「真实到期 + 分笔到期」）：
+      //    `/points/v2/bills?type=income` 每条 `daily_grant` 带 `grant_at` +
+      //    `expire_at`（发放日 +6 天 23:59:59，4 个真实账号逐条实测），
+      //    由 `raccoon-credits.ts` 的 `dailyPackagesOf` 拆成逐笔包 ⇒
+      //    每笔带真实 `deductionEndTime`，可分三档。
+      'raccoon',
       'today', 'todayintl', 'trae', 'workbuddy',
     ])
   })

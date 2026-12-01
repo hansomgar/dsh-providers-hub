@@ -80,6 +80,23 @@ export const RACCOON_LOGIN_REWARD_EVENT_NAME = '桌面端登录奖励'
 export const RACCOON_DAILY_GRANT_BIZ_TYPE = 'daily_grant'
 export const RACCOON_DAILY_GRANT_EVENT_NAME = '每日积分发放'
 
+/**
+ * `fetchRaccoonCreditBalance` 的可选开关。
+ *
+ * `includeExpiry` 决定是否**额外拉一次账单**来给「每日积分」拆出逐笔到期：
+ *
+ * | 调用者 | 取值 | 理由 |
+ * |---|---|---|
+ * | 展示路径（`raccoon-auth.fetchCreditBalance` → 账号卡片/徽标）| `true` | 要显示「距到期 N 天」 |
+ * | 签到对账（`claimRaccoonDailyCheckin` 的前后余额）| `false` | 只读 `.total`，不该多打一次上游 |
+ *
+ * ⚠️ 默认 `false`：保持这条函数的**请求数不变**（1 次），
+ *   既有调用方逐字节不受影响（签到链路的 URL 顺序有用例锁着）。
+ */
+export interface RaccoonBalanceOptions {
+  readonly includeExpiry?: boolean
+}
+
 /** 业务响应信封。 */
 interface Envelope {
   ok: boolean
@@ -172,6 +189,160 @@ function makePackage(name: string, remaining: number): CreditPackage {
 }
 
 /**
+ * ★★★ **构造一个带真实到期的资源包**（2026-12-01，照 buddy 系形态）。
+ *
+ * @param name 包名（含到期日，便于弹窗里区分多笔）。
+ * @param remaining 该笔的余额（**FEFO 夹取后的值**，见 `dailyPackagesOf`）。
+ * @param expireAt 上游 `expire_at` 原文（ISO-8601）。
+ * @param grantAt 上游 `grant_at` 原文（ISO-8601，可空）。
+ */
+function makeExpiringPackage(
+  name: string,
+  remaining: number,
+  expireAt: string,
+  grantAt: string,
+): CreditPackage {
+  const expireMs = Date.parse(expireAt)
+  return {
+    name,
+    unit: '积分',
+    remaining,
+    total: remaining,
+    used: 0,
+    active: true,
+    cycleStartTime: grantAt,
+    cycleEndTime: expireAt,
+    expiredTime: '',
+    /** ★ 分档/展示的**唯一**到期判据（与 buddy 系同名字段、同语义）。 */
+    ...Number.isFinite(expireMs) && expireMs > 0 ? { deductionEndTime: expireMs } : {},
+  }
+}
+
+/**
+ * ★★★ **把「每日积分」拆成逐笔资源包**（2026-12-01，用户要求「真实到期 + 分笔到期」）。
+ *
+ * ## 上游给什么、不给什么（真机取证，2026-12-01）
+ *
+ * | 数据 | 上游 | 用途 |
+ * |---|---|---|
+ * | 每笔发放额 | ✅ `points` | 该笔的 `total` |
+ * | 每笔到期时刻 | ✅ `expire_at` | 该笔的 `deductionEndTime` |
+ * | **每日池总剩余** | ✅ `daily_points` | **分配上限（权威）** |
+ * | **每笔剩余** | ❌ 不给 | 只能**FEFO 夹取** |
+ *
+ * ## 为什么必须夹取（实测证据）
+ *
+ * 日常消耗（`biz_type: desktop`）的 `group_id` 是 `task_*`，与发放的
+ * `bill_*` **零交集** ⇒ 无法把消耗扣到具体批次。
+ *
+ * 两个真实账号实测：
+ * - 账号 1：`daily_points 1800` === Σ未过期 `1800`（无消耗）⇒ 逐笔原值；
+ * - 账号 2：`daily_points 2036` vs Σ未过期 `2100`（差 64 = 已消耗）
+ *   ⇒ 必须按某个顺序扣掉 64。
+ *
+ * ## 夹取规则：**FEFO（最早到期先扣）**
+ *
+ * 按 `expire_at` 升序，逐笔取 `min(该笔发放额, 剩余待分配)`。
+ *
+ * ⚠️ **这不是编造**：`daily_points` 是上游权威总额，逐笔发放额也是上游给的，
+ *   夹取只决定「64 分从哪笔扣」。而「最早到期的先被消耗」与上游自己的
+ *   `daily_expire` 记录**互相印证**：实测 11-24 那批到期时只清零了 43
+ *   （= 300 − 257 已被消耗）⇒ 早期批次确实先被消耗。
+ *
+ * ⚠️ 反向（最晚到期先扣）会让「最早到期的那笔」被高估，临期档虚高 ⇒
+ *   用户按那个数字去抢救会扑空。FEFO 是保守端。
+ *
+ * @param bills 全量 income 账单（已按游标翻页取全）。
+ * @param dailyPoints 上游给的**每日池剩余**（`daily_points`），`undefined` = 读不到。
+ * @param nowMs 当前时刻（判定哪些批次已过期）。
+ * @returns 逐笔包；**不合格时返回 `null`**（调用方回退到聚合包，绝不编造）。
+ */
+function dailyPackagesOf(
+  bills: readonly RaccoonBillItem[],
+  dailyPoints: number | undefined,
+  nowMs: number,
+): CreditPackage[] | null {
+  /** 只取「有到期时刻」的每日发放 —— 无 `expire_at` 的不属于这个池。 */
+  const grants = bills
+    .filter((b) => b.bizType === RACCOON_DAILY_GRANT_BIZ_TYPE)
+    .filter((b) => b.expireAt.length > 0 && b.points > 0)
+    .map((b) => ({ ...b, expireMs: Date.parse(b.expireAt) }))
+    .filter((b) => Number.isFinite(b.expireMs) && b.expireMs > 0)
+    /** ⚠️ 已过期的批次不计入（上游 `daily_points` 也已把它们剔除）。 */
+    .filter((b) => b.expireMs > nowMs)
+    .sort((a, b) => a.expireMs - b.expireMs || a.createdAt.localeCompare(b.createdAt))
+
+  if (grants.length === 0) return null
+
+  /**
+   * 分配上限：上游 `daily_points`；读不到时退化为「Σ发放额」
+   * （此时等于假设无消耗 —— 仍是上游数据，不是猜的）。
+   */
+  const grantedSum = grants.reduce((sum, b) => sum + b.points, 0)
+  let budget = dailyPoints === undefined
+    ? grantedSum
+    : Math.max(0, roundCredits(dailyPoints))
+
+  /**
+   * ⚠️⚠️ **必须从「最晚到期」往「最早到期」分配**（2026-12-01 修正我的第一版）。
+   *
+   * FEFO 的含义是「最早到期的先被消耗」⇒ **剩余集中在最晚到期的批次**，
+   * 而缺口应由**最早到期的那批**承担。
+   *
+   * ```
+   * 7 批 × 300 发放、剩余 2036（缺口 64）
+   *   正确（FEFO）：12-01 那批 236，其余各 300          ← 缺口落在最早
+   *   我第一版：    12-07 那批 236，其余各 300          ← ❌ 缺口落在最晚
+   * ```
+   *
+   * ⚠️ 方向写反的后果不是「数字小 64」而是**紧急度信号被倒置**：
+   *   最该抢救的那批（12-01）显示满额、最不急的（12-07）反而显示不足
+   *   ⇒ 用户会优先去用错的批次。这是本仓最恨的「显示与真实相反」形态。
+   *
+   * 实测佐证：11-24 那批到期时上游只清零了 43（= 300 − 257 已被消耗），
+   * 而更晚的批次仍有全额 ⇒ 早期批次确实先被消耗。
+   */
+  const byNewest = [...grants].reverse()
+  /** 按**索引**记账（`createdAt` 可能重复，用它当键会互相覆盖）。 */
+  const taken = new Array<number>(grants.length).fill(0)
+  for (let i = grants.length - 1; i >= 0; i -= 1) {
+    const grant = grants[i]!
+    if (budget <= 0) break
+    const take = Math.min(grant.points, budget)
+    budget = roundCredits(budget - take)
+    taken[i] = take
+  }
+
+  const packages: CreditPackage[] = []
+  for (let i = 0; i < grants.length; i += 1) {
+    const grant = grants[i]!
+    const take = taken[i]!
+    if (take <= 0) continue
+    /** 包名带上到期日，弹窗里多笔「每日积分」才分得清（buddy 系也是逐笔一行）。 */
+    const label = `每日积分（${monthDayOf(grant.expireMs)} 到期）`
+    packages.push(makeExpiringPackage(label, take, grant.expireAt, grant.grantAt))
+  }
+
+  /**
+   * ⚠️ 仍有余额未分配（只可能出现在「账单窗口截断」或「消耗超过已知批次」）。
+   * ⇒ 单独一个包标明「到期未知」，**不并进上面任何一笔**（否则等于编日期）。
+   */
+  if (budget > 0) {
+    packages.push({
+      ...makePackage('每日积分（到期未知）', budget),
+      expiryUnknown: true,
+    })
+  }
+  return packages
+}
+
+/** 把毫秒时刻格式化成 `M月D日`（弹窗窄，只放得下这个粒度）。 */
+function monthDayOf(ms: number): string {
+  const d = new Date(ms + 8 * 60 * 60 * 1000)
+  return `${d.getUTCMonth() + 1}月${d.getUTCDate()}日`
+}
+
+/**
  * 查询积分余额（映射成既有的 `CreditBalance` 形状）。
  *
  * ⚠️ 各池**分开作 package**，让用户看出「注册礼包 / 每日 / 充值」是独立来源
@@ -183,6 +354,7 @@ export async function fetchRaccoonCreditBalance(
   product: RaccoonProduct,
   credential: RaccoonCredential,
   fetcher: typeof fetch = fetch,
+  options: RaccoonBalanceOptions = {},
 ): Promise<CreditBalance | null> {
   const envelope = await requestJson(
     `${product.apiBase}${RACCOON_POINTS_PREFIX}/balance`,
@@ -202,8 +374,56 @@ export async function fetchRaccoonCreditBalance(
   const daily = readNumber(envelope.data.daily_points)
   const topup = readNumber(envelope.data.topup_points)
   const monthly = readNumber(envelope.data.monthly_points)
+
+  /**
+   * ★★★ **每日积分改成「逐笔到期」**（2026-12-01，用户要求照 buddy 系）。
+   *
+   * 上游 `daily_points` 只是总额，逐笔的**真实到期时刻**在账单里
+   *（`GET /points/v2/bills?type=income` 每条的 `expire_at`，见
+   * {@link RaccoonBillItem} 的取证表）。
+   *
+   * ⚠️ 账单拉取失败 ⇒ 退回聚合包并标 `expiryUnknown: true`（显示「到期未知」）——
+   *   **绝不**退回「无日期 = 永久」，那正是 Qoder issue IKTLMX 的错误形态：
+   *   用户看到「永久」就不去抢救，而这批积分 7 天后真的会清零。
+   */
+  let dailyHandled = false
+  if (options.includeExpiry === true && daily !== undefined && daily > 0) {
+    const bills = await fetchRaccoonIncomeBills(product, credential, fetcher)
+    const perBatch = bills === null ? null : dailyPackagesOf(bills, daily, Date.now())
+    if (perBatch !== null && perBatch.length > 0) {
+      packages.push(...perBatch)
+      dailyHandled = true
+    }
+  }
+
   if (reward !== undefined) packages.push(makePackage('奖励积分', reward))
-  if (daily !== undefined) packages.push(makePackage('每日积分', daily))
+  if (!dailyHandled && daily !== undefined) {
+    /**
+     * 拿不到账单、或没有可用的逐笔批次 ⇒ 聚合包。
+     *
+     * ## 两种调用者，两种口径
+     *
+     * | 调用者 | `includeExpiry` | 包名 |
+     * |---|---|---|
+     * | 展示（账号卡片 / 徽标）| `true` | `每日积分（到期未知）` + `expiryUnknown` |
+     * | 签到对账（只读 `.total`）| `false` | `每日积分`（不声称任何到期语义）|
+     *
+     * ⚠️ 展示路径的包名**必须带后缀**：客户端的 `DAILY_POOL_NAMES`
+     *   （`['每日赠送','每日积分']`）会把它当「当日池」走 `formatPoolSplitLine`
+     *   ⇒ 渲染成一行 `长 X · 每日 Y`，于是「到期未知」这个信号**被吞掉**，
+     *   用户仍会以为可以慢慢用。
+     *   ⚠️ 刻意**不改** `findDailyPool` 的判据：那是 loomy 与 raccoon 共用的
+     *   契约，改它会牵动 Loomy 的既有行为（实测其 fixture 默认带
+     *   `deductionEndTime`，按到期判据会让 Loomy 的池行整段消失）。
+     *
+     * ⚠️ 只有 `daily > 0` 时才需要这个标记（0 分没有「什么时候过期」可言）。
+     */
+    if (options.includeExpiry === true && daily > 0) {
+      packages.push({ ...makePackage('每日积分（到期未知）', daily), expiryUnknown: true })
+    } else {
+      packages.push(makePackage('每日积分', daily))
+    }
+  }
   if (monthly !== undefined && monthly > 0) packages.push(makePackage('会员积分', monthly))
   if (topup !== undefined) packages.push(makePackage('充值积分', topup))
 
@@ -264,12 +484,42 @@ export async function claimRaccoonLoginReward(
   return { kind: 'claimed', credit: points, streakDays: 0, isStreakDay: false }
 }
 
-/** 账单里的一条入账记录（只取本模块用到的字段）。 */
+/**
+ * 账单里的一条入账记录。
+ *
+ * ## ★★★ 2026-12-01 真机取证补充了三个**到期**字段
+ *
+ * 实测 `GET /points/v2/bills?type=income` 每条记录的真实形状：
+ *
+ * ```json
+ * {"bill_id":"bill_ed8c345d-…","event_name":"每日积分发放","biz_type":"daily_grant",
+ *  "points":300,
+ *  "created_at":"2026-12-01T10:07:23+08:00",   // 记账时刻
+ *  "grant_at":"2026-12-01T00:00:00+08:00",     // ★ 发放日（当日 00:00）
+ *  "expire_at":"2026-12-07T23:59:59+08:00"}    // ★ 该笔的**真实到期时刻**
+ * ```
+ *
+ * ### 两条实测判据（8 笔 daily_grant 逐笔一致）
+ *
+ * | 判据 | 证据 |
+ * |---|---|
+ * | `expire_at` = `grant_at` 当日 **+6 天** 的 `23:59:59`（含头含尾 7 天）| 12-01→12-07、11-30→12-06、11-29→12-05… 全部吻合 |
+ * | **没有 `expire_at` ⇒ 上游没说会过期** | `reward_grant`（7 日活跃奖励 1000 / 邀请奖励 500）**均无** `grant_at`、无 `expire_at` |
+ *
+ * ⇒ 「有 `expire_at` 才过期」是**上游自己给的判据**，不是本仓推断 —— 这满足
+ * 红线「绝不编造日期」：日期全部照抄上游，无日期的就**不产生**到期时刻。
+ */
 interface RaccoonBillItem {
   readonly bizType: string
   readonly eventName: string
   readonly points: number
   readonly createdAt: string
+  /** ★ 发放日（当日 `00:00:00+08:00`）；`''` = 上游没给（如 `reward_grant`）。 */
+  readonly grantAt: string
+  /** ★ 该笔的**真实到期时刻**；`''` = 上游没说会过期 ⇒ 按「长期/永久」处理。 */
+  readonly expireAt: string
+  /** ★ 记账分组 id（`daily_expire` 能与发放批次对上，日常消耗对不上）。 */
+  readonly groupId: string
 }
 
 /**
@@ -281,45 +531,85 @@ interface RaccoonBillItem {
  *
  * @returns `null` 表示查不到（调用方不得编造 0）。
  */
+/**
+ * 拉「收入」账单（只含发放记录，不含消耗）。
+ *
+ * ⚠️ **必须走 v2 + `type=income`**，理由见 {@link RACCOON_POINTS_V2_PREFIX}：
+ * v1 的前 50 条实测已被 `daily_grant` + `desktop` 占满，
+ * `reward_grant` 零命中 ⇒ 领过的账号也会被判成「未领取」。
+ *
+ * ## ★ 2026-12-01：补**游标翻页**
+ *
+ * 上游响应带 `has_more` + `next_cursor`（真机实测）。原先只取第一页
+ * （`paging.limit=100`）—— 对「判定登录奖励是否已领」够用（那笔在最前面），
+ * 但对**逐笔到期**不够：每日积分每天 +1 笔，100 笔≈3.4 个月，
+ * 老批次会被挤出窗口 ⇒ 那几笔的到期时刻**静默消失**、金额也会算少。
+ *
+ * ⚠️ 页数上限 `RACCOON_BILLS_MAX_PAGES`：翻页是**只读**的，但没有上限
+ *   意味着上游异常（`has_more` 恒 true）会把面板打开拖成无限请求。
+ *
+ * @returns `null` 表示查不到（调用方不得编造 0）。
+ */
+const RACCOON_BILLS_MAX_PAGES = 10
+
 async function fetchRaccoonIncomeBills(
   product: RaccoonProduct,
   credential: RaccoonCredential,
   fetcher: typeof fetch,
 ): Promise<RaccoonBillItem[] | null> {
-  const envelope = await requestJson(
-    `${product.apiBase}${RACCOON_POINTS_V2_PREFIX}/bills?paging.limit=100&type=income`,
-    credential,
-    product,
-    { method: 'GET' },
-    fetcher,
-  )
-  if (!envelope.ok || envelope.data === undefined) return null
-  // ⚠️⚠️ 形状不对必须回 `null`（= 查不到），**不能**回空数组。
-  //
-  // 两种「没有」在语义上是两件事：`items: []` 是「上游明确说这段时间没记录」，
-  // `items` 缺失/不是数组是「上游改了响应形状（协议漂移）」—— 后者是最该报
-  // 异常的时刻，读成「今天没发」会让调用方（`fetchRaccoonTodayDailyGrants` /
-  // `fetchRaccoonOnboardingStatus`）静默得出错误结论。同文件
-  // `fetchRaccoonCreditBalance` 对形状异常就是 `return null`，两条路径必须同口径。
-  if (!Array.isArray(envelope.data.items)) return null
-  const raw: readonly unknown[] = envelope.data.items
   const items: RaccoonBillItem[] = []
-  for (const entry of raw) {
-    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) continue
-    const record = entry as Record<string, unknown>
-    // ⚠️⚠️ `points` 读不出来 **不得丢整行**（PR #88 对抗审计 C4 的回归）：
-    // 旧实现把 `points` 只用于**金额**，行的存在本身就等于「这条发放发生过」；
-    // 改成丢行后，「上游把 points 写成字符串」或「上游不返回 points」这两种
-    // 纯展示性问题，会让 `onboarding` 的 `claimed` 由 true 翻成 false ——
-    // 用户被告知「登录奖励还能领」，点一次又白跑三轮请求。
-    // ⇒ 金额读不出时记 0，行照样保留；需要金额的地方自己按 `> 0` 过滤。
-    const points = readNumber(record.points) ?? 0
-    items.push({
-      bizType: typeof record.biz_type === 'string' ? record.biz_type : '',
-      eventName: typeof record.event_name === 'string' ? record.event_name : '',
-      points,
-      createdAt: typeof record.created_at === 'string' ? record.created_at : '',
-    })
+  let cursor: string | undefined
+  for (let page = 0; page < RACCOON_BILLS_MAX_PAGES; page += 1) {
+    const query = `${RACCOON_POINTS_V2_PREFIX}/bills?paging.limit=100&type=income`
+      + (cursor === undefined ? '' : `&cursor=${encodeURIComponent(cursor)}`)
+    const envelope = await requestJson(
+      `${product.apiBase}${query}`,
+      credential,
+      product,
+      { method: 'GET' },
+      fetcher,
+    )
+    if (!envelope.ok || envelope.data === undefined) {
+      /** 第一页就失败 ⇒ 查不到；后续页失败 ⇒ 保留已拿到的（部分数据仍可用）。 */
+      return page === 0 ? null : items
+    }
+    // ⚠️⚠️ 形状不对必须回 `null`（= 查不到），**不能**回空数组。
+    //
+    // 两种「没有」在语义上是两件事：`items: []` 是「上游明确说这段时间没记录」，
+    // `items` 缺失/不是数组是「上游改了响应形状（协议漂移）」—— 后者是最该报
+    // 异常的时刻，读成「今天没发」会让调用方（`fetchRaccoonTodayDailyGrants` /
+    // `fetchRaccoonOnboardingStatus`）静默得出错误结论。同文件
+    // `fetchRaccoonCreditBalance` 对形状异常就是 `return null`，两条路径必须同口径。
+    if (!Array.isArray(envelope.data.items)) return page === 0 ? null : items
+    const raw: readonly unknown[] = envelope.data.items
+    for (const entry of raw) {
+      if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) continue
+      const record = entry as Record<string, unknown>
+      // ⚠️⚠️ `points` 读不出来 **不得丢整行**（PR #88 对抗审计 C4 的回归）：
+      // 旧实现把 `points` 只用于**金额**，行的存在本身就等于「这条发放发生过」；
+      // 改成丢行后，「上游把 points 写成字符串」或「上游不返回 points」这两种
+      // 纯展示性问题，会让 `onboarding` 的 `claimed` 由 true 翻成 false ——
+      // 用户被告知「登录奖励还能领」，点一次又白跑三轮请求。
+      // ⇒ 金额读不出时记 0，行照样保留；需要金额的地方自己按 `> 0` 过滤。
+      const points = readNumber(record.points) ?? 0
+      items.push({
+        bizType: typeof record.biz_type === 'string' ? record.biz_type : '',
+        eventName: typeof record.event_name === 'string' ? record.event_name : '',
+        points,
+        createdAt: typeof record.created_at === 'string' ? record.created_at : '',
+        /**
+         * ★ 三个到期相关字段（2026-12-01 真机取证）。
+         * ⚠️ 一律 `''` 兜底而**不编造**：上游没给就是没有。
+         */
+        grantAt: typeof record.grant_at === 'string' ? record.grant_at : '',
+        expireAt: typeof record.expire_at === 'string' ? record.expire_at : '',
+        groupId: typeof record.group_id === 'string' ? record.group_id : '',
+      })
+    }
+    /** 只有上游明确「还有下一页」且给了游标才继续。 */
+    if (envelope.data.has_more !== true || typeof envelope.data.next_cursor !== 'string') break
+    if (envelope.data.next_cursor.length === 0) break
+    cursor = envelope.data.next_cursor
   }
   return items
 }

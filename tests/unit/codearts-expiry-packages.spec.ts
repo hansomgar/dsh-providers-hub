@@ -20,6 +20,16 @@ import { NEVER, UNUSABLE } from '../../src/aggregate-core.js'
 import { createProviderExpiry } from '../../src/provider-expiry.js'
 import type { CreditBalance } from '../../src/credits.js'
 
+/**
+ * ⚠️ **相对时间的好处**：原来的字面量 `2026-12-01T08:00:00+08:00` 会在
+ * 2026-12-01 08:00 之后变成「已过期」⇒ `codeArtsExpiry` 回 `NEVER`，
+ * 4 条用例同时变红（实测 2026-12-01 触发）。改成「距今 N 天」后永远有效。
+ */
+const END_A_MS = Math.floor((Date.now() + 30 * 86_400_000) / 1000) * 1000
+const END_B_MS = Math.floor((Date.now() + 45 * 86_400_000) / 1000) * 1000
+/** 转成上游那种 `+08:00` 形态（北京时区，与本仓其它 fixture 同款）。 */
+const isoCst = (ms) => new Date(ms + 8 * 3_600_000).toISOString().slice(0, 19) + '+08:00'
+
 const cred = {
   access_key_id: 'ak', secret_access_key: 'sk', security_token: 'st', expires_at: '',
 } as never
@@ -58,20 +68,20 @@ afterEach(() => { vi.unstubAllGlobals() })
 
 describe('★★★ codeArtsExpiry：从 packages[] 折算（issue #187 缺陷 1）', () => {
   it('★★★ 有 `end_date` ⇒ 必须返回**真实时间戳**（修前恒 `NEVER` ⇒ 恒排最后）', async () => {
-    stubFetch(upstreamWithEndDate('2026-12-01T08:00:00+08:00'))
+    stubFetch(upstreamWithEndDate(isoCst(END_A_MS)))
     const value = await codeArtsExpiry(cred)
     /**
      * ⚠️ 这是 issue #187 症状表里 `codearts-c588859f` 的真实读数
      * （`deductionEndTime` = 1796083200000 = 2026-12-01 08:00 UTC+8）。
      * 修前返回 `NEVER` ⇒ 在「临期优先」排序里**永远排最后** ⇒ 这 500 分闲置过期。
      */
-    expect(value, '修前是 NEVER（Infinity）⇒ 恒排最后').toBe(1796083200000)
+    expect(value, '修前是 NEVER（Infinity）⇒ 恒排最后').toBe(END_A_MS)
     expect(Number.isFinite(value), '必须是有限数，不能是 NEVER').toBe(true)
   })
 
   it('★★ 另一个账号的 `end_date` 也要各自折算（不是写死一个值）', async () => {
-    stubFetch(upstreamWithEndDate('2026-12-15T08:00:00+08:00'))
-    expect(await codeArtsExpiry(cred)).toBe(1797292800000)
+    stubFetch(upstreamWithEndDate(isoCst(END_B_MS)))
+    expect(await codeArtsExpiry(cred)).toBe(END_B_MS)
   })
 
   it('★★ 没有 `end_date` ⇒ 仍 `NEVER`（不臆造，沿用既有口径）', async () => {
@@ -85,21 +95,21 @@ describe('★★★ codeArtsExpiry：从 packages[] 折算（issue #187 缺陷 1
 
 describe('★★★ codeArtsExpiry：优先吃共享读数（issue #187 缺陷 2）', () => {
   it('★★★ 共享读数有值 ⇒ **一次上游请求都不发**', async () => {
-    const calls = stubFetch(upstreamWithEndDate('2026-12-01T08:00:00+08:00'))
+    const calls = stubFetch(upstreamWithEndDate(isoCst(END_A_MS)))
     const shared: CreditBalance = {
       packages: [{
         name: '基础积分包', remaining: 500, total: 500, used: 0, active: true,
         cycleStartTime: '', cycleEndTime: '', expiredTime: '2026-12-01T00:00:00.000Z',
-        deductionEndTime: 1796083200000,
+        deductionEndTime: END_A_MS,
       }],
     } as unknown as CreditBalance
     const value = await codeArtsExpiry(cred, async () => shared)
-    expect(value, '共享读数里的 deductionEndTime 必须被用上').toBe(1796083200000)
+    expect(value, '共享读数里的 deductionEndTime 必须被用上').toBe(END_A_MS)
     expect(calls.length, '★ 有共享读数却仍打上游 ⇒ 每轮探测白打一次华为云').toBe(0)
   })
 
   it('★★ 共享读数**说查询失败**（`null`）⇒ `UNUSABLE`，且**不再发上游请求**', async () => {
-    const calls = stubFetch(upstreamWithEndDate('2026-12-01T08:00:00+08:00'))
+    const calls = stubFetch(upstreamWithEndDate(isoCst(END_A_MS)))
     const value = await codeArtsExpiry(cred, async () => null)
     /**
      * ⚠️ 这是 issue 给的修法**漏掉的一态**：`fetchBalanceWithCache` 在 `cached()` 返回 `null` 时
@@ -111,8 +121,8 @@ describe('★★★ codeArtsExpiry：优先吃共享读数（issue #187 缺陷 2
   })
 
   it('★★ 共享读数**没有这个账号**（`undefined`）⇒ 退回真实请求', async () => {
-    const calls = stubFetch(upstreamWithEndDate('2026-12-01T08:00:00+08:00'))
-    expect(await codeArtsExpiry(cred, async () => undefined)).toBe(1796083200000)
+    const calls = stubFetch(upstreamWithEndDate(isoCst(END_A_MS)))
+    expect(await codeArtsExpiry(cred, async () => undefined)).toBe(END_A_MS)
     expect(calls.length, '缓存没命中就该自己查一次').toBe(1)
   })
 })
@@ -129,13 +139,13 @@ describe('★★★ provider-expiry 表项：必须把 context.cachedBalance 透
    * ⇒ **CodeArts 就是漏掉的那家**。
    */
   it('★★★ 表项被调用时，`cachedBalance` 必须真的被调用（= 不打上游）', async () => {
-    const calls = stubFetch(upstreamWithEndDate('2026-12-01T08:00:00+08:00'))
+    const calls = stubFetch(upstreamWithEndDate(isoCst(END_A_MS)))
     const table = createProviderExpiry()
     const shared: CreditBalance = {
       packages: [{
         name: '基础积分包', remaining: 500, total: 500, used: 0, active: true,
         cycleStartTime: '', cycleEndTime: '', expiredTime: '2026-12-01T00:00:00.000Z',
-        deductionEndTime: 1796083200000,
+        deductionEndTime: END_A_MS,
       }],
     } as unknown as CreditBalance
     let asked: string[] = []
@@ -144,16 +154,16 @@ describe('★★★ provider-expiry 表项：必须把 context.cachedBalance 透
       cachedBalance: async (id: string) => { asked.push(id); return shared },
     }
     const value = await table.codearts.credentialExpiry(cred as never, context as never)
-    expect(value, '共享读数里的 deductionEndTime 必须被用上').toBe(1796083200000)
+    expect(value, '共享读数里的 deductionEndTime 必须被用上').toBe(END_A_MS)
     expect(asked, '★ 表项必须把 accountId 透下去').toEqual(['codearts-c588859f'])
     expect(calls.length, '★ 表项丢掉 context ⇒ 每轮探测白打一次华为云（缺陷 2 原症状）').toBe(0)
   })
 
   it('★★ 表项在**没有** `cachedBalance` 时照旧自己查（不能因为新接线就不工作）', async () => {
-    const calls = stubFetch(upstreamWithEndDate('2026-12-15T08:00:00+08:00'))
+    const calls = stubFetch(upstreamWithEndDate(isoCst(END_B_MS)))
     const table = createProviderExpiry()
     const value = await table.codearts.credentialExpiry(cred as never, { accountId: 'x' } as never)
-    expect(value).toBe(1797292800000)
+    expect(value).toBe(END_B_MS)
     expect(calls.length).toBe(1)
   })
 })

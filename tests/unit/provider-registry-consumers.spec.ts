@@ -48,7 +48,7 @@ describe('autoCheckinExcluded：宿主消费取决于 registry', () => {
 })
 
 describe('usesExpiryWindow：永久积分锁定的 windowDays 取决于 registry', () => {
-  it('恰好是 registry 里 usesExpiryWindow === true 的 15 家（officeace 2026-10-12、autoclaw 2026-10-17、qoder/qodercn/astudio/minimax/minimaxintl/codearts 2026-10-20、magicrew/magicrewintl 2026-11-01、doubao 2026-11-26 加入）', () => {
+  it('恰好是 registry 里 usesExpiryWindow === true 的 16 家（officeace 2026-10-12、autoclaw 2026-10-17、qoder/qodercn/astudio/minimax/minimaxintl/codearts 2026-10-20、magicrew/magicrewintl 2026-11-01、doubao 2026-11-26 加入）', () => {
     const withWindow = PROVIDER_REGISTRY
       .filter((d) => d.usesExpiryWindow === true)
       .map((d) => d.id).sort()
@@ -70,6 +70,12 @@ describe('usesExpiryWindow：永久积分锁定的 windowDays 取决于 registry
       // ⚠️ **本 fork 独有**（qwenworkintl，2026-11-22）：包带真实到期时刻 ⇒
       //    `usesExpiryWindow: true`。字母序在 `qodercn` 之后、`today` 之前。
       'qwenworkintl',
+      // ⚠️ raccoon 2026-12-01 加入（用户要求「真实到期 + 分笔到期」）：
+      //    `/points/v2/bills?type=income` 每条 `daily_grant` 带 `grant_at` +
+      //    `expire_at`（发放日 +6 天 23:59:59，4 个真实账号逐条实测），
+      //    由 `raccoon-credits.ts` 的 `dailyPackagesOf` 拆成逐笔包 ⇒
+      //    每笔带真实 `deductionEndTime`，可分三档。
+      'raccoon',
       'today', 'todayintl', 'trae', 'workbuddy',
     ])
   })
