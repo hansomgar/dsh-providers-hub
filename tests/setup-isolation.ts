@@ -38,16 +38,88 @@
  * 可能被 `mkdtemp` 意外创建出来。
  */
 
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { afterAll } from 'vitest'
 
 // ★ 单测默认关闭模型目录 / 余额的磁盘缓存（见下方两段的说明）。
 import { setCatalogCacheEnabledForTest } from '../src/model-catalog-cache.js'
 import { setBalanceDiskCacheEnabledForTest } from '../src/balance-disk-cache.js'
 
+/**
+ * ★★★ **本文件创建的全部临时目录，进程退出时统一删掉**（2026-12-02）。
+ *
+ * ## 它修的是什么（实测数据）
+ *
+ * 用户报障「每次跑全量测试后，临时目录留下过多无用文件」。实测一次全量：
+ *
+ * ```
+ * 测试前  9,115 个条目
+ * 测试后 12,901 个条目
+ * 新增    3,787 个   ← 其中 3,672 个（97%）是本文件建的
+ * ```
+ *
+ * 那 5 类各约 **734 个**，正好等于测试文件数 —— 因为 `setupFiles` 对**每个
+ * 测试文件**各执行一次，而这里 `mkdtempSync` 了 5 个目录且**从不删除**。
+ *
+ * 实测还发现：**3,658 个是纯空目录**（0 子项），剩下 128 个有内容但总计
+ * **0.0 MB** —— 即它们不占实际空间，但会**无限累积文件系统条目**。
+ * 按每天跑 5 次算，一个月就是 **56 万个**目录。
+ *
+ * ## 修法
+ *
+ * 所有创建都走 {@link makeTempDir}，它把路径记进 {@link createdDirs}；
+ * 注册 `process.on('exit')` 统一 `rmSync`。
+ *
+ * ## ⚠️ 判据边界（如实登记）
+ *
+ * - `exit` 钩子在**正常退出**时执行（vitest 的 fork 进程跑完就正常退出）。
+ * - 若进程被 `SIGKILL` / `process.abort()` / 断电打断 ⇒ 钩子**不执行**，
+ *   那一次仍会残留。这是可接受的：异常退出的频率远低于正常跑测试。
+ * - `rmSync` 用 `force: true` 且逐个 try —— **清理失败绝不能影响测试结果**
+ *   （例如 Windows 上文件被占用）。清理是尽力而为，不是契约。
+ */
+const createdDirs: string[] = []
+
+/** 建临时目录并**登记**，供退出时统一清理。 */
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  createdDirs.push(dir)
+  return dir
+}
+
+/**
+ * 退出时清理。
+ *
+ * ## ⚠️⚠️ **必须用 `afterAll`，不能用 `process.on('exit')`**（2026-12-02 实测）
+ *
+ * 第一版我写的是 `process.on('exit', ...)`，**完全不生效** ——
+ * 跑完整全量后临时目录增量仍是 **3,785 个**（与修复前逐字相同）。
+ *
+ * 探针实测（在钩子第一行写一行日志到文件）：**钩子从未执行**。
+ * 原因：vitest 用 **worker 池**，worker 进程由父进程在跑完后**强制终止**，
+ * 不是正常 `process.exit()` ⇒ `exit` 事件不触发。
+ *
+ * ⇒ 改用 vitest 自己的生命周期钩子 `afterAll`：它在**每个测试文件**
+ * 跑完后执行，而 `setupFiles` 对每个文件各加载一次 ⇒ 一一对应。
+ * 探针实测：单文件跑一次，`afterAll` 执行 **1 次**。
+ *
+ * ⚠️ 不注册 `SIGINT`/`SIGTERM`：那些信号下 Node 默认行为是退出，
+ * 再自己加监听会**覆盖默认行为**（变成不退出）—— 得不偿失。
+ */
+afterAll(() => {
+  for (const dir of createdDirs) {
+    try {
+      rmSync(dir, { recursive: true, force: true })
+    } catch {
+      // 尽力而为：Windows 上偶有占用；删不掉就留着，绝不影响测试结果。
+    }
+  }
+})
+
 /** 每个测试文件独享的状态目录。 */
-const stateDir = mkdtempSync(join(tmpdir(), 'dsh-jet-hub-'))
+const stateDir = makeTempDir('dsh-jet-hub-')
 
 process.env.DSH_JET_HUB_STATE_DIR = stateDir
 
@@ -85,7 +157,7 @@ process.env.DSH_JET_HUB_STATE_DIR = stateDir
  * ⇒ 现已收进同源覆盖（`officeAceClientHome()` 复用本变量）。
  */
 if (process.env.DSH_OFFICEACE_HOME === undefined) {
-  process.env.DSH_OFFICEACE_HOME = mkdtempSync(join(tmpdir(), 'dsh-officeace-'))
+  process.env.DSH_OFFICEACE_HOME = makeTempDir('dsh-officeace-')
 }
 
 /**
@@ -120,7 +192,7 @@ if (process.env.QODER_RUNTIME_INFO === undefined) {
  * 守卫见 `tests/unit/autoclaw-isolation.spec.ts`。
  */
 if (process.env.DSH_AUTOCLAW_APPDATA === undefined) {
-  process.env.DSH_AUTOCLAW_APPDATA = mkdtempSync(join(tmpdir(), 'dsh-autoclaw-'))
+  process.env.DSH_AUTOCLAW_APPDATA = makeTempDir('dsh-autoclaw-')
 }
 
 /**
@@ -147,7 +219,7 @@ if (process.env.DSH_AUTOCLAW_APPDATA === undefined) {
  * 无条件覆盖会把它的复原目标打歪。
  */
 if (process.env.DSH_CODEARTS_CACHE_DIR === undefined) {
-  process.env.DSH_CODEARTS_CACHE_DIR = mkdtempSync(join(tmpdir(), 'dsh-codearts-cache-'))
+  process.env.DSH_CODEARTS_CACHE_DIR = makeTempDir('dsh-codearts-cache-')
 }
 
 /**
@@ -186,7 +258,7 @@ if (process.env.DSH_CODEARTS_CACHE_DIR === undefined) {
  *
  * ⇒ 本变量是**唯一**必须无条件覆盖的隔离项（其余几个在测试环境里本来就没设）。
  */
-process.env.DSH_HOME = mkdtempSync(join(tmpdir(), 'dsh-home-model-catalog-'))
+process.env.DSH_HOME = makeTempDir('dsh-home-model-catalog-')
 
 /**
  * ★★★ **单测里默认关掉模型目录的磁盘缓存**（2026-11-20，实测串味）。

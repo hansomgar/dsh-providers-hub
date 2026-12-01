@@ -1,4 +1,4 @@
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { defineConfig } from 'vitest/config'
@@ -14,8 +14,27 @@ import { defineConfig } from 'vitest/config'
  * 真正的隔离放在 `tests/setup-isolation.ts`（`setupFiles` 对**每个测试
  * 文件**各执行一次，故每个文件独享一个目录）。这里的顶层值仅作
  * **兜底**：万一某个环境没加载 setup 文件，也仍然不会写到 `~/.dsh`。
+ *
+ * ★ 2026-12-02：**这个兜底目录也要清理**。它建在**主进程**（config 求值时），
+ * 而 `setup-isolation.ts` 的 `afterAll` 只在 worker 里跑 ⇒ 管不到它。
+ * 实测每次全量残留 1 个 `dsh-jet-hub-fallback-*`。
  */
 const fallbackStateDir = mkdtempSync(join(tmpdir(), 'dsh-jet-hub-fallback-'))
+
+/**
+ * 主进程退出时删掉兜底目录。
+ *
+ * ⚠️ 这里**可以用** `process.on('exit')`：config 求值发生在 vitest **主进程**，
+ * 那个进程是正常退出的（不像 worker 会被强杀）。
+ * ⚠️ `rmSync` 包 try：清理失败绝不能影响测试结果。
+ */
+process.on('exit', () => {
+  try {
+    rmSync(fallbackStateDir, { recursive: true, force: true })
+  } catch {
+    // 尽力而为。
+  }
+})
 
 /**
  * Qoder 设备身份：**测试里绝不能真的 spawn `runtime-info.exe`**。
