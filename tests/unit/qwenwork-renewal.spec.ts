@@ -229,6 +229,30 @@ describe('qwenworkintl：失败可见（缺陷 ②）', () => {
     expect(seen[0]).not.toBe(seen[1])
   })
 
+  it('★★★ 401 ⇒ 文案必须带「请到面板重新登录」（重试无意义，用户要知道做什么）', async () => {
+    const credential = { access_token: 'a', refresh_token: 'r', expires_at: String(Date.now() + 10 * MIN) }
+    const { auth, pool, REF } = await makeEnv({
+      credential,
+      refreshResponse: async () => new Response('{}', { status: 401 }),
+    })
+    await auth.refreshAccountCredential(REF, pool, 'qwenworkintl-t1')
+    const entry = (await pool.listAllAccounts()).find((a) => a.id === 'qwenworkintl-t1')!
+    expect(entry.lastRefreshError).toContain('401')
+    expect(entry.lastRefreshError, '必须给出可执行动作').toContain('重新登录')
+  })
+
+  it('★★ 500 是「可重试」，**不得**误报成「重新登录」', async () => {
+    const credential = { access_token: 'a', refresh_token: 'r', expires_at: String(Date.now() + 10 * MIN) }
+    const { auth, pool, REF } = await makeEnv({
+      credential,
+      refreshResponse: async () => new Response('{}', { status: 500 }),
+    })
+    await auth.refreshAccountCredential(REF, pool, 'qwenworkintl-t1')
+    const entry = (await pool.listAllAccounts()).find((a) => a.id === 'qwenworkintl-t1')!
+    expect(entry.lastRefreshError).toContain('500')
+    expect(entry.lastRefreshError, '5xx 不该让人去重新登录').not.toContain('重新登录')
+  })
+
   it('★★ 凭据里没有 refresh_token ⇒ 明确说「只能重新登录」', async () => {
     const credential = { access_token: 'a', expires_at: String(Date.now() + 10 * MIN) }
     const { auth, pool, REF } = await makeEnv({ credential })

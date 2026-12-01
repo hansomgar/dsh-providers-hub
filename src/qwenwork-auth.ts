@@ -420,8 +420,15 @@ export class QwenworkIntlAuth extends Service {
           return ''
         }
       })()
-      return { ok: false, reason: `上游拒绝续期（HTTP ${response.status}）${detail}` }
-    }
+      /**
+       * ★ 401/403 = **refresh_token 被上游判失效**（真机实测：13 个账号全回 401）。
+       * 这类失败**重试无意义**，必须告诉用户「去重新登录」——
+       * 只说「HTTP 401」用户不知道该做什么（而其它 4xx/5xx 才是「等一会儿」）。
+       */
+      const action = response.status === 401 || response.status === 403
+        ? '—— refresh_token 已失效，请到面板重新登录'
+        : ''
+      return { ok: false, reason: `上游拒绝续期（HTTP ${response.status}）${detail}${action}` }    }
     let parsed: unknown
     try {
       parsed = JSON.parse(text)
