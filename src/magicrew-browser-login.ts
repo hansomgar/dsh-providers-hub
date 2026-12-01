@@ -809,6 +809,25 @@ export interface ChromiumMagicrewLoginDeps {
   now?: () => number
   /** 诊断输出（缺省静默）。 */
   log?: (message: string) => void
+  /**
+   * ★★★ **会话工厂（单测注入）**（2026-12-01 修真实缺陷）。
+   *
+   * ## 为什么必须有这一格
+   *
+   * 此前**没有**这个字段，而 `magicrew-browser-login.spec.ts` 有一处用例
+   * 传了 `sessionFactory: async () => fakeSession`（想避免起真浏览器）——
+   * 那个字段**不在接口里 ⇒ 被静默忽略**，`new ChromiumSession(...)` 仍会
+   * 无条件执行 ⇒ **每次跑全量测试都会真的 spawn 一个 Chrome/Edge 窗口**
+   * 打开超级麦吉登录页，然后被 `dispose()` 关掉（用户看到的「一闪而过」）。
+   *
+   * ## 注入后
+   *
+   * 传了它就**不 new 真会话**，也不去探测浏览器可执行文件
+   *（`resolveBrowser` 那次探测也一并跳过 —— 单测不该碰真实环境）。
+   *
+   * ⚠️ 生产路径（不传）行为**逐字节不变**：仍是「探测 → new → start」。
+   */
+  sessionFactory?: () => Promise<ChromiumSession>
 }
 
 /** 一个已起好浏览器的网页登录会话（实现 {@link MagicrewBrowserLogin}）。 */
@@ -876,49 +895,68 @@ export async function createChromiumMagicrewLogin(
   }
   /** 两种站点写法（`www.` 前后），CDP 与磁盘两条腿共用同一口径。 */
   const hostnames = siteHostnames(hostname)
-  const executable = deps.executablePath ?? (deps.resolveBrowser ?? findBrowserExecutable)()
-  if (executable === undefined || executable.length === 0) {
-    /**
-     * ⚠️⚠️ 文案**必须**由 {@link browserNotFoundMessage} 生成（不自己编）：
-     * 它按平台说人话（macOS 上没有 scoop、`chrome.exe` 也不是那个文件名），
-     * 并回显「本进程看到的候选清单」——那是用户唯一能自查的东西。
-     *
-     * ⚠️ `tried` 只列**真的会被尝试**的候选（绝对路径 + 非空）：`findBrowserExecutable`
-     * 会跳过相对路径（空环境变量会拼出 `Google\Chrome\Application\chrome.exe`），
-     * 而 `browserCandidates()` 原样返回它们 ⇒ 不过滤就会宣称「已尝试 N 条」
-     * 而其中有几条根本没试过（该纪律的取证见 `chromium-session.ts` 同名注释）。
-     *
-     * ⚠️ 环境变量名用宿主共享的那个（`ZCODE_CHROME_PATH`）：`browserCandidates`
-     * **只读它**，换一个名字写文案等于骗用户去设一个不会被读的变量。
-     */
-    throw new BrowserDeploymentError(
-      '超级麦吉: 找不到可用的浏览器（网页版登录需要本机有一个 Chromium 内核浏览器）。'
-        + browserNotFoundMessage(deps.platform ?? process.platform, 'ZCODE_CHROME_PATH', {
-          tried: browserCandidates({ platform: deps.platform })
-            .filter((candidate) => candidate.length > 0 && isAbsolute(candidate)),
-          overrideValue: process.env.ZCODE_CHROME_PATH,
-        }),
-      'browser-not-found',
-    )
+  /**
+   * ★★★ **注入的会话工厂优先**（2026-12-01 修真实缺陷）。
+   *
+   * 传了 `sessionFactory` ⇒ **不探测浏览器、不 new 真会话**。
+   * 单测靠这条路避免真的 spawn Chrome/Edge 窗口。
+   *
+   * ## ⚠️ 为什么不是「直接返回一个 waiter」就完事
+   *
+   * 注入之后**必须仍然走 `start()` + `ensureLoginPage()` 那条完整流程** ——
+   * 有一个用例正是靠「注入的 session + 抛错的 `ensureLoginPage`」来守
+   * 「导航失败不得冒泡（否则 RPC 层 failLogin 会删占位账号）」。
+   * 若注入后直接跳过这两步，那条守卫就**测不到真实路径**了。
+   *
+   * ⚠️ 生产路径（不传）与改动前**逐字节一致**：仍是「探测 → new → start」。
+   */
+  let session: ChromiumSession
+  if (deps.sessionFactory !== undefined) {
+    session = await deps.sessionFactory()
+  } else {
+    const executable = deps.executablePath ?? (deps.resolveBrowser ?? findBrowserExecutable)()
+    if (executable === undefined || executable.length === 0) {
+      /**
+       * ⚠️⚠️ 文案**必须**由 {@link browserNotFoundMessage} 生成（不自己编）：
+       * 它按平台说人话（macOS 上没有 scoop、`chrome.exe` 也不是那个文件名），
+       * 并回显「本进程看到的候选清单」——那是用户唯一能自查的东西。
+       *
+       * ⚠️ `tried` 只列**真的会被尝试**的候选（绝对路径 + 非空）：`findBrowserExecutable`
+       * 会跳过相对路径（空环境变量会拼出 `Google\Chrome\Application\chrome.exe`），
+       * 而 `browserCandidates()` 原样返回它们 ⇒ 不过滤就会宣称「已尝试 N 条」
+       * 而其中有几条根本没试过（该纪律的取证见 `chromium-session.ts` 同名注释）。
+       *
+       * ⚠️ 环境变量名用宿主共享的那个（`ZCODE_CHROME_PATH`）：`browserCandidates`
+       * **只读它**，换一个名字写文案等于骗用户去设一个不会被读的变量。
+       */
+      throw new BrowserDeploymentError(
+        '超级麦吉: 找不到可用的浏览器（网页版登录需要本机有一个 Chromium 内核浏览器）。'
+          + browserNotFoundMessage(deps.platform ?? process.platform, 'ZCODE_CHROME_PATH', {
+            tried: browserCandidates({ platform: deps.platform })
+              .filter((candidate) => candidate.length > 0 && isAbsolute(candidate)),
+            overrideValue: process.env.ZCODE_CHROME_PATH,
+          }),
+        'browser-not-found',
+      )
+    }
+    session = new ChromiumSession({
+      executablePath: executable,
+      /**
+       * ⚠️⚠️ **窗口必须可见**（`hideWindow: false`）：用户要在这个窗口里自己登录。
+       * 缺省是 `true`（把窗口移出屏幕 / 进不了任务栏）—— 那是给 captcha 用的，
+       * 用在这里等于「点了没反应」。
+       */
+      hideWindow: false,
+      windowSize: '1024,800',
+      // 每次登录一个**一次性** profile（理由见文件头）。
+      profilePrefix: 'magicrew-login-',
+      initialUrl: url,
+      ...deps.readyTimeoutMs === undefined ? {} : { readyTimeoutMs: deps.readyTimeoutMs },
+      label: '超级麦吉',
+      notFoundHint: '（网页版登录需要本机有一个 Chromium 内核浏览器）',
+      ...deps.log === undefined ? {} : { log: deps.log },
+    })
   }
-
-  const session = new ChromiumSession({
-    executablePath: executable,
-    /**
-     * ⚠️⚠️ **窗口必须可见**（`hideWindow: false`）：用户要在这个窗口里自己登录。
-     * 缺省是 `true`（把窗口移出屏幕 / 进不了任务栏）—— 那是给 captcha 用的，
-     * 用在这里等于「点了没反应」。
-     */
-    hideWindow: false,
-    windowSize: '1024,800',
-    // 每次登录一个**一次性** profile（理由见文件头）。
-    profilePrefix: 'magicrew-login-',
-    initialUrl: url,
-    ...deps.readyTimeoutMs === undefined ? {} : { readyTimeoutMs: deps.readyTimeoutMs },
-    label: '超级麦吉',
-    notFoundHint: '（网页版登录需要本机有一个 Chromium 内核浏览器）',
-    ...deps.log === undefined ? {} : { log: deps.log },
-  })
   try {
     await session.start()
     // ⚠️⚠️ **导航失败不阻断登录**（2026-10-30 四路审计 P1 D-06 修）：

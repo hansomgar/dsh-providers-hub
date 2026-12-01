@@ -437,6 +437,48 @@ describe('ensureMagicrewLoginPage', () => {
     expect(disposed, '导航失败**不得**关窗（用户还要手动登录）').toBe(0)
     expect(logs.join('\n')).toContain('导航炸了')
   })
+
+  /**
+   * ★★★ **传了 `sessionFactory` 就绝不碰真实浏览器**（2026-12-01 修的真实缺陷）。
+   *
+   * ## 缺陷本体（用户报障：「跑测试时超级麦吉网站弹出来一闪而过」）
+   *
+   * `createChromiumMagicrewLogin` 的 `deps` 里**曾经没有** `sessionFactory` 字段，
+   * 而上面那条用例传了它（想避免起真浏览器）—— 那个字段**不在接口里 ⇒ 被静默忽略**，
+   * `new ChromiumSession(...)` 仍然无条件执行 ⇒ 每次跑全量测试都**真的 spawn**
+   * 一个 Chrome/Edge 窗口打开超级麦吉登录页，随后被 `dispose()` 关掉。
+   *
+   * ## 为什么必须断言「`resolveBrowser` 一次都没被调用」
+   *
+   * 只断言「`sessionFactory` 被调用了」是**不够**的 —— 变异实测
+   * （把注入分支改成 `if (false)`）**96 条全绿**，因为旧用例只关心返回值形状。
+   * ⇒ 判据必须是**副作用**：注入时连浏览器探测都不该发生。
+   *
+   * ⚠️ 这正是本仓反复记录的「守卫必须有牙」：没有这条，缺陷可无声复活。
+   */
+  it('★★★ 传了 sessionFactory ⇒ 绝不探测浏览器、绝不 new 真会话', async () => {
+    let probed = 0
+    const session = {
+      start: async () => {},
+      dispose: () => {},
+      userDataDir: undefined,
+      waitForCredential: async () => undefined,
+      close: () => {},
+      exited: false,
+    } as never
+    const created = await createChromiumMagicrewLogin(ORIGIN_CN, {
+      sessionFactory: async () => session,
+      /** 注入它就说明会走到探测那一步 —— 断言它**一次都没被调**。 */
+      resolveBrowser: () => { probed += 1; return '/fake/chrome' },
+      ensureLoginPage: async () => {},
+      log: () => {},
+    } as never)
+    expect(created).toBeDefined()
+    expect(
+      probed,
+      '★★★ 传了 sessionFactory 仍去探测浏览器 ⇒ 测试会真的弹窗（用户报障的那个缺陷）',
+    ).toBe(0)
+  })
 })
 
 // ════════════════════════════════════════════════════════════════════════
