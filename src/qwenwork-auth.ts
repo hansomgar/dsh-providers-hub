@@ -34,6 +34,9 @@
  */
 
 import { Service, type Context } from '@deepseek-ai/cordis'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { credentialRef, type CredentialRef } from '@deepseek-ai/dsh-credentials'
 import {
   decodeQwenworkJwt,
@@ -184,7 +187,29 @@ export function parseQwenworkCredential(value: string): QwenworkCredential | und
  */
 export type QwenworkRenewResult =
   | { ok: true; credential: QwenworkCredential }
-  | { ok: false; reason: string }
+  | {
+      ok: false
+      reason: string
+      /**
+       * ★★★ **HTTP 200 但解析失败时的响应体原文**（2026-12-01，真实事故驱动）。
+       *
+       * ## 为什么必须有这个字段
+       *
+       * 本家的 `refresh_token` 是**一次性**的：上游只要返回 200，
+       * 旧 token 就已被消耗、新 token 在响应体里。若代码因为
+       * 「字段名不对 / 报文不是 JSON」而丢掉响应体 ⇒
+       * **新令牌永久丢失、账号报废**。
+       *
+       * 这不是理论推演 —— 2026-12-01 我修 `device_token` 之前，
+       * 这个形态一次杀死了 **5 个健康账号**（上游回 200，代码读不到
+       * `device_token`，响应体被丢弃，旧 token 已作废）。
+       *
+       * ⇒ 现在 200 但解析失败时，原文会经 {@link preserveRenewResponse}
+       *   落到 `~/.dsh/jet-hub/renew-response-<account>.json`，可人工捞回。
+       *   ⚠️ 该文件含 token，权限与凭据同级，**不得随日志/备份外传**。
+       */
+      rawText?: string
+    }
 
 /** `QwenworkIntlAuth` 的构造选项。 */
 export interface QwenworkIntlAuthOptions {
@@ -461,7 +486,16 @@ export class QwenworkIntlAuth extends Service {
     try {
       parsed = JSON.parse(text)
     } catch {
-      return { ok: false, reason: '续期响应不是合法 JSON（上游协议可能已变化）' }
+      return {
+        ok: false,
+        reason: '续期响应不是合法 JSON（上游协议可能已变化）',
+        /**
+         * ⚠️ **必须回传原文** —— 200 意味着上游**已经消耗并轮换了 refresh_token**，
+         *   若把 `text` 丢掉，那个新令牌就**永久丢失**、账号作废。
+         *   调用方会把它落进隔离文件（见 `preserveRenewResponse`）。
+         */
+        rawText: text,
+      }
     }
     const data = (typeof parsed === 'object' && parsed !== null ? parsed : {}) as Record<string, unknown>
     // ⚠️ 信封形状:`{ code:'ok', data:{ … } }` 或裸对象。
@@ -483,9 +517,12 @@ export class QwenworkIntlAuth extends Service {
      * ## ⚠️⚠️ 这里曾读 `body.access ?? body.access_token` —— **两个字段都不存在**
      *
      * 后果：**每次续期都报「缺少 access_token」并判定失败**（真实缺陷，
-     * 2026-12-01 由「提前 2 天」上线后 6 个健康账号全部触发才暴露 ——
-     * 因为这家的边际只有 0.8 天，1 小时提前量下几乎从不真的走到续期，
-     * 于是这个错误**长期潜伏**）。
+     * 2026-12-01 由「提前 2 天」上线后 6 个健康账号全部触发才暴露）。
+     *
+     * ⚠️⚠️ **而且这个「解析失败」比普通失败严重得多**：上游已返回 200
+     *   ⇒ refresh_token 已被消耗并轮换 ⇒ 拿不到新值就等于**账号报废**
+     *   （实测杀死了 5 个健康账号）。⇒ 本函数现在**必须回传 `rawText`**，
+     *   让调用方把原文落盘，至少能人工捞回。
      *
      * ⚠️ 同时 `refresh_token` 字段名在本家是 **snake_case 全名**（不是 `refresh`）。
      *
@@ -494,7 +531,12 @@ export class QwenworkIntlAuth extends Service {
      */
     const access = body.device_token ?? body.access ?? body.access_token
     if (typeof access !== 'string' || access.length === 0) {
-      return { ok: false, reason: '续期响应里没有 device_token（上游可能改了字段名）' }
+      return {
+        ok: false,
+        reason: '续期响应里没有 device_token（上游可能改了字段名）',
+        /** 同上：200 已消耗 refresh_token，原文必须留。 */
+        rawText: text,
+      }
     }
     const refresh = body.refresh_token ?? body.refresh
     const jwt = decodeQwenworkJwt(access)
@@ -652,6 +694,16 @@ export class QwenworkIntlAuth extends Service {
           this.ctx.logger?.warn?.(
             `[qwenworkintl] 账号 ${accountId ?? refName} 续期失败：${renewed.reason}`,
           )
+          /**
+           * ★★★ **200 但解析失败 ⇒ 先抢救响应体原文**（2026-12-01 事故的直接修法）。
+           *
+           * 上游返回 200 就已消耗并轮换了 `refresh_token`；此刻丢掉原文
+           * 等于**永久丢失新令牌、账号报废**（实测一次杀死 5 个健康账号）。
+           * ⇒ 必须先把原文落盘，再记账。
+           */
+          if (renewed.rawText !== undefined) {
+            await this.preserveRenewResponse(accountId, renewed.rawText)
+          }
           await this.recordRefreshOutcome(pool, accountId, renewed.reason)
         }
       }
@@ -679,6 +731,45 @@ export class QwenworkIntlAuth extends Service {
    * ⚠️ 写盘失败静默：诊断字段不该成为续期本身的单点故障。
    * ⚠️ `accountId` 缺失（按 ref 路径的老调用方）⇒ 无处记账，直接跳过。
    */
+  /**
+   * ★★★ **HTTP 200 但解析失败时，把响应体原文落盘**（2026-12-01，真实事故驱动）。
+   *
+   * ## 为什么这是必须的最后防线
+   *
+   * 本家 `refresh_token` **一次性**：上游返回 200 就已消耗旧 token、
+   * 把新 token 放在响应体里。代码解析失败而丢掉原文 ⇒ **账号报废**。
+   *
+   * 真实事故：2026-12-01 我在修 `device_token` 字段名之前，这个形态
+   * **一次杀死 5 个健康账号**（上游 200、代码读不到字段、旧 token 已作废、
+   * 新的丢了）。当时若能落盘，人工改回凭据就能救活。
+   *
+   * ## 落盘位置与约束
+   *
+   * - `~/.dsh/jet-hub/renew-response-<accountId>.json`
+   * - **含 token**，与凭据同级敏感 ⇒ 不写日志、不进备份、不进会话历史
+   * - 覆盖写（同一账号只留最后一次，避免堆积敏感文件）
+   * - 任何 IO 失败都静默（诊断设施不该成为续期的单点故障）
+   *
+   * @param accountId 账号 id（用于文件名）；缺失时不落盘（无处分账）。
+   */
+  private async preserveRenewResponse(accountId: string | undefined, rawText: string): Promise<void> {
+    if (accountId === undefined || accountId.length === 0) return
+    try {
+      const dir = join(homedir(), '.dsh', 'jet-hub')
+      await mkdir(dir, { recursive: true })
+      /** 文件名只保留安全字符（账号 id 形如 `qwenworkintl-1a2b3c4d`）。 */
+      const safe = accountId.replace(/[^A-Za-z0-9_-]/g, '_')
+      await writeFile(join(dir, `renew-response-${safe}.json`), rawText, 'utf8')
+      this.ctx.logger?.warn?.(
+        `[qwenworkintl] 账号 ${accountId} 续期响应无法解析，原文已存到 `
+        + `~/.dsh/jet-hub/renew-response-${safe}.json（**含令牌**，请勿外传；`
+        + `该 refresh_token 已被上游消耗，需人工核对）`,
+      )
+    } catch {
+      /* 落盘失败不影响主流程 */
+    }
+  }
+
   private async recordRefreshOutcome(
     pool: AccountPool | undefined,
     accountId: string | undefined,

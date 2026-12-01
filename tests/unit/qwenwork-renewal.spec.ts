@@ -405,3 +405,83 @@ describe('qwenworkintl：续期响应的真实字段名（device_token）', () =
     expect(entry.lastRefreshError, '必须指出是字段名问题').toContain('device_token')
   })
 })
+
+describe('qwenworkintl：200 但解析失败必须保留响应体（事故修复）', () => {
+  /**
+   * 真实事故：上游返回 200（RT 已消耗+轮换），代码读错字段名 ⇒ 丢弃 text
+   * ⇒ 新令牌永久丢失 ⇒ 账号报废（实测杀死 5 个健康账号）。
+   */
+  it(
+    '★★★ 无 device_token ⇒ 失败结果必须带 rawText',
+    async () => {
+      const credential = {
+        access_token: 'old', refresh_token: 'old-rt',
+        expires_at: String(Date.now() + 10 * MIN),
+      }
+      /** 上游 200，但字段名是我们不认识的。 */
+      const upstreamBody = JSON.stringify({ code: 'ok', data: { weird_field: 'x' } })
+      const { auth, pool, warns } = await makeEnv({
+        credential,
+        refreshResponse: async () => new Response(upstreamBody, { status: 200 }),
+      })
+
+      /** 直接调 renewCredential 观察返回值（这条腿不落盘，只验证 rawText）。 */
+      const result = await auth.renewCredential(credential)
+      expect(result.ok, '必须判失败（字段名不认识）').toBe(false)
+      if (!result.ok) {
+        expect(result.rawText, '★★★ 必须回传响应体原文（否则新令牌永久丢失）').toBe(upstreamBody)
+        expect(result.reason, '原因要指出字段名问题').toContain('device_token')
+      }
+      void pool
+      void warns
+    },
+  )
+
+  it(
+    '★★★ 非 JSON 响应也必须带 rawText',
+    async () => {
+      const credential = {
+        access_token: 'old', refresh_token: 'old-rt',
+        expires_at: String(Date.now() + 10 * MIN),
+      }
+      const notJson = '<html>gateway error</html>'
+      const { auth } = await makeEnv({
+        credential,
+        refreshResponse: async () => new Response(notJson, { status: 200 }),
+      })
+
+      const result = await auth.renewCredential(credential)
+      expect(result.ok).toBe(false)
+      if (!result.ok) {
+        expect(result.rawText, '非 JSON 也要留原文').toBe(notJson)
+        expect(result.reason).toContain('JSON')
+      }
+    },
+  )
+
+  it(
+    '★★ 成功时**不得**带 rawText（正常路径不落敏感文件）',
+    async () => {
+      const credential = {
+        access_token: 'old', refresh_token: 'old-rt',
+        expires_at: String(Date.now() + 10 * MIN),
+      }
+      const newAccess = jwtWithExp(Math.floor(Date.now() / 1000) + 7200)
+      const { auth } = await makeEnv({
+        credential,
+        refreshResponse: async () => new Response(
+          JSON.stringify({ code: 'ok', data: { device_token: newAccess, refresh_token: 'r2' } }),
+          { status: 200 },
+        ),
+      })
+
+      const result = await auth.renewCredential(credential)
+      expect(result.ok, '必须成功').toBe(true)
+      if (result.ok) {
+        expect(result.credential.access_token).toBe(newAccess)
+      }
+      /** 成功结果类型里没有 rawText 字段。 */
+      expect('rawText' in result, '成功时不该有 rawText').toBe(false)
+    },
+  )
+})
