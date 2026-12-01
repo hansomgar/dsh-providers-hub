@@ -185,8 +185,13 @@ describe('两处 label 共用同一函数（防格式漂移）', () => {
     // ② 两处都用同一个 nickname
     expect(source, '两处都必须用 account.nickname').toContain('${account.nickname}')
     // ③ 两处都用同一个后缀函数（这是最容易漂移的一格）
-    const suffixUses = (source.match(/reasonSuffix\(reason\)/g) || []).length
-    expect(suffixUses, 'reasonSuffix(reason) 应出现两次（下拉框 + 积分列表）').toBeGreaterThanOrEqual(2)
+    /**
+     * ⚠️ 2026-12-01：`reasonSuffix` 现在**多带一个 account 参数**
+     *（限流要显示「多久后可用」，见 `unavailableReasonSuffix`）。
+     * 判据同步放宽为「带 reason 且带 account」，仍然要求**两处都调**。
+     */
+    const suffixUses = (source.match(/reasonSuffix\(reason, account\)/g) || []).length
+    expect(suffixUses, 'reasonSuffix(reason, account) 应出现两次（下拉框 + 积分列表）').toBeGreaterThanOrEqual(2)
     // ④ 积分列表的每一行都由 rowMetaOf 查到 meta 后再算（不能跳过 meta 直接拼）
     expect(source, '账号行必须通过 rowMetaOf 取 meta').toContain('rowMetaOf(row)')
     // ⚠️ 2026-11-18：reason 先算出来（同一份 reasonOf 结果既判灰化、也拼后缀）
@@ -200,9 +205,19 @@ describe('两处 label 共用同一函数（防格式漂移）', () => {
     expect(source).not.toContain('账号 ${account.position}')
   })
 
-  it('★ 后缀保留全角括号', () => {
-    expect(source).toContain("return '（本模型限流）'")
-    expect(source).toContain("return '（无短临积分）'")
+  /**
+   * ★ 2026-12-01：文案实现搬到 `badge-model.js` 的 `unavailableReasonSuffix`（纯函数）。
+   *
+   * ⚠️ 为什么搬：`usage-badge.js` 顶层 `import * as React` ⇒ vitest 进不来
+   *   ⇒ 文案只能靠**源码文本断言**（本仓已四次实测它挡不住 `if (false)`）。
+   *   搬走后有了**行为级**用例（`usage-badge-unavailable-suffix.spec.ts`）。
+   * ⇒ 本条保留「全角括号」这条**格式契约**，但改在实现所在地检查。
+   */
+  it('★ 后缀保留全角括号（在 badge-model.js 的纯函数实现处）', () => {
+    const impl = readFileSync(join(process.cwd(), 'plugin-src', 'client', 'badge-model.js'), 'utf8')
+    expect(impl).toContain("return '（账号受限）'")
+    expect(impl).toContain('（本模型限流')
+    expect(impl).toContain("return '（无短临积分）'")
   })
 })
 

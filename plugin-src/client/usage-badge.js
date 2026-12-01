@@ -30,7 +30,15 @@ import * as React from 'react';
 import { createPortal } from 'react-dom';
 
 import { supportsCreditBalance, supportsDailyCheckin, checkinProviders } from './credits-capabilities.js';
-import { AGGREGATE_PROVIDER_ID, AUTO_PROVIDER_ID, resolveBadgeProvider } from './badge-model.js';
+import {
+  AGGREGATE_PROVIDER_ID, AUTO_PROVIDER_ID, resolveBadgeProvider,
+  /**
+   * ★ 2026-12-01：限流「多久后可用」的文案逻辑抽到 `badge-model.js` 做**纯函数**。
+   * ⚠️ 原因与本文件其它几处相同：这里 `import * as React` ⇒ vitest 进不来
+   *   ⇒ 留在组件内只能做源码文本断言（挡不住 `if (false)`）。
+   */
+  unavailableReasonSuffix,
+} from './badge-model.js';
 /**
  * ★ 2026-11-27：徽标 / 下拉框的两处档位计算搬到独立纯函数模块。
  *
@@ -2432,26 +2440,15 @@ function UsageBadgeActive(props) {
     return expiringUsableOf(packages, value ?? {}, undefined);
   }
 
-  /** 不可用原因 → 选项后缀。⚠️ 必须短（下拉框宽度有限）。 */
-  function reasonSuffix(reason) {
-    switch (reason) {
-      case 'policy-blocked': return '（账号受限）';
-      case 'rate-limited': return '（本模型限流）';
-      /**
-       * ⚠️ 2026-11-18 语义澄清：「无临时积分」→ **「无短临积分」**。
-       *
-       * 判据是 `expiring === 0`，而 `expiring` 是 **`imminent + shortTerm` 的派生和**
-       * （已逐场景验证：有短无临 ⇒ expiring>0；有临无短 ⇒ expiring>0）。
-       * ⇒ 该码真正表达的是「**短期和临期都没有**」，旧文案「无临时积分」会让用户
-       *    误以为「只要没有临期就算不可用」—— 而实际上「无短期」或「无临期」
-       *    单独出现时账号完全可用（用户 2026-11-18 亲自指出这一点）。
-       *
-       * ⚠️ 因此**不需要**再拆出「无短期积分」「无临期积分」两个码：
-       *    那两种情况下账号是可用的，不该标灰。
-       */
-      case 'no-expiring': return '（无短临积分）';
-      default: return '';
-    }
+  /**
+   * 不可用原因 → 选项后缀。
+   *
+   * ★ 2026-12-01：**实现在 `badge-model.js` 的 `unavailableReasonSuffix`（纯函数）**。
+   * 本处只做薄委托 —— 原因见文件头那种「React 使单测进不来」的既有说明。
+   * ⚠️ 传 `Date.now()` 让时长随面板开着的时间流逝（否则文案会静止在首次渲染值）。
+   */
+  function reasonSuffix(reason, account) {
+    return unavailableReasonSuffix(reason, account, Date.now());
   }
 
   /**
@@ -2474,7 +2471,7 @@ function UsageBadgeActive(props) {
    * @param reason - 不可用原因码；`null` = 可用
    */
   function accountOptionLabel(account, reason) {
-    return `位次 ${account.position} · ${account.nickname}${reason === null ? '' : reasonSuffix(reason)}`;
+    return `位次 ${account.position} · ${account.nickname}${reason === null ? '' : reasonSuffix(reason, account)}`;
   }
 
   /**
@@ -2511,7 +2508,7 @@ function UsageBadgeActive(props) {
   function accountRowParts(account, reason) {
     return {
       position: String(account.position),
-      name: `${account.nickname}${reason === null ? '' : reasonSuffix(reason)}`,
+      name: `${account.nickname}${reason === null ? '' : reasonSuffix(reason, account)}`,
     };
   }
 
@@ -2757,7 +2754,7 @@ function UsageBadgeActive(props) {
       currentReason === null || rotationState.stale
         ? null
         : React.createElement('div', { key: 'hint', className: 'dim-jh-badgeNote' },
-          `账号当前不可用${reasonSuffix(currentReason)}，已自动从下一个开始`),
+          `账号当前不可用${reasonSuffix(currentReason, currentAccount)}，已自动从下一个开始`),
       /**
        * ★★ **起点档位提示**（S2 语义的配套说明）。
        *

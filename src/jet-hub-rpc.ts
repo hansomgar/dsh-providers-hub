@@ -8733,6 +8733,29 @@ function registerJetHubEndpoints(
                 enabled: a.enabled !== false,
                 policyBlocked: isPolicyBlockedAccount(a),
                 rateLimited,
+                /**
+                 * ★★★ **解禁时刻（毫秒）** —— 2026-12-01 新增，**通用**（所有 provider）。
+                 *
+                 * ## 为什么要有它
+                 *
+                 * 客户端积分弹窗原来只显示「（本模型限流）」，**不说多久后好**
+                 * ⇒ 用户只能猜「现在要不要换号 / 要不要等」。
+                 * 而上游的重置时刻**本来就在手边**（`a.modelRateLimits[modelId]`
+                 * 就是 `resetAt`），只是没往下发。
+                 *
+                 * ## 语义与边界
+                 *
+                 * - 只在 `rateLimited === true` 时下发（否则不写这个键，保持响应形状稳定）；
+                 * - 单位**毫秒**（与 `modelRateLimits` 同源，客户端 `Date.now()` 直接比）；
+                 * - 客户端只拿它算「还剩多久」，**不反推限流原因**。
+                 *
+                 * ⚠️ 与 `rateLimited` **必须同源**：两者都从上面那个 `resetAt` 算出，
+                 *   若分开取（例如这里再读一次 `Date.now()`）会因调用间隔出现
+                 *   「`rateLimited=false` 但 `rateLimitedUntil` 有值」的矛盾态。
+                 */
+                ...(rateLimited && typeof resetAt === 'number'
+                  ? { rateLimitedUntil: resetAt }
+                  : {}),
               }
             }),
           },

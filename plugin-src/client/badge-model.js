@@ -53,6 +53,12 @@ import { quotaWindowsOf, quotaPercentValue, quotaTone } from './quota-format.js'
  *    的分桶函数（同一个窗口参数、同样的 imminent ⊂ expiring 嵌套）。
  */
 import { splitCreditsByExpiry } from './credit-expiry.js';
+/**
+ * ★ 2026-12-01：限流「多久后可用」要复用**同一份**时长格式化
+ * （`formatCompactLeft`，弹窗正文专用 `2时16分`）。
+ * ⚠️ 不在本文件另写一份 —— 同义实现分叉是本仓 failure-class #1。
+ */
+import { formatCompactLeft } from './credit-expiry.js';
 
 /**
  * 三态偏好的取值。
@@ -2411,4 +2417,93 @@ export function formatUpdatedAt(ms) {
   const pad = (part) => String(part).padStart(2, '0');
   return `${at.getFullYear()}/${at.getMonth() + 1}/${at.getDate()} `
     + `${pad(at.getHours())}:${pad(at.getMinutes())}:${pad(at.getSeconds())}`;
+}
+
+/**
+ * ★★★ **逐模型限流的解禁时刻**（2026-12-01，**通用**：所有 provider 共用）。
+ *
+ * ## 为什么抽成纯函数
+ *
+ * 这段逻辑原先只能写在 `usage-badge.js` 的 `reasonSuffix` 里，而那个文件
+ * `import * as React` ⇒ **无法被 vitest import** ⇒ 只能做源码文本断言
+ * （挡不住 `if (false)`，本仓已四次复发）。
+ * 抽到这里后可以**行为级**钉死（见 `usage-badge-unavailable-suffix.spec.ts`）。
+ *
+ * ## 语义
+ *
+ * | 输入 | 返回 |
+ * |---|---|
+ * | `rateLimitedUntil` 是未来时刻 | 该毫秒数 |
+ * | 缺失 / 非数字 / 已过期 | `undefined` |
+ *
+ * ⚠️ 已过期返 `undefined` 而非负数：调用方据此**不渲染时长**，
+ * 避免「0 分钟后可用」这种无意义文案（与 `formatCompactLeft` 的
+ * `<= 0 ⇒ ''` 同一种保守取向）。
+ *
+ * @param account 账号条目（服务端 `account.getRotation` 的一项）。
+ * @param now 当前时刻（可注入，便于单测固定时钟）。
+ * @returns 解禁时刻毫秒数；无有效值时 `undefined`。
+ */
+export function rateLimitUntilOf(account, now = Date.now()) {
+  const until = Number(account?.rateLimitedUntil);
+  if (!Number.isFinite(until) || until <= now) return undefined;
+  return until;
+}
+
+/**
+ * ★★★ **不可用原因 → 选项后缀**（2026-12-01 从 `usage-badge.js` 抽出的纯函数）。
+ *
+ * ## 用户需求（原话）
+ *
+ * > 「有帐号在该模型下限流了，现在的 tooltip 只是显示限流，
+ * >   但是不显示多久后可用，需要加上。这点不单是对商汤修改，
+ * >   而是对全部的供应商都修改，凡是在积分弹窗列表支持的都修改，
+ * >   做成通用功能」
+ *
+ * ## 三处共用（同一份文案，不许分叉）
+ *
+ * | 调用点 | 形态 |
+ * |---|---|
+ * | 积分列表的账号行 | `昵称（本模型限流，2时16分后可用）` |
+ * | 轮换起点下拉框选项 | `位次 2 · 昵称（本模型限流，2时16分后可用）` |
+ * | 「起点不可用，已自动从下一个开始」提示 | `账号当前不可用（…），已自动从下一个开始` |
+ *
+ * ## 兼容性（零回归）
+ *
+ * | 服务端 | 输出 |
+ * |---|---|
+ * | 新（下发 `rateLimitedUntil` 且在未来）| `（本模型限流，2时16分后可用）` |
+ * | 老 / 无该字段 / 已过期 | `（本模型限流）` ← **逐字节等同旧行为** |
+ *
+ * ⚠️ 用 `formatCompactLeft`（`2时16分`）而非 `formatLeftCn`（`2 小时 16 分钟`）：
+ *   本函数同时喂**下拉框选项**，那里宽度紧张（既有注释已声明「必须短」）。
+ *
+ * @param reason 原因码：`'policy-blocked'` / `'rate-limited'` / `'no-expiring'`。
+ * @param account 账号条目（只有 `rate-limited` 用它取解禁时刻）。
+ * @param now 当前时刻（可注入，便于单测固定时钟）。
+ * @returns 后缀串；未知原因返回空串（调用方据此不渲染）。
+ */
+export function unavailableReasonSuffix(reason, account, now = Date.now()) {
+  switch (reason) {
+    case 'policy-blocked': return '（账号受限）';
+    case 'rate-limited': {
+      const until = rateLimitUntilOf(account, now);
+      const left = until === undefined ? '' : formatCompactLeft(until - now);
+      return left === '' ? '（本模型限流）' : `（本模型限流，${left}后可用）`;
+    }
+    /**
+     * ⚠️ 2026-11-18 语义澄清：「无临时积分」→ **「无短临积分」**。
+     *
+     * 判据是 `expiring === 0`，而 `expiring` 是 **`imminent + shortTerm` 的派生和**
+     * （已逐场景验证：有短无临 ⇒ expiring>0；有临无短 ⇒ expiring>0）。
+     * ⇒ 该码真正表达的是「**短期和临期都没有**」，旧文案「无临时积分」会让用户
+     *    误以为「只要没有临期就算不可用」—— 而实际上「无短期」或「无临期」
+     *    单独出现时账号完全可用（用户 2026-11-18 亲自指出这一点）。
+     *
+     * ⚠️ 因此**不需要**再拆出「无短期积分」「无临期积分」两个码：
+     *    那两种情况下账号是可用的，不该标灰。
+     */
+    case 'no-expiring': return '（无短临积分）';
+    default: return '';
+  }
 }
