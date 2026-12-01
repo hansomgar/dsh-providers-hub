@@ -120,3 +120,42 @@ describe('★ 通用性：不依赖任何 provider 身份', () => {
     expect(unavailableReasonSuffix.length, '不应新增 provider 参数').toBeLessThanOrEqual(3)
   })
 })
+
+describe('★ 两种变体：可见文本用 short、tooltip 用 full（2026-12-01 用户定稿）', () => {
+  /**
+   * 用户原话：
+   * > 「把『位次 2 · 枫帅6294（本模型限流，1时12分后可用）』改成
+   * >   『位次 2 · 枫帅6294（限流，1时12分后可用）』，
+   * >   但是 tooltip 的内容还是按照现在的来就行」
+   */
+  it('★★★ short（可见文本）⇒ 去掉「本模型」', () => {
+    const s = unavailableReasonSuffix('rate-limited', limited(NOW + 2 * HOUR + 16 * MIN), NOW, 'short')
+    /** ★ 用户定稿格式：`（限流1时12分）` —— **无逗号、无「后可用」**。 */
+    expect(s).toBe('（限流2时16分）')
+    expect(s, '可见文本不得出现「本模型」').not.toContain('本模型')
+    expect(s, '不得带逗号').not.toContain('，')
+    expect(s, '不得带「后可用」').not.toContain('后可用')
+  })
+
+  it('★★★ full（tooltip）⇒ 保留「本模型」', () => {
+    const s = unavailableReasonSuffix('rate-limited', limited(NOW + 2 * HOUR + 16 * MIN), NOW, 'full')
+    expect(s).toBe('（本模型限流，2时16分后可用）')
+  })
+
+  it('★★ 无时长时两种变体各自退回自己的短/全文案', () => {
+    expect(unavailableReasonSuffix('rate-limited', limited(undefined), NOW, 'short')).toBe('（限流）')
+    expect(unavailableReasonSuffix('rate-limited', limited(undefined), NOW, 'full')).toBe('（本模型限流）')
+  })
+
+  it('★★ 缺省 variant = full（老调用方零回归）', () => {
+    const s = unavailableReasonSuffix('rate-limited', limited(NOW + HOUR), NOW)
+    expect(s).toBe('（本模型限流，1时后可用）')
+  })
+
+  it('★ 其余原因的两种变体完全一致（本改动只影响限流文案）', () => {
+    for (const reason of ['policy-blocked', 'no-expiring']) {
+      expect(unavailableReasonSuffix(reason, limited(NOW + HOUR), NOW, 'short'))
+        .toBe(unavailableReasonSuffix(reason, limited(NOW + HOUR), NOW, 'full'))
+    }
+  })
+})

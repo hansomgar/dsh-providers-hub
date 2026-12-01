@@ -2483,12 +2483,42 @@ export function rateLimitUntilOf(account, now = Date.now()) {
  * @param now 当前时刻（可注入，便于单测固定时钟）。
  * @returns 后缀串；未知原因返回空串（调用方据此不渲染）。
  */
-export function unavailableReasonSuffix(reason, account, now = Date.now()) {
+export function unavailableReasonSuffix(reason, account, now = Date.now(), variant = 'full') {
   switch (reason) {
     case 'policy-blocked': return '（账号受限）';
     case 'rate-limited': {
       const until = rateLimitUntilOf(account, now);
       const left = until === undefined ? '' : formatCompactLeft(until - now);
+      /**
+       * ★★★ **两种文案例（2026-12-01 用户定稿）**
+       *
+       * > 「把『位次 2 · 枫帅6294（本模型限流，1时12分后可用）』改成
+       * >   『位次 2 · 枫帅6294（限流，1时12分后可用）』，
+       * >   但是 tooltip 的内容还是按照现在的来就行」
+       *
+       * | variant | 无时长 | 有时长 |
+       * |---|---|---|
+       * | `'short'`（**可见文本**）| `（限流）` | `（限流，1时12分后可用）` |
+       * | `'full'`（**tooltip**）| `（本模型限流）` | `（本模型限流，1时12分后可用）` |
+       *
+       * ⚠️ 为什么可见文本要去掉「本模型」：积分弹窗那一行本来就窄，
+       *   而「限流」在当前上下文里已经足够（弹窗按 provider 分组，模型是当前选中的那个）。
+       *   tooltip 空间充足，保留完整措辞把「哪个模型」说清。
+       */
+      /**
+       * ★ 用户 2026-12-01 **第二次**收紧格式：
+       * > 「把『位次 2 · 枫帅6294（本模型限流，1时12分后可用）』改成
+       * >   『位次 2 · 枫帅6294（**限流1时12分**）』，
+       * >   但是 tooltip 的内容还是按照现在的来就行」
+       *
+       * | variant | 无时长 | 有时长 |
+       * |---|---|---|
+       * | `'short'`（可见文本）| `（限流）` | `（限流1时12分）` ← **无逗号、无「后可用」** |
+       * | `'full'`（tooltip）| `（本模型限流）` | `（本模型限流，1时12分后可用）` |
+       */
+      if (variant === 'short') {
+        return left === '' ? '（限流）' : `（限流${left}）`;
+      }
       return left === '' ? '（本模型限流）' : `（本模型限流，${left}后可用）`;
     }
     /**

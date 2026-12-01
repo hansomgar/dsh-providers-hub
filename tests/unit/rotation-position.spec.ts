@@ -190,8 +190,16 @@ describe('两处 label 共用同一函数（防格式漂移）', () => {
      *（限流要显示「多久后可用」，见 `unavailableReasonSuffix`）。
      * 判据同步放宽为「带 reason 且带 account」，仍然要求**两处都调**。
      */
-    const suffixUses = (source.match(/reasonSuffix\(reason, account\)/g) || []).length
-    expect(suffixUses, 'reasonSuffix(reason, account) 应出现两次（下拉框 + 积分列表）').toBeGreaterThanOrEqual(2)
+    /**
+     * ⚠️ 2026-12-01：两处**都调** `reasonSuffix`，但**变体不同**：
+     * - 下拉框：`reasonSuffix(reason, account, 'short')`（可见文本 `（限流1时12分）`）
+     * - 积分列表：`accountRowParts` 里同时产出 short（可见）与 full（tooltip）
+     *
+     * ⇒ 判据改为「`reasonSuffix(reason, account` 出现 ≥2 次」，
+     *   既允许带变体参数、又仍然要求**两处都用同一个后缀函数**（防格式漂移）。
+     */
+    const suffixUses = (source.match(/reasonSuffix\(reason, account/g) || []).length
+    expect(suffixUses, 'reasonSuffix(reason, account…) 应出现 ≥2 次（下拉框 + 积分列表）').toBeGreaterThanOrEqual(2)
     // ④ 积分列表的每一行都由 rowMetaOf 查到 meta 后再算（不能跳过 meta 直接拼）
     expect(source, '账号行必须通过 rowMetaOf 取 meta').toContain('rowMetaOf(row)')
     // ⚠️ 2026-11-18：reason 先算出来（同一份 reasonOf 结果既判灰化、也拼后缀）

@@ -2447,8 +2447,8 @@ function UsageBadgeActive(props) {
    * 本处只做薄委托 —— 原因见文件头那种「React 使单测进不来」的既有说明。
    * ⚠️ 传 `Date.now()` 让时长随面板开着的时间流逝（否则文案会静止在首次渲染值）。
    */
-  function reasonSuffix(reason, account) {
-    return unavailableReasonSuffix(reason, account, Date.now());
+  function reasonSuffix(reason, account, variant = 'full') {
+    return unavailableReasonSuffix(reason, account, Date.now(), variant);
   }
 
   /**
@@ -2471,7 +2471,14 @@ function UsageBadgeActive(props) {
    * @param reason - 不可用原因码；`null` = 可用
    */
   function accountOptionLabel(account, reason) {
-    return `位次 ${account.position} · ${account.nickname}${reason === null ? '' : reasonSuffix(reason, account)}`;
+    /**
+     * ★ 2026-12-01：可见文本用 **short** 变体（`（限流1时12分）`）。
+     * ⚠️ 时长仍完整保留，只是去掉「本模型」与「后可用」——
+     *   用户定稿的格式是 `（限流1时12分）`。
+     * ⚠️ 本选项的 **tooltip 是 `ROTATION_REASON_TEXT[reason]`（另一张文案表）**，
+     *   不经过这里 ⇒ 按用户要求「tooltip 不需要修改」保持不变。
+     */
+    return `位次 ${account.position} · ${account.nickname}${reason === null ? '' : reasonSuffix(reason, account, 'short')}`;
   }
 
   /**
@@ -2508,7 +2515,25 @@ function UsageBadgeActive(props) {
   function accountRowParts(account, reason) {
     return {
       position: String(account.position),
-      name: `${account.nickname}${reason === null ? '' : reasonSuffix(reason, account)}`,
+      /**
+       * ★ 2026-12-01：**两个名字**。
+       *
+       * | 字段 | 用途 | 限流文案 |
+       * |---|---|---|
+       * | `name` | **可见文本**（列表行）| `（限流，1时12分后可用）` ← 短 |
+       * | `nameFull` | **tooltip**（悬停全文）| `（本模型限流，1时12分后可用）` ← 全 |
+       *
+       * 用户定稿：
+       * > 「把『位次 2 · 枫帅6294（本模型限流，1时12分后可用）』改成
+       * >   『位次 2 · 枫帅6294（限流，1时12分后可用）』，
+       * >   但是 tooltip 的内容还是按照现在的来就行」
+       *
+       * ⚠️ 可见文本去「本模型」：弹窗那一行窄，且按 provider 分组、
+       *   模型是当前选中的那个，「限流」已足够。
+       * ⚠️ tooltip 保留「本模型」：空间充足，把「哪个模型」说清。
+       */
+      name: `${account.nickname}${reason === null ? '' : reasonSuffix(reason, account, 'short')}`,
+      nameFull: `${account.nickname}${reason === null ? '' : reasonSuffix(reason, account, 'full')}`,
     };
   }
 
@@ -3299,7 +3324,7 @@ function UsageBadgeActive(props) {
               // 完整信息进 tooltip（名字超长被截断时靠它读全文）
               title: rowParts === null
                 ? '该账号已不在账号池中'
-                : `位次 ${rowParts.position}：默认顺序里的第 ${rowParts.position} 位 · ${rowParts.name}`,
+                : `位次 ${rowParts.position}：默认顺序里的第 ${rowParts.position} 位 · ${rowParts.nameFull}`,
             }, rowParts === null
               ? (row.nickname || row.accountId)
               // ⚠️ **与下拉框完全同款**（用户 2026-11-18：「按照轮换起点下拉框的风格来」）
