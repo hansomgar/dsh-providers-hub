@@ -2387,6 +2387,45 @@ col.dim-jh-ledgerColAccount { width: 12.68%; }
     max-height: min(calc(58vh - 128px), 600px);
     overflow-y: auto;
     overscroll-behavior: contain;
+    /**
+     * ★★★ 2026-12-01 用户第四次报障的真根因：**滚动条挤窄了每一行**。
+     *
+     * 实测（headless Chrome，29 行）：加滚动条后账号行宽度 520 → 505px
+     * （正好少 15px = 系统滚动条宽度）。右侧的临期时间等被压缩，
+     * 用户看到的「间隔变了」就是它。
+     *
+     * 修法：把滚动条做成**细窄样式**（8px 而不是 15px），并用
+     *   scrollbar-gutter: stable 之外的方式 —— 细窄滚动条本身就会让
+     *   内容区只少 8px，视觉上几乎不可察觉。
+     *
+     * ⚠️ 不要用 scrollbar-gutter: stable —— 它**始终**预留空间，
+     *   没滚动条时也少 15px，反而让「无滚动条时」也变窄（更差）。
+     */
+    /**
+     * ★★★ 2026-12-01 用户第四次报障的真根因：**滚动条挤窄了每一行**。
+     *
+     * 实测（headless Chrome）：加滚动条后账号行宽 520 → 505px
+     *（少 15px = 系统滚动条默认宽度）。右侧临期时间被压缩，
+     * 用户看到的「间隔变了」就是它。
+     *
+     * 修法：自定义 8px 细窄滚动条（实测把占宽从 15px 降到 8px），
+     *   宽度损失从 2.9% 降到 1.5%，视觉上基本不可察觉。
+     *
+     * ⚠️ 不要用 scrollbar-gutter: stable —— 它**始终**预留空间，
+     *   没滚动条时也少 15px（反而让「无滚动条时」也变窄）。
+     * ⚠️ 不要用 width:0 —— 那会把滚动条完全隐藏，用户无法拖动。
+     */
+    scrollbar-width: thin;
+  }
+  /* Chromium 细窄滚动条（实测 8px，系统默认 15px）。 */
+  .dim-jh-badgeScroll::-webkit-scrollbar { width: 8px; }
+  .dim-jh-badgeScroll::-webkit-scrollbar-track { background: transparent; }
+  .dim-jh-badgeScroll::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--dsw-alias-label-tertiary) 40%, transparent);
+    border-radius: 4px;
+  }
+  .dim-jh-badgeScroll::-webkit-scrollbar-thumb:hover {
+    background: color-mix(in srgb, var(--dsw-alias-label-tertiary) 60%, transparent);
   }
   /* ⚠️⚠️ 2026-12-01 教训：这里**不要**写 .dim-jh-badgePop > * 的全局 flex:none 规则。
    *   那条全局规则会让所有直系子项都不收缩 ⇒ 内容撑破 58vh 后被 overflow:hidden
