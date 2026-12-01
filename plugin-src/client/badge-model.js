@@ -1935,8 +1935,42 @@ export function orderCreditRows(rows, options = {}) {
       groupRankOf,
     )
     : orderedByStrategy;
-  const hidden = Math.max(0, ordered.length - limit);
-  return { shown: options.expanded === true ? ordered : ordered.slice(0, limit), hidden };
+  /**
+   * ★★★ **旋转之后必须再沉底一次**（2026-12-01 用户第二次报障）。
+   *
+   * ## 报障
+   *
+   * > 「为什么还没生效？」
+   *
+   * 截图：`位次 22 · cupergar（账号受限）` 等仍夹在中间，且此时是
+   * **「起点优先」模式**（起点 = 位次 2 · somgarcon）。
+   *
+   * ## 为什么第一次修没生效
+   *
+   * 我在 `decorated.sort` 里加了 `unusable` 维度 —— 那只影响
+   * `orderedByStrategy`。但 `startId` 存在时，`rotateRows` 会**按循环起点
+   * 重排整个列表**（用户语义：「以起点为循环起点」），
+   * 于是不可用账号又被旋转回中间。
+   *
+   * ## 修法：旋转后做一次**稳定分区**
+   *
+   * ```
+   * [可用…（保持旋转后的相对顺序）] + [不可用…（同样保持相对顺序）]
+   * ```
+   *
+   * ⚠️ **必须用稳定分区**（`filter` 两趟），**不能**用 sort：
+   *   sort 会重新按档位排，破坏 `rotateRows` 精心算出的循环起点语义
+   *   （「循环起点不可用则切换循环」那条用户规则会失效）。
+   * ⚠️ 只在**存在不可用账号**时才分区，否则原样返回（零回归、零额外分配）。
+   */
+  const partitioned = unavailableIds.size === 0
+    ? ordered
+    : [
+      ...ordered.filter((row) => !unavailableIds.has(row?.accountId)),
+      ...ordered.filter((row) => unavailableIds.has(row?.accountId)),
+    ];
+  const hidden = Math.max(0, partitioned.length - limit);
+  return { shown: options.expanded === true ? partitioned : partitioned.slice(0, limit), hidden };
 }
 
 /**

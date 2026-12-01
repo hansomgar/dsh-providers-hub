@@ -145,3 +145,66 @@ describe('★ 判据同源：CREDIT_ORDER_TIER 未被本改动污染', () => {
     expect(CREDIT_ORDER_TIER).toEqual({ imminent: 0, expiring: 1, permanent: 2, none: 3 })
   })
 })
+
+describe('★ 有轮换起点时同样必须沉底（第二次报障）', () => {
+  /**
+   * 复刻用户截图：起点 = 位次 2，受限账号位次 22~26，
+   * 且受限账号积分档位**更高**（临期 1 天 vs 30 天）。
+   */
+  it('★★★ 起点存在时，受限账号仍必须在末尾', () => {
+    const rows = [
+      row('p2', 2, { expiringInDays: 1 }),    // ★ 起点
+      row('p4', 4, { expiringInDays: 1 }),
+      row('p6', 6, { expiringInDays: 1 }),
+      row('b22', 22, { expiringInDays: 1 }),  // 受限，档位同样高
+      row('b23', 23, { expiringInDays: 1 }),
+      row('b24', 24, { expiringInDays: 1 }),
+      row('p1', 1, { expiringInDays: 30 }),
+      row('p7', 7, { expiringInDays: 30 }),
+    ]
+    const { shown } = orderCreditRows(rows, {
+      ...base,
+      rotationStartId: 'p2',
+      unavailableIds: new Set(['b22', 'b23', 'b24']),
+    })
+    const ids = shown.map((r: { accountId: string }) => r.accountId)
+    const firstBlocked = ids.findIndex((id: string) => id.startsWith('b'))
+    const lastUsable = ids.reduce((acc: number, id: string, i: number) => (id.startsWith('b') ? acc : i), -1)
+    expect(firstBlocked, '★★★ 必须存在受限账号').toBeGreaterThanOrEqual(0)
+    expect(firstBlocked, '★★★ 受限账号必须全部在可用账号之后').toBeGreaterThan(lastUsable)
+  })
+
+  it('★★★ 起点本身受限 ⇒ 它也必须沉底（不能被旋转提到首位）', () => {
+    const rows = [
+      row('blockedStart', 2, { expiringInDays: 1 }),
+      row('ok1', 4, { expiringInDays: 30 }),
+      row('ok2', 6, { expiringInDays: 30 }),
+    ]
+    const { shown } = orderCreditRows(rows, {
+      ...base,
+      rotationStartId: 'blockedStart',
+      unavailableIds: new Set(['blockedStart']),
+    })
+    const ids = shown.map((r: { accountId: string }) => r.accountId)
+    expect(ids[0], '★★★ 受限的起点不得占据首位').not.toBe('blockedStart')
+    expect(ids[ids.length - 1], '受限起点应沉到末尾').toBe('blockedStart')
+  })
+
+  it('★★ 可用账号之间的循环起点语义**不受影响**（沉底只挪不可用的）', () => {
+    const rows = [
+      row('a1', 1, { expiringInDays: 30 }),
+      row('a2', 2, { expiringInDays: 30 }),
+      row('a3', 3, { expiringInDays: 30 }),
+      row('bad', 9, { expiringInDays: 30 }),
+    ]
+    const { shown } = orderCreditRows(rows, {
+      ...base,
+      rotationStartId: 'a2',
+      unavailableIds: new Set(['bad']),
+    })
+    const ids = shown.map((r: { accountId: string }) => r.accountId)
+    /** 起点 a2 仍应排在可用账号的第一位（循环语义保持）。 */
+    expect(ids[0], '★★ 起点仍在可用账号之首').toBe('a2')
+    expect(ids[ids.length - 1], '受限账号在末尾').toBe('bad')
+  })
+})
