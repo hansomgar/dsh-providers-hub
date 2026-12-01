@@ -236,6 +236,37 @@ const LOCK_EXECUTION_PATHS: Record<
     drives: 'qwenworkLockedError',
     anchor: 'allowPermanent: !pool.permanentLocked(QWENWORK_INTL.id)',
   },
+  /**
+   * ★★★ 2026-12-01 补登记（用户报障「codearts 跟商汤在档次窗口中没有锁定按钮」）。
+   *
+   * ## raccoon：走标准 `balance: { kind: 'buddy' }` 块
+   *
+   * 与 buddy 系**同一条**执行路径（`pickBuddyAccount`），只是锚点打在
+   * raccoon 自己的 `allowPermanent` 那一行（由 `credential-resolver` 统一注入
+   * `!pool.permanentLocked(providerId)`）。
+   *
+   * ## codearts：走**内联闭包**
+   *
+   * 它不经 `createCredentialResolver` 的 `balance` 字段，而是在
+   * `resolveCredential` 闭包里直接调 `pickBuddyAccount` ⇒ 锚点打在
+   * **真正决定锁定是否生效**的那一行上。
+   *
+   * ⚠️ 两家的「永久」桶都真实存在：
+   * - `raccoon`：`reward_grant` 无 `expire_at`；
+   * - `codearts`：赠送/按需包无 `deductionEndTime` ⇒ 整包进永久桶。
+   */
+  raccoon: {
+    module: 'src/index.ts',
+    spec: 'tests/unit/permanent-lock-toggle-draft.spec.ts',
+    drives: 'raccoonLockedError',
+    anchor: 'lockedError: raccoonLockedError()',
+  },
+  codearts: {
+    module: 'src/index.ts',
+    spec: 'tests/unit/permanent-lock-toggle-draft.spec.ts',
+    drives: 'codeartsLockedError',
+    anchor: 'if (pool.permanentLocked(\'codearts\'))',
+  },
 }
 
 describe('★ 普查：凡登记 permanentLock 的渠道，都必须有一条执行路径', () => {

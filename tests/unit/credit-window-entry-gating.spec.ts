@@ -92,10 +92,20 @@ describe('★★★ 档次窗口弹窗的入口：必须是「窗口 ∪ 锁定�
     }
   })
 
-  it('★★★ 两个能力集合的差集必须是「已知的 5 家」（新增时必须显式处理）', () => {
+  it('★★★ 两个能力集合的差集必须是「已知的 3 家」（新增时必须显式处理）', () => {
     /**
      * ⚠️ **这条是「迫使新人做显式决定」的钉子**（与 `model-catalog-parity` 的
      * 同款取向）：将来某家只登记一个能力时，这里会红并点名它。
+     *
+     * ★★★ 2026-12-01：**从 5 家减到 3 家** —— `codearts` 与 `raccoon` 补登记了
+     * `permanentLock`（用户报障「这两家档次窗口里没有锁定按钮」）。
+     *
+     * 依据（两家都有真实的「永久」桶）：
+     * - `raccoon`：`reward_grant` 无 `expire_at` ⇒ 上游明确不过期
+     *   （见 `raccoon-credits.ts` 的 `RaccoonBillItem.expireAt` 注释）；
+     * - `codearts`：`deductionEndTime` **只给基础包**，赠送/按需包无到期时刻
+     *   ⇒ `buddy-balance-rank.ts` 把它们**整包计入永久桶**
+     *   （该文件注释逐字点名「CodeArts 的赠送/按需包是例外」）。
      */
     console.log('  [有窗口无锁] ' + (WINDOW_ONLY.join(', ') || '（无）'))
     expect(
@@ -106,10 +116,10 @@ describe('★★★ 档次窗口弹窗的入口：必须是「窗口 ∪ 锁定�
       /**
        * ⚠️ 顺序 = **registry 注册顺序**（`WINDOWED` 直接由 registry 过滤而来，
        *    没有排序）⇒ 这里必须按注册顺序写，不能按字母序。
+       *
+       * ⚠️ `doubao` / `today` / `todayintl`：三家的积分**都会到期**、
+       *   没有「永久」池 ⇒ 刻意不开锁定（开锁会造成语义错位）。
        */
-      'codearts',
-      /** ⚠️ raccoon 2026-12-01 加入 `usesExpiryWindow`（分笔到期）；它**不**开锁定。 */
-      'raccoon',
       'doubao',
       'today', 'todayintl',
     ])

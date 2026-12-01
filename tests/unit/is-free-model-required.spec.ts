@@ -214,10 +214,13 @@ describe('③ 接线层：src/index.ts 每一处 balance 块都显式声明了 i
   const code = readSrc('index.ts')
   const blocks = buddyPlanBlocks(code)
 
-  it('buddy 协议的 balance 块恰好 13 处（新增渠道时本数字会变，届时一并补声明）', () => {
+  it('buddy 协议的 balance 块恰好 14 处（新增渠道时本数字会变，届时一并补声明）', () => {
     // ⚠️ 2026-11-01 magicrew / magicrewintl 加入（用户要求「加永久/长期/临期和
     //    锁定永久积分」）：两站各一个 `kind: 'buddy'` 的 `balance` 块 ⇒ 11 → 13。
-    expect(blocks.length).toBe(13)
+    // ⚠️ 2026-12-01 raccoon 加入（用户报障「商汤没有锁定按钮」）⇒ 13 → 14。
+    //    ⚠️ codearts **不在此列**：它走内联闭包（直接调 `pickBuddyAccount`），
+    //    没有 `balance: { kind: 'buddy' }` 块 ⇒ 本计数器扫不到它。
+    expect(blocks.length).toBe(14)
   })
 
   it('★★ 每一处都有 isFreeModel（漏一处 = 该家免费模型被锁定误拦）', () => {

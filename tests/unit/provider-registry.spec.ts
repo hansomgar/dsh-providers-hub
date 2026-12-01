@@ -272,7 +272,7 @@ describe('从 registry 派生的能力表与既有断言逐条相等', () => {
     expect(Object.isFrozen(PROVIDER_REGISTRY), 'registry 数组应冻结').toBe(true)
   })
 
-  it('permanentLock 恰好是 15 家（officeace 2026-10-12、astudio/minimax/minimaxintl/qoder/qodercn/autoclaw/autoclawintl 2026-10-2x、magicrew/magicrewintl 2026-11-01 加入）', () => {
+  it('permanentLock 恰好是 17 家（codearts/raccoon 2026-12-01 补登记）（officeace 2026-10-12、astudio/minimax/minimaxintl/qoder/qodercn/autoclaw/autoclawintl 2026-10-2x、magicrew/magicrewintl 2026-11-01 加入）', () => {
     const locked = PROVIDER_REGISTRY.filter((d) => d.permanentLock === true)
       .map((d) => d.id).sort()
     // ⚠️ qoder / qodercn 2026-10-20 加入（用户要求补齐三档分档 + 永久锁）。判据见
@@ -300,14 +300,30 @@ describe('从 registry 派生的能力表与既有断言逐条相等', () => {
     //    `deductionEndTime`** 的「永久积分」包 ⇒ 永久桶**真实存在**；两站各接一个
     //    `kind: 'buddy'` 选号器，锁定才真能拦。**两站各占一项**（账号物理隔离）。
     expect(locked).toEqual([
-      'astudio', 'autoclaw', 'autoclawintl', 'buddy', 'lobsterai', 'loomy',
+      'astudio', 'autoclaw', 'autoclawintl', 'buddy',
+      /**
+       * ★★★ 2026-12-01 补登记（用户报障「codearts 跟商汤在档次窗口中没有锁定按钮」）。
+       *
+       * ⚠️ 旧注释写「CodeArts 没有永久档」与代码**矛盾**：`codearts-credits.ts`
+       * 只给**基础包**写 `deductionEndTime`，赠送/按需包没有 ⇒
+       * `buddy-balance-rank.ts` 把它们**整包计入永久桶**（该文件注释逐字点名
+       * 「CodeArts 的赠送/按需包是例外」）⇒ 永久桶**真实存在**。
+       *
+       * `raccoon`：`reward_grant` 无 `expire_at` ⇒ 上游明确不过期
+       *（见 `raccoon-credits.ts` 的 `RaccoonBillItem.expireAt` 注释）。
+       */
+      'codearts',
+      'lobsterai', 'loomy',
       'magicrew', 'magicrewintl', 'minimax', 'minimaxintl', 'officeace', 'qoder',
       'qodercn',
       // ⚠️ **本 fork 独有**（qwenworkintl，2026-11-22）：`permanentLock: true`
       //    —— 它的 `longterm_credits`（注册赠送）**永不过期**且推理不扣
       //    ⇒ 有真实的「永久桶」，锁定才有意义（见 registry 该行注释）。
       //    ⚠️ 字母序在 `qodercn` 之后、`trae` 之前。
-      'qwenworkintl', 'trae', 'workbuddy',
+      'qwenworkintl',
+      /** ★ 2026-12-01 补登记：`reward_grant` 无 `expire_at` ⇒ 有真实永久桶。 */
+      'raccoon',
+      'trae', 'workbuddy',
     ])
   })
 

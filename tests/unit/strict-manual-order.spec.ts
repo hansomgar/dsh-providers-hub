@@ -166,13 +166,26 @@ describe('isBalanceTieredProvider（哪些渠道会做余额分档）', () => {
     //    `rankBuddyAccountsByBalance`（自建 slots 闭包调 `pickBuddyAccount`），
     //    却漏登记在这张表里 ⇒ 前端「严格手动顺序」开关整个不渲染，
     //    而后端一直在读 `pool.strictManualOrder(...)`。
-    expect(BALANCE_TIERED_PROVIDERS).toHaveLength(15)
+    // ★ 2026-12-01 加 raccoon（15 → 16）：它接上了标准 balance 块
+    //    （用户报障「商汤没有锁定按钮」）⇒ 语义上属于这张表。
+    //    ⚠️ codearts 仍**不在表里**：它走内联闭包（不经 credential-resolver
+    //    的 balance 字段），其选号也不读 strictManualOrder ⇒ 开关不渲染是
+    //    当前正确行为。
+    expect(BALANCE_TIERED_PROVIDERS).toHaveLength(16)
     // ⚠️ 反向：新加的这家必须在表里，且语义上确实分档。
     expect(isBalanceTieredProvider('qwenworkintl')).toBe(true)
   })
 
   it('纯手动序的渠道不在表里（拖拽对它们是绝对的）', () => {
-    for (const id of ['codearts', 'raccoon', 'cline', 'gemini', 'qiniu', 'aggregate']) {
+    /**
+     * ⚠️ 2026-12-01：**raccoon 移出本名单** —— 它现在做余额分档了，
+     * 不再是「纯手动序」。
+     *
+     * `codearts` 仍在此列：它走内联闭包（`pickBuddyAccount` 直接调用），
+     * 选号不读 `strictManualOrder` ⇒ 前端「严格手动顺序」开关对它不渲染
+     * 是**当前正确行为**。若将来要支持，得先把它改成标准 balance 块装配。
+     */
+    for (const id of ['codearts', 'cline', 'gemini', 'qiniu', 'aggregate']) {
       expect(isBalanceTieredProvider(id), id).toBe(false)
     }
   })

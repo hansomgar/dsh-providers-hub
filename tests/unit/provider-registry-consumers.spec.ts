@@ -98,13 +98,25 @@ describe('usesExpiryWindow：永久积分锁定的 windowDays 取决于 registry
     // ⚠️ magicrew / magicrewintl 2026-11-01 加入：两站**同日同时**登记两个字段
     //    （半残形态正是这里防的：锁定按钮在、分档行却不渲染）。两站各占一项。
     expect(viaWindow).toEqual([
-      'astudio', 'autoclaw', 'autoclawintl', 'buddy', 'lobsterai',
+      'astudio', 'autoclaw', 'autoclawintl', 'buddy',
+      /**
+       * ★★★ 2026-12-01 补登记（用户报障「codearts 跟商汤在档次窗口中没有锁定按钮」）。
+       *
+       * 两家都是**同日同时**登记两个字段（`permanentLock` + `usesExpiryWindow`）
+       * —— 正是这条断言要防的「半残形态」的**反面**：
+       * 只登记一个 ⇒ 锁定按钮在、分档行却不渲染。
+       */
+      'codearts',
+      'lobsterai',
       'magicrew', 'magicrewintl', 'minimax', 'minimaxintl', 'officeace', 'qoder',
       'qodercn',
       // ⚠️ **本 fork 独有**（qwenworkintl，2026-11-22）：**两个字段都登记**
       //    （`permanentLock: true` + `usesExpiryWindow: true`）—— 正是这条断言
       //    要防的「半残形态」的反面（只登记一个 ⇒ 锁定按钮在、分档行不渲染）。
-      'qwenworkintl', 'trae', 'workbuddy',
+      'qwenworkintl',
+      /** ★ 2026-12-01 补登记：与 `usesExpiryWindow` 同日登记。 */
+      'raccoon',
+      'trae', 'workbuddy',
     ])
     expect(locked).toEqual([...viaWindow, 'loomy'].sort())
   })

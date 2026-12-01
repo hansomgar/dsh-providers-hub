@@ -163,7 +163,7 @@ describe('Loomy 客户端接线', () => {
      * 旧断言 `lockBusy ? '处理中…' : '永久积分'`（图标 + 固定文字）随按钮形态一起作废。
      * ⇒ 现在断言**新形态**，并保留「两个动作字面量各只出现一次」这条反向钉子。
      */
-    expect(hubSource).toContain("permanentLocked ? '已锁定' : '点击锁定'")
+    expect(hubSource).toContain("draftLocked ? '已锁定' : '点击锁定'")
     /**
      * ⚠️ **次数从 2 改回 1**（2026-11-30 三列栅格版）。
      *
@@ -199,8 +199,16 @@ describe('Loomy 客户端接线', () => {
   it('锁定文案走 permanentLockCopy(provider, windowDays)，不在面板里写死说法', () => {
     expect(hubSource).toContain('permanentLockCopy')
     expect(hubSource).toMatch(/const lockCopy = permanentLockCopy\(provider, expiryWindowDays\)/)
-    expect(hubSource).toMatch(/title: permanentLocked \? lockCopy\.lockedTitle : lockCopy\.lockTitle/)
-    expect(hubSource).toMatch(/text: next \? lockCopy\.lockedNotice : lockCopy\.unlockedNotice/)
+    /**
+     * ★★★ 2026-12-01 需求变更：锁定按钮改成**切换开关 + 点保存才生效**。
+     *
+     * 判据随之更新（**不是放宽**）：
+     * - 状态变量从 `permanentLocked`（已生效）改成 `draftLocked`（草稿）；
+     * - title 里补了「点保存后生效」的说明（用户要求明示生效时机）；
+     * - 文案的写入点从「点击时」移到「保存成功后」⇒ 不再有 `next ? ...`。
+     */
+    expect(hubSource).toMatch(/title: `\$\{draftLocked \? lockCopy\.lockedTitle : lockCopy\.lockTitle\}/)
+    expect(hubSource).toMatch(/text: draftLocked \? lockCopy\.lockedNotice : lockCopy\.unlockedNotice/)
     // 三处都要存窗口天数：余额查询、锁定读取、锁定切换（与积分行共用同一个 state）
     expect(hubSource.match(/setExpiryWindowDays\(res\?\.windowDays \?\? null\)/g)).toHaveLength(3)
   })

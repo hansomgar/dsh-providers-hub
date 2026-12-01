@@ -539,14 +539,28 @@ describe('供应商开关的接线（源码级回归）', () => {
     expect(modalAt, '找不到 CreditWindowModal').toBeGreaterThan(-1)
     /** ② 弹窗内的 aria-label 用新文案。 */
     const ariaAt = source.indexOf(
-      "'aria-label': permanentLocked ? '解锁长期积分' : '锁定长期积分'",
+      "'aria-label': draftLocked ? '解锁长期积分' : '锁定长期积分'",
       modalAt,
     )
     expect(ariaAt, '★★ 弹窗里必须有「锁定长期积分」的 aria-label（动作必须可读）').toBeGreaterThan(-1)
-    /** ③ 文字随状态变（弹窗形态的定稿）。 */
-    const block = source.slice(ariaAt, ariaAt + 900)
+    /**
+     * ③ 文字随状态变（弹窗形态的定稿）。
+     *
+     * ★★★ 2026-12-01 需求变更：锁定改成「切换开关 + 点保存才生效」⇒
+     * 状态变量从 `permanentLocked`（已生效）改成 `draftLocked`（草稿）。
+     * ⚠️ 这是**需求驱动的判据更新**，不是放宽 —— 新判据同时要求
+     *   `role="switch"` + `aria-checked`（切换开关语义）。
+     */
+    const block = source.slice(ariaAt, ariaAt + 1200)
     expect(block, '★★ 弹窗形态：文字随状态切「已锁定 / 点击锁定」')
-      .toMatch(/permanentLocked \? '已锁定' : '点击锁定'/)
+      .toMatch(/draftLocked \? '已锁定' : '点击锁定'/)
+    /**
+     * ⚠️ `role` / `aria-checked` 写在 `aria-label` **之前**（按钮属性顺序），
+     *   故断言窗口必须**往前**取一段，不能只看 `ariaAt` 之后。
+     */
+    const before = source.slice(Math.max(0, ariaAt - 600), ariaAt + 400)
+    expect(before, '★★ 必须是切换开关语义（role=switch）').toMatch(/role:\s*'switch'/)
+    expect(before, '★★ 必须有 aria-checked').toContain("'aria-checked'")
     /** ④ 反向：旧文案不得残留（改名要彻底）。 */
     expect(source, '★ 不得残留「锁定永久积分」旧文案')
       .not.toContain("'锁定永久积分'")

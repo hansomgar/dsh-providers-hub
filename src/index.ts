@@ -20,6 +20,7 @@ import { registerClineLlm } from './cline-adapter.js'
 import { registerLoomyLlm, parseLoomyRemoteModels } from './loomy-adapter.js'
 import { registerRaccoonLlm } from './raccoon-adapter.js'
 import { CODEARTS_CREDENTIAL_REF, CodeArtsAuth } from './service.js'
+import { fetchCodeArtsAccountInfoDetailed } from './codearts-credits.js'
 import { isRemoteCatalogComplete } from './models.js'
 import { isBuddyCatalogComplete } from './buddy-oauth.js'
 import { BUDDY_CREDENTIAL_REF, BuddyAuth, createPoolRefresh } from './buddy-auth.js'
@@ -29,9 +30,10 @@ import { TraeAuth } from './trae-auth.js'
 import { ClineAuth } from './cline-auth.js'
 import { LoomyAuth } from './loomy-auth.js'
 import { RaccoonAuth } from './raccoon-auth.js'
+import { fetchRaccoonCreditBalance } from './raccoon-credits.js'
 import { LOOMY } from './loomy-product.js'
 import { LoomyBalanceSelector } from './loomy-balance-selector.js'
-import { RACCOON } from './raccoon-product.js'
+import { RACCOON, type RaccoonProduct } from './raccoon-product.js'
 import { ZcodeAuth } from './zcode-auth.js'
 import { registerZcodeLlm } from './zcode-adapter.js'
 import { ZCODE } from './zcode-product.js'
@@ -1762,12 +1764,85 @@ export function apply(ctx: Context): void {
       // ratelimit-misreport-behavior.spec.ts 的「已知例外」一节）。PR #59 顺手
       // 写成 modelId ?? '' 会让它开始按模型过滤 —— 症状是「限流标记把账号
       // 筛空 ⇒ 取不到号 ⇒ 误报未登录」，正是该 spec 明写要防的第 13 个受害者。
-      const available = await pool.getAvailableAccount<CodeArtsCredential>(
+      /**
+       * ★★★ **锁定永久积分时必须走余额分档选号**（2026-12-01 用户报障）。
+       *
+       * ## 缺陷
+       *
+       * `getAvailableAccount` 的注释逐字写着「本路径**没有余额档位**
+       *（候选已过 enabled / 封禁 / 限流）⇒ 纯旋转即可」
+       * ⇒ 用户锁上永久积分后，选号仍然会挑一个**只剩永久积分**的号
+       * ⇒ **锁定形同虚设**（`permanent-lock-execution.spec.ts` 的普查用例
+       * 正是抓这个：「声明了 permanentLock 却没有任何执行路径」）。
+       *
+       * ## 修法
+       *
+       * 锁定态下改走 `pickBuddyAccount`（与 buddy 系同一条编排）——
+       * 它读 `allowPermanent: false` 的分档结果，把「只剩永久积分」的号排除。
+       *
+       * ⚠️ **只在锁定态才走这条路**：未锁定时保持原来的纯池选号，
+       *   行为与改动前**逐字节一致**（零回归，且不必为未锁定用户多付一次
+       *   余额查询的网络开销）。
+       * ⚠️ `pickBuddyAccount` 返回 `{ entry, credential }` 形状与
+       *   `getAvailableAccount` 兼容，故下游 `setActiveAccount` / `return`
+       *   两处都无需改。
+       * ⚠️ 锁定态下分档查不到余额时**不静默放行**：`pickBuddyAccount` 会带
+       *   `reason` 返回，这里按「无可用账号」处理并让 `lockedError` 报出原因
+       *  （与 buddy 系同语义：宁可报错，也不要误烧永久积分）。
+       */
+      let available = await pool.getAvailableAccount<CodeArtsCredential>(
         'codearts',
         '',
         undefined,
         rotationStartId,
       )
+      if (pool.permanentLocked('codearts')) {
+        /**
+         * ⚠️ **候选必须自己构造**：`AccountPool.candidateAccounts` 是 private，
+         *   而 `credential-resolver` 的 `candidatesOf` 也是模块内私有函数。
+         *
+         * 判据与 `candidatesOf` **逐条同源**（漏一条就是本仓 failure-class #1）：
+         * ① `enabled`；② 未被账号级封禁（`isPolicyBlockedAccount`）。
+         *
+         * ⚠️ codearts **刻意不做模型级限流**（见上方 `getAvailableAccount`
+         * 调用处的注释：modelId 恒传空串）⇒ 这里同样不按模型筛。
+         */
+        const candidates = pool
+          .listAccountsByProvider('codearts')
+          .filter((a) => a.enabled)
+          .filter((a) => !isPolicyBlockedAccount(a))
+        const picked = await pickBuddyAccount<CodeArtsCredential>(
+          codeartsBalanceSelector,
+          candidates,
+          {
+            allowPermanent: false,
+            resolveCredential: async (refName) => {
+              const resolved = await ctx.credentials.resolve(credentialRef(refName))
+              if (!resolved) return undefined
+              try {
+                return JSON.parse(resolved.value) as CodeArtsCredential
+              } catch {
+                return undefined
+              }
+            },
+            ...(rotationStartId === undefined ? {} : { rotationStartId }),
+          },
+        )
+        /**
+         * ⚠️ 返回是**判别式联合**（`kind`），不是 `{ ok }`：
+         * - `kind: 'account'` ⇒ 成功，带 `account`（`{id, credentialRef}`）+ `credential`；
+         * - `kind: 'locked' | 'exhausted'` ⇒ 失败，带 `reason`。
+         *
+         * ⚠️ `picked.account` 只是 `{id, credentialRef}`，**不是**完整的
+         * `ProviderAccountEntry` ⇒ 必须回池查一次，否则下游
+         * `setActiveAccount` 与 `return available?.credential` 拿不到 entry。
+         */
+        if (picked.kind !== 'account') throw codeartsLockedError()(picked.reason)
+        const entry = pool.listAccountsByProvider('codearts')
+          .find((a) => a.id === picked.account.id)
+        if (entry === undefined) throw codeartsLockedError()({ kind: 'no-candidates' })
+        available = { entry, credential: picked.credential }
+      }
       /**
        * ★★★ **记下「本会话实际在用哪个号」**（2026-11-26 上游审计第二轮第 5 条修复）。
        *
@@ -1948,6 +2023,151 @@ export function apply(ctx: Context): void {
     readCreditWindow: safeCreditWindowReader(pool),
     resolveCredential: resolveBuddyCredentialByRef,
   })
+  /**
+   * ★★★ **raccoon 的余额分档选择器**（2026-12-01 用户报障）。
+   *
+   * ## 为什么必须新建
+   *
+   * 用户报障「商汤在档次窗口里没有锁定按钮」—— 那是**两个**缺陷：
+   * ① registry 没登记 `permanentLock`（面板不渲染开关）；
+   * ② **没有余额分档选号**（即使登记了，锁定也不会真拦住永久积分）。
+   *
+   * 本条修的是 ②。
+   *
+   * ## 余额来源
+   *
+   * `fetchRaccoonCreditBalance(..., { includeExpiry: true })` —— 那个
+   * `includeExpiry` 是 2026-12-01 为「分笔到期」加的（逐笔 `deductionEndTime`），
+   * 正是分档需要的输入。⚠️ 不带它只会拿到聚合包 ⇒ 分档退化。
+   */
+  /**
+   * ★★★ **codearts 的余额分档选择器**（2026-12-01 用户报障）。
+   *
+   * ## 为什么必须新建
+   *
+   * 用户报障「codearts 在档次窗口里没有锁定按钮」—— 那是**两个**缺陷：
+   * ① registry 没登记 `permanentLock`（面板不渲染开关）；
+   * ② **选号路径没有余额档位**（即使登记了，锁定也不会真拦住永久积分）。
+   *
+   * 本条修的是 ②。`AccountPool.getAvailableAccount` 的注释逐字写着
+   * 「本路径**没有余额档位**（候选已过 enabled / 封禁 / 限流）⇒ 纯旋转即可」
+   * —— 那正是「锁了但不会真拦」的根因。
+   *
+   * ## 余额来源
+   *
+   * `fetchCodeArtsAccountInfoDetailed(credential)` 的 `info.credit`
+   *（`CreditBalance`，含 `packages[]`）。⚠️ 用它而**不是** `fetchCodeArtsAccountInfo`：
+   * 后者只回 `null`，把「AK 限流 / 签名失败 / 凭据过期」压成同一句笼统文案。
+   *
+   * ⚠️ 非积分账户（`isCreditPackage === false`）⇒ 返回 `null`
+   *   （没有余额概念，锁定对它无意义）。
+   */
+  const codeartsBalanceSelector = new BuddyBalanceSelector<typeof CODEARTS_PROVIDER, CodeArtsCredential>({
+    product: CODEARTS_PROVIDER,
+    readCreditWindow: safeCreditWindowReader(pool),
+    resolveCredential: async (refName) => {
+      const resolved = await ctx.credentials.resolve(credentialRef(refName))
+      if (!resolved) return undefined
+      try {
+        return JSON.parse(resolved.value) as CodeArtsCredential
+      } catch {
+        return undefined
+      }
+    },
+    fetchBalance: async (credential) => {
+      const result = await fetchCodeArtsAccountInfoDetailed(credential as CodeArtsCredential)
+      if (!result.ok) return null
+      /** ⚠️ Token 计费 / 非积分账户**没有余额概念** ⇒ `null`（不是 0）。 */
+      if (!result.info.isCreditPackage) return null
+      return result.info.credit ?? null
+    },
+  })
+  /**
+   * ★ **codearts 锁定态的无可用账号错误**（2026-12-01）。
+   *
+   * ⚠️ 错误码 `QUOTA_EXCEEDED`（与 buddy / Qoder / raccoon 一致）：
+   * 额度问题 + 不在宿主 `DEFAULT_RETRYABLE_CODES` 里 ⇒ 不会被白重试。
+   */
+  const codeartsLockedError = () =>
+    (reason: BuddyNoAccountReason): Error => {
+      if (reason.kind === 'unknown') {
+        return new LlmError(
+          'CodeArts (华为云)：无法确认是否有可用账号。已锁定永久积分，'
+          + `而有账号的余额查询失败（${foldReasonErrors(reason.errors)}）。`
+          + '这些账号**可能仍有**可消耗的额度 —— 请重试，'
+          + '或在 Jet Hub 的 CodeArts 面板检查凭据是否失效。',
+          'QUOTA_EXCEEDED',
+        )
+      }
+      if (reason.kind === 'no-candidates') {
+        return new LlmError(
+          'CodeArts (华为云)：没有可用账号。已锁定永久积分，而本次**没有任何候选账号**'
+          + '（该 provider 下没有启用中的账号，或全部账号都在本次请求的模型上受限）。'
+          + '请在 Jet Hub 的 CodeArts 面板确认账号已启用、且未全部处于限流中。',
+          'QUOTA_EXCEEDED',
+        )
+      }
+      return new LlmError(
+        'CodeArts (华为云)：没有可用账号。已锁定永久积分，而所有候选账号都**只剩永久积分**'
+        + '（锁定时只消耗「临期 / 短期」两档）。'
+        + '请在 Jet Hub 的 CodeArts 面板解锁永久积分，或等待新的赠送积分到账。',
+        'QUOTA_EXCEEDED',
+      )
+    }
+
+  const raccoonBalanceSelector = new BuddyBalanceSelector<RaccoonProduct, RaccoonCredential>({
+    product: RACCOON,
+    readCreditWindow: safeCreditWindowReader(pool),
+    resolveCredential: async (refName) => {
+      const resolved = await ctx.credentials.resolve(credentialRef(refName))
+      if (!resolved) return undefined
+      try {
+        return JSON.parse(resolved.value) as RaccoonCredential
+      } catch {
+        return undefined
+      }
+    },
+    fetchBalance: async (credential, product) =>
+      fetchRaccoonCreditBalance(product, credential, undefined, { includeExpiry: true }),
+  })
+  /**
+   * ★ **raccoon 锁定态的无可用账号错误**（2026-12-01）。
+   *
+   * ⚠️ **错误码必须是 `QUOTA_EXCEEDED`**（与 buddy / Loomy / Qoder 一致）：
+   * 这确实是额度问题，且它**不在**宿主 `DEFAULT_RETRYABLE_CODES` 里
+   * ⇒ 不会被白重试（锁定是**确定性**结果，重试无用）。
+   *
+   * ⚠️ 文案**不得声称「部分账号」**（本仓 2026-10-25 审计 A3-2 的教训）：
+   * `BuddyNoAccountReason.unknown` 只带 `errors`、没有候选总数，
+   * 无法区分「部分失败」与「全部失败」⇒ 用中性措辞。
+   */
+  const raccoonLockedError = () =>
+    (reason: BuddyNoAccountReason): Error => {
+      if (reason.kind === 'unknown') {
+        return new LlmError(
+          'Raccoon (商汤)：无法确认是否有可用账号。已锁定永久积分，'
+          + `而有账号的余额查询失败（${foldReasonErrors(reason.errors)}）。`
+          + '这些账号**可能仍有**可消耗的额度 —— 请重试，'
+          + '或在 Jet Hub 的 Raccoon (商汤) 面板检查凭据是否失效。',
+          'QUOTA_EXCEEDED',
+        )
+      }
+      if (reason.kind === 'no-candidates') {
+        return new LlmError(
+          'Raccoon (商汤)：没有可用账号。已锁定永久积分，而本次**没有任何候选账号**'
+          + '（该 provider 下没有启用中的账号，或全部账号都在本次请求的模型上受限）。'
+          + '请在 Jet Hub 的 Raccoon (商汤) 面板确认账号已启用、且未全部处于限流中；'
+          + '若确实不想再锁，可解锁永久积分后重试。',
+          'QUOTA_EXCEEDED',
+        )
+      }
+      return new LlmError(
+        'Raccoon (商汤)：没有可用账号。已锁定永久积分，而所有候选账号都**只剩永久积分**'
+        + '（锁定时只消耗「临期 / 短期」两档）。'
+        + '请在 Jet Hub 的 Raccoon (商汤) 面板解锁永久积分，或等待新的每日积分到账。',
+        'QUOTA_EXCEEDED',
+      )
+    }
 
   /**
    * 在「候选为空、即将退到单凭据 ref」这一刻，先证明失败原因是不是**限流**。
@@ -3857,8 +4077,7 @@ export function apply(ctx: Context): void {
     // provider 实参用 RACCOON 而非字面量：写死字面量在改名/多产品场景下
     // 会静默查不到账号（本插件在 workbuddy 上踩过同类坑）。
     // ⚠️ `modelId` 透传：否则模型级限流标记被忽略（详见 buddy 处说明）。
-    resolveCredential: createCredentialResolver<RaccoonCredential>(
-      { pool, subagentParentForSession: resolveSubagentParent, reportAccount: (id) => { if (id !== undefined) reportLedgerAccount(RACCOON.id, id) } },
+    resolveCredential: createCredentialResolver<RaccoonCredential>(      { pool, subagentParentForSession: resolveSubagentParent, reportAccount: (id) => { if (id !== undefined) reportLedgerAccount(RACCOON.id, id) } },
       {
         product: RACCOON,
         // ⚠️ raccoon 的兜底是**裸 `JSON.parse`**（历史形态，本 Task 逐字保留）。
@@ -3875,6 +4094,55 @@ export function apply(ctx: Context): void {
           }
         },
         fallback: { kind: 'ref', refName: RACCOON.defaultCredentialRef },
+        /**
+         * ★★★ **2026-12-01：接上余额分档选号**（用户报障「商汤在档次窗口里
+         * 没有锁定按钮」的**第二半**）。
+         *
+         * ## 为什么必须接这一格
+         *
+         * 只在 registry 登记 `permanentLock: true` **不够** —— 那只是让面板
+         * 渲染出开关；而「锁定是否真能拦住永久积分」取决于选号时是否传
+         * `allowPermanent: !pool.permanentLocked(...)`。
+         *
+         * 本家原先走 `createCredentialResolver` 的**纯池选号**分支
+         *（`getAvailableAccount`），那条路径**根本不读余额分档** ⇒
+         * 用户锁上永久积分后，选号仍然会挑一个只剩永久积分的号 ⇒
+         * **锁定形同虚设**。
+         *
+         * `tests/unit/permanent-lock-execution.spec.ts` 的普查用例正是
+         * 抓这个的：「声明了 `permanentLock: true` 却没有任何执行路径
+         * （锁了但不会真拦）」。
+         *
+         * ## 判据依据
+         *
+         * raccoon 的 `reward_grant`（7 日活跃奖励 / 邀请奖励）**无 `expire_at`**
+         * ⇒ 上游明确它不过期 ⇒ 永久桶真实存在（见 `raccoon-credits.ts` 的
+         * `RaccoonBillItem.expireAt` 注释）。
+         *
+         * ⚠️ `reportPickedAccount: true` 是**必须的**：本家旧闭包是纯池选号、
+         *   账本一直在回报；接上 `balance` 后「分档选中」那一支若不回报 ⇒
+         *   token 用量记不到本渠道上（静默）。
+         */
+        balance: {
+          kind: 'buddy',
+          selector: raccoonBalanceSelector,
+          lockedError: raccoonLockedError(),
+          /**
+           * ⚠️ **`isFreeModel` 必填**（`BuddyBalancePlan` 的字段）。
+           *
+           * 它的作用：免费模型**跳过**「锁定 + 临期积分」这道门
+           *（免费模型既不扣临时也不扣永久积分，锁定不该拦它）。
+           *
+           * raccoon 的目录里**没有免费模型**（`raccoon-adapter.ts` 无 `isFreeModel`
+           * 实现，`toModelInfo` 也不标 `isFree`）⇒ 恒 `false` 是**正确的**，
+           * 不是占位符。
+           *
+           * ⚠️ 将来若上游推出免费模型，这里必须改成真实判据 ——
+           *   否则锁定期间免费模型会被一并拦下（buddy / qoder / trae 都踩过）。
+           */
+          isFreeModel: () => false,
+          reportPickedAccount: true,
+        },
         // 区分「全部限流」与「没登录」（见该助手的说明，IKJOZ9）。
         throwIfAllRateLimited: throwIfAllAccountsRateLimited,
       },

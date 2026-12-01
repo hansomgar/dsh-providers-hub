@@ -748,9 +748,32 @@ describe('永久积分锁定能力', () => {
     //    （锁定才真能拦）。两站**各占一项**（账号不互通）。
     MAGICREW.id, MAGICREW_INTL.id,
     'qwenworkintl',
+    /**
+     * ★★★ 2026-12-01：**codearts / raccoon 补入**（用户报障「这两家档次窗口里
+     * 没有锁定按钮」）。
+     *
+     * 两家的「永久」桶都是**真实存在**的：
+     * - `raccoon`：`reward_grant`（7 日活跃奖励 / 邀请奖励）**无 `expire_at`**
+     *   ⇒ 上游明确不过期（见 `raccoon-credits.ts` 的 `RaccoonBillItem.expireAt` 注释）；
+     * - `codearts`：`deductionEndTime` **只给基础包**，赠送/按需包无到期时刻
+     *   ⇒ `buddy-balance-rank.ts` 把它们**整包计入永久桶**（该文件注释逐字点名
+     *   「CodeArts 的赠送/按需包是例外」）。
+     *
+     * ⚠️ 旧注释曾写「CodeArts 没有永久档，故不登记」—— 那与代码**矛盾**，已纠正。
+     */
+    'codearts', 'raccoon',
   ]
+  /**
+   * ★★★ 2026-12-01：`codearts` 与 `raccoon` **从 UNSUPPORTED 移入 SUPPORTED**
+   *（用户报障「这两家档次窗口里没有锁定按钮」）。
+   *
+   * 两家的「永久」桶都是**真实存在**的：
+   * - `raccoon`：`reward_grant` 无 `expire_at` ⇒ 上游明确不过期；
+   * - `codearts`：`deductionEndTime` 只给基础包，赠送/按需包无到期时刻
+   *   ⇒ `buddy-balance-rank.ts` 整包计入永久桶（该文件注释逐字点名）。
+   */
   const UNSUPPORTED = [
-    'codearts', 'cline', 'raccoon',
+    'cline',
   ]
 
   it('前后端的支持面完全一致（逐个 provider 对账）', () => {

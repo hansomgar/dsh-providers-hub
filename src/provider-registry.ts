@@ -204,17 +204,42 @@ export const PROVIDER_REGISTRY: readonly ProviderDescriptor[] = Object.freeze([
      */
     usesExpiryWindow: true,
     /**
-     * ⚠️ 不开 `permanentLock`：CodeArts 的积分**没有「永久」这一档**。
+     * ★★★ **2026-12-01：补登记 `permanentLock`**（用户报障：
+     * 「为什么 codearts 跟商汤在档次窗口中没有锁定按钮」）。
      *
-     * 依据（官方计费文档 + 实测）：
-     * - 基础积分包随套餐周期作废（体验版虽自动免费续期，但基础包额度按周期重置）；
-     * - 赠送积分包逐笔「发放日 +30 天」；
-     * - 按需包按消费实时结算。
+     * ## ⚠️⚠️ 旧注释「CodeArts 的积分没有永久这一档」与代码**矛盾**
      *
-     * 三类的共同点是**都会到期**，没有「永不作废」的池。开永久锁会让用户
-     * 误以为「锁住就不会作废」，而实际只是把这批号从选号里摘出去 ——
-     * 语义错位，故不登记。
+     * 旧注释（本次删除）说：「基础包随周期作废、赠送包 +30 天、按需包实时结算，
+     * 三类共同点是**都会到期**，没有永不作废的池 ⇒ 语义错位，故不登记。」
+     *
+     * 但**实际代码产出永久桶**，两处铁证：
+     *
+     * 1. `src/codearts-credits.ts` 的 `deductionEndTime` **只给基础包**：
+     *    ```ts
+     *    const deductionEndTime = name === BASIC_CREDIT_METRIC ? packageEndMs : undefined
+     *    ```
+     *    ⇒ 赠送包 / 按需包**没有** `deductionEndTime`。
+     *
+     * 2. `src/buddy-balance-rank.ts` 对「无到期时刻」的处置是**进永久桶**：
+     *    ```ts
+     *    if (!known) {
+     *      const expiringPart = positiveOrZero(pkg.expiringRemaining)
+     *      if (expiringPart > 0) { expiring += capped; permanent += remaining - capped }
+     *      else { permanent += remaining }     // ← 整包进永久桶
+     *    }
+     *    ```
+     *    且该文件注释**逐字点名**：「**CodeArts 的赠送/按需包是例外**……
+     *    临期桶 += `expiringRemaining`，永久桶 += 余下部分。」
+     *
+     * ⇒ 「永久」桶**真实存在且非空**，锁它是**有效操作**，不是语义错位。
+     *
+     * ## 漏登记的症状（与 minimax / raccoon 同型）
+     *
+     * - 缺 `permanentLock` ⇒ 客户端 `supportsPermanentLock()` 为 false
+     *   ⇒ 档次窗口里「锁定永久积分」按钮**整个不渲染**（不是灰掉，是不存在）；
+     * - `credits.permanentLock` RPC 也会 `bad-request`。
      */
+    permanentLock: true,
     /**
      * ⚠️ **必须与 `usesExpiryWindow` 同时登记**（2026-10-20 合并审计发现，
      * 与 minimax 两站同因）：`provider-registry.spec.ts` 有一条从**能力事实
@@ -435,6 +460,30 @@ export const PROVIDER_REGISTRY: readonly ProviderDescriptor[] = Object.freeze([
      */
     creditPackages: true,
     usesExpiryWindow: true,
+    /**
+     * ★★★ **2026-12-01：补登记 `permanentLock`**（用户报障：
+     * 「为什么 codearts 跟商汤在档次窗口中没有锁定按钮」）。
+     *
+     * ## 这是**漏登记**，不是刻意不开
+     *
+     * 取证在 `src/raccoon-credits.ts` 的 `RaccoonBillItem` 注释：
+     * > 「`expireAt`：该笔的**真实到期时刻**；`''` = 上游没说会过期
+     * >   ⇒ 按「长期/永久」处理。」
+     *
+     * 具体：`daily_grant` 带 `expire_at`（+6 天），而
+     * **`reward_grant`（7 日活跃奖励 1000 / 邀请奖励 500）无 `expire_at`**
+     * ⇒ 上游明确它不过期 ⇒ **本家确实有「永久」档**。
+     *
+     * ## 漏登记的症状（与 minimax 那次同型）
+     *
+     * - 缺 `permanentLock` ⇒ 客户端 `supportsPermanentLock()` 为 false
+     *   ⇒ 「锁定永久积分」按钮**整个不渲染**（不是灰掉，是不存在）；
+     * - 而 `credits.permanentLock` RPC 也会 `bad-request`。
+     *
+     * ⚠️ 与 codearts **刻意区别**：codearts 的三类积分**都会到期**、
+     *   没有「永久」池，开锁会造成语义错位（见其段内注释），故仍不登记。
+     */
+    permanentLock: true,
     settingsNamespace: 'llm-raccoon',
     channel: true,
   },
@@ -1701,6 +1750,23 @@ export const BALANCE_TIERED_PROVIDERS: readonly string[] = Object.freeze([
    * 的 `balance` 字段）⇒ 双向差集都看不到它。已补专项守卫。
    */
   'qwenworkintl',
+  /**
+   * ★★★ 2026-12-01：**raccoon 接上余额分档选号**（用户报障「商汤在档次窗口里
+   * 没有锁定按钮」的**第二半**）。
+   *
+   * 它现在走 `createCredentialResolver` 的 `balance: { kind: 'buddy' }` 块
+   * （`index.ts` 的 raccoon 装配处）⇒ 语义上属于这张表。
+   *
+   * ⚠️ 漏登记的后果与 qwenworkintl 同型：前端渲染「严格手动顺序」开关的判据是
+   *   `isBalanceTieredProvider(provider)` ⇒ 不在表里**开关整个不渲染**，
+   *   而**后端早就在读它**。
+   *
+   * ⚠️ **codearts 不在本表**：它走**内联闭包**（在 `resolveCredential` 里直接
+   *   调 `pickBuddyAccount`），不经 `credential-resolver` 的 `balance` 字段
+   *   ⇒ `strict-manual-order-wiring.spec.ts` 的解析器扫不到它。
+   *   若将来给它加「严格手动顺序」支持，需要先把它改成标准 `balance` 块装配。
+   */
+  'raccoon',
 ])
 
 /** 该渠道的选号是否会先按余额到期档位排序（见 {@link BALANCE_TIERED_PROVIDERS}）。 */

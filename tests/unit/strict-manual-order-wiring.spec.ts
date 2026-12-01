@@ -46,6 +46,8 @@ import * as officeaceProductModule from '../../src/officeace-product.js'
 // ⚠️ qwenworkintl 是**自建 slots() 闭包**（不经 balance 块），也必须进这张映射表，
 //    否则下面「自建闭包 ∪ balance 块」的并集看不到它（2026-11-23 审计）。
 import * as qwenworkProductModule from '../../src/qwenwork-product.js'
+// ★ 2026-12-01：raccoon 接上余额分档选号（用户报障「商汤没有锁定按钮」）。
+import * as raccoonProductModule from '../../src/raccoon-product.js'
 
 const INDEX_SOURCE = readFileSync(
   fileURLToPath(new URL('../../src/index.ts', import.meta.url)),
@@ -79,6 +81,15 @@ const PRODUCT_CONSTANTS: Record<string, unknown> = Object.assign(
   astudioProductModule,
   officeaceProductModule,
   qwenworkProductModule,
+  /**
+   * ★ 2026-12-01：raccoon 接上余额分档选号（用户报障「商汤没有锁定按钮」）。
+   *
+   * ⚠️ codearts **不在此表**：它走的是**内联闭包**
+   *   （在 `resolveCredential` 里直接调 `pickBuddyAccount`），
+   *   不是 `createCredentialResolver` 的 `balance` 块 ⇒ 本解析器扫不到它。
+   *   它的守卫在 `permanent-lock-execution.spec.ts` 的普查用例里。
+   */
+  raccoonProductModule,
 )
 
 interface BalanceBlock {

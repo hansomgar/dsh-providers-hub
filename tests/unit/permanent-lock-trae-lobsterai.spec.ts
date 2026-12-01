@@ -221,7 +221,20 @@ describe('前后端能力声明一致（trae / lobsterai）', () => {
     //    `permanentLock: true`）；留着会让本用例红 —— 这是正确的红灯，
     //    不许靠放宽断言绕过。
     // ⚠️ minimax / minimaxintl / astudio 同理（三家均于 2026-10-20 登记）。
-    for (const id of ['cline', 'raccoon', 'zcode', 'codearts']) {
+    /**
+     * ★★★ 2026-12-01：`raccoon` 与 `codearts` **从本列表移出**
+     *（用户报障「这两家档次窗口里没有锁定按钮」）。
+     *
+     * 两家的「永久」桶都**真实存在**：
+     * - `raccoon`：`reward_grant` 无 `expire_at` ⇒ 上游明确不过期；
+     * - `codearts`：`deductionEndTime` 只给基础包，赠送/按需包无到期时刻
+     *   ⇒ `buddy-balance-rank.ts` 整包计入永久桶（该文件注释逐字点名）。
+     *
+     * 剩下两家仍**刻意不支持**：
+     * - `cline`：额度按周期重置，没有「永不作废」的池；
+     * - `zcode`：额度按模型分桶且有周期，同上。
+     */
+    for (const id of ['cline', 'zcode']) {
       expect(supportsPermanentLock(id), id).toBe(false)
     }
   })

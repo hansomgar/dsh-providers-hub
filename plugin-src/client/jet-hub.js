@@ -375,8 +375,31 @@ export function CreditWindowModal(props) {
    * 和 `jet-hub-panel-wiring.spec.ts` 的真渲染**两条都抓到了**它。
    */
   const supportsExpiryWindow = usesExpiryWindow(provider)
-  const [permanentLocked, setPermanentLocked] = React.useState(false)
-  const [lockBusy, setLockBusy] = React.useState(false)
+  /**
+   * ★★★ **2026-12-01 用户要求：锁定按钮改成「切换开关」，点保存才生效**。
+   *
+   * 用户原话：
+   * > 「把锁定按钮做成切换开关，在档次窗口点击保存时才生效，而不是在点击锁定时
+   * >   就生效，所以要做成点击保存时，同时也要保存锁定开关的状态」
+   *
+   * ## 改动前后
+   *
+   * | | 改前 | 改后 |
+   * |---|---|---|
+   * | 点击锁定 | **立即**发 `credits.permanentLock` RPC | 只改**草稿**，不发请求 |
+   * | 生效时机 | 点击那一刻 | **点保存时**，与窗口/阈值同一个请求 |
+   * | 关闭弹窗 | 锁定已生效 | 草稿丢弃，**不生效** |
+   *
+   * ## 两个状态变量
+   *
+   * - `savedLocked`：**已生效**的服务端值（进入弹窗时读一次，保存成功后更新）；
+   * - `draftLocked`：**草稿**值（用户点击开关时只改它）。
+   *
+   * ⚠️ 两者**必须分开**：混用一个变量会让「关闭弹窗后开关看起来还开着」
+   *   （实际没保存）—— 那正是用户要求修掉的形态。
+   */
+  const [savedLocked, setSavedLocked] = React.useState(false)
+  const [draftLocked, setDraftLocked] = React.useState(false)
   const [lockNotice, setLockNotice] = React.useState(null)
   /**
    * ⚠️ **文案用 `saved.windowDays ?? 默认`**，不用 `effectiveWindow` ——
@@ -398,7 +421,13 @@ export function CreditWindowModal(props) {
       try {
         const res = await rpcCall('credits.permanentLock', { provider })
         if (!alive) return
-        setPermanentLocked(res?.locked === true)
+        const locked = res?.locked === true
+        /**
+         * ★ 2026-12-01：读到的值**同时**写进 `savedLocked` 与 `draftLocked` ——
+         *   刚打开弹窗时草稿 == 生效值（用户还没动开关）。
+         */
+        setSavedLocked(locked)
+        setDraftLocked(locked)
       } catch (caught) {
         // 读失败不阻塞弹窗：保持「解锁」这一保守默认值（与后端缺省一致）。
         console.error('[jet-hub] load permanent lock failed:', caught)
@@ -408,32 +437,30 @@ export function CreditWindowModal(props) {
   }, [canLockPermanent, provider, rpcCall])
 
   /**
-   * 切换锁定态。
+   * 切换锁定态 —— ★★★ **2026-12-01 改成「只改草稿」**（用户要求）。
    *
-   * ⚠️ **先把草稿的阈值保存掉再切**？—— 不。两者是**独立请求**，
-   * 用户可能只想切锁定、不想保存阈值 ⇒ 这里只发 `credits.permanentLock`，
-   * 不动窗口草稿（草稿仍在，用户可继续编辑后单独保存）。
+   * 用户原话：
+   * > 「把锁定按钮做成切换开关，在档次窗口点击保存时才生效，而不是在点击锁定时
+   * >   就生效」
+   *
+   * ## ⚠️ 改前的行为（本次修掉）
+   *
+   * 点击开关 ⇒ **立刻** `rpcCall('credits.permanentLock', { locked: next })`
+   * ⇒ 服务端马上生效 ⇒ 用户点错了也没法撤销（只能再点一次）。
+   *
+   * ## 改后
+   *
+   * 只 `setDraftLocked(next)`，**不发任何请求**。
+   * 真正的写入发生在 `onSave` 里（与窗口天数/阈值同一个请求链路）。
+   *
+   * ⚠️ 因此本函数**不再需要 `async`/`lockBusy`** —— 它现在纯粹是本地状态翻转。
+   *   `lockBusy` 保留给「保存中」的禁用态（由 `busy` 统一控制）。
    */
-  const togglePermanentLock = async () => {
-    if (!canLockPermanent || lockBusy) return
-    const next = !permanentLocked
-    setLockBusy(true)
+  const togglePermanentLock = () => {
+    if (!canLockPermanent) return
+    setDraftLocked((was) => !was)
+    /** 用户一动手就清掉上一次的提示（避免「已锁定」和当前草稿态矛盾）。 */
     setLockNotice(null)
-    try {
-      const res = await rpcCall('credits.permanentLock', { provider, locked: next })
-      setPermanentLocked(res?.locked === true)
-      setLockNotice({
-        tone: 'ok',
-        text: next ? lockCopy.lockedNotice : lockCopy.unlockedNotice,
-      })
-    } catch (caught) {
-      setLockNotice({
-        tone: 'error',
-        text: `切换失败：${caught instanceof Error ? caught.message : String(caught)}`,
-      })
-    } finally {
-      setLockBusy(false)
-    }
   }
 
   // ---- 打开时读一次当前生效值 ----
@@ -727,26 +754,76 @@ export function CreditWindowModal(props) {
       const subInvalid = validateSubagentDraft(subDraft)
       const subPayload = subInvalid.ok ? subagentPayloadOf(subDraft) : undefined
       if (subPayload !== undefined) payload.subagent = subPayload
+      /**
+       * ★★★ **锁定开关也走「保存时生效」**（2026-12-01 用户要求）。
+       *
+       * 用户原话：
+       * > 「把锁定按钮做成切换开关，在档次窗口点击保存时才生效……
+       * >   所以要做成点击保存时，同时也要保存锁定开关的状态」
+       *
+       * ## 判据与其它字段**同一条规则**：只有真改了才提交
+       *
+       * `lockChanged` = 草稿 ≠ 已生效值。
+       * ⚠️ 锁定**不放进 `window.set` 的 payload**：后端那个 RPC 的 schema 里
+       *   没有这个字段（`RpcCreditWindowSetRequest`），塞进去会被静默忽略。
+       *   ⇒ 它走**独立的 `credits.permanentLock`**，但**在保存流程里**发。
+       *
+       * ⚠️ 顺序：先 `window.set`（成功才继续）再 `permanentLock`。
+       *   若反过来，窗口保存失败时锁定却已生效 —— 用户会看到「保存失败」
+       *   但锁定其实变了，两个旋钮状态不一致。
+       */
+      const lockChanged = canLockPermanent && draftLocked !== savedLocked
       if (payload.windowDays === undefined && payload.imminentDays === undefined
         && payload.subagent === undefined
         && payload.imminentFloor === undefined && payload.expiringFloor === undefined
-        && payload.longTermFloor === undefined) {
+        && payload.longTermFloor === undefined
+        && !lockChanged) {
         // 没有任何真正的改动 ⇒ 不发请求（发出去会命中「两个都不传 ⇒ 删键」）。
         onClose()
         return
       }
-      // ⚠️ `rpcCall` 成功即返回 value、失败即抛错（见 load effect 的注释）。
-      const res = await rpcCall('credits.window.set', payload)
-      if (typeof res?.windowDays !== 'number' || typeof res?.imminentDays !== 'number') {
-        throw new Error('保存返回结构异常（缺少 windowDays / imminentDays）')
+      /**
+       * ⚠️ **只有窗口类字段有改动时**才发 `window.set` ——
+       * 若用户只翻了锁定开关、没动任何窗口字段，发这个请求会命中
+       * 「字段都不传 ⇒ 整条删键（恢复默认）」，把用户原有设置删掉。
+       */
+      const hasWindowFields = payload.windowDays !== undefined || payload.imminentDays !== undefined
+        || payload.subagent !== undefined
+        || payload.imminentFloor !== undefined || payload.expiringFloor !== undefined
+        || payload.longTermFloor !== undefined
+      let res
+      if (hasWindowFields) {
+        // ⚠️ `rpcCall` 成功即返回 value、失败即抛错（见 load effect 的注释）。
+        res = await rpcCall('credits.window.set', payload)
+        if (typeof res?.windowDays !== 'number' || typeof res?.imminentDays !== 'number') {
+          throw new Error('保存返回结构异常（缺少 windowDays / imminentDays）')
+        }
+        setSaved(res)
+        // 回填**服务端生效值**（可能被钳制过）—— 让用户看见实际结果
+        setDraftWindow(String(res.windowDays))
+        setDraftImminent(String(res.imminentDays))
+        setDraftImminentFloor(res.imminentFloor ? String(res.imminentFloor) : '')
+        setDraftExpiringFloor(res.expiringFloor ? String(res.expiringFloor) : '')
+        setDraftLongTermFloor(res.longTermFloor ? String(res.longTermFloor) : '')
       }
-      setSaved(res)
-      // 回填**服务端生效值**（可能被钳制过）—— 让用户看见实际结果
-      setDraftWindow(String(res.windowDays))
-      setDraftImminent(String(res.imminentDays))
-      setDraftImminentFloor(res.imminentFloor ? String(res.imminentFloor) : '')
-      setDraftExpiringFloor(res.expiringFloor ? String(res.expiringFloor) : '')
-      setDraftLongTermFloor(res.longTermFloor ? String(res.longTermFloor) : '')
+      /**
+       * ★ 锁定开关：**在保存流程内**提交（用户要求「点保存才生效」）。
+       *
+       * ⚠️ 放在 `window.set` 之后：窗口保存失败时不会先改锁定，
+       *   两个旋钮永远同进同退。
+       */
+      if (lockChanged) {
+        const lockRes = await rpcCall('credits.permanentLock', {
+          provider,
+          locked: draftLocked,
+        })
+        setSavedLocked(lockRes?.locked === true)
+        setDraftLocked(lockRes?.locked === true)
+        setLockNotice({
+          tone: 'ok',
+          text: draftLocked ? lockCopy.lockedNotice : lockCopy.unlockedNotice,
+        })
+      }
       /**
        * ★ **保存成功 ⇒ 自动关闭弹窗**（用户 2026-11-20 要求）。
        *
@@ -1026,25 +1103,51 @@ export function CreditWindowModal(props) {
             /**
              * ★ 锁定按钮坐进**列2**（`lockSlot`）。
              *
-             * ⚠️ **不支持锁定的家**（`codearts`/`doubao`/`today`/`todayintl`）
-             * 传空占位 span 占住列2，否则栅格塌陷、列3 阈值框会左移到列2 位置。
+             * ⚠️ **不支持锁定的家**（`doubao`/`today`/`todayintl`）传空占位 span
+             * 占住列2，否则栅格塌陷、列3 阈值框会左移到列2 位置。
+             *
+             * ★★★ 2026-12-01 用户要求：**做成切换开关，点保存才生效**。
+             *
+             * | | 改前 | 改后 |
+             * |---|---|---|
+             * | 显示状态 | `permanentLocked`（已生效）| **`draftLocked`（草稿）** |
+             * | 点击 | 立即发 RPC | 只翻转草稿 |
+             * | 生效 | 点击那一刻 | **点保存时** |
+             *
+             * ⚠️ 必须显示**草稿**态：否则用户点了开关、界面不变（因为还没保存），
+             *   会以为按钮坏了。
+             * ⚠️ `aria-checked` 用 `'true'/'false'` 字符串（ARIA 要求），
+             *   不是布尔 —— 布尔会被 React 渲染成 `aria-checked="false"` 之外的空值。
              */
             lockSlot: canLockPermanent
               ? React.createElement('button', {
                 className: 'dim-jh-lockBtn',
-                'data-kind': permanentLocked ? 'primary' : undefined,
-                'aria-label': permanentLocked ? '解锁长期积分' : '锁定长期积分',
+                'data-kind': draftLocked ? 'primary' : undefined,
+                /**
+                 * ★ 切换开关语义：`role="switch"` + `aria-checked`。
+                 * 屏幕阅读器会念「锁定长期积分，开关，已开启/已关闭」。
+                 */
+                role: 'switch',
+                'aria-checked': draftLocked ? 'true' : 'false',
+                'aria-label': draftLocked ? '解锁长期积分' : '锁定长期积分',
                 /**
                  * ⚠️ **`title` 必须给**（2026-11-30）：
                  * ① 按钮上只有「已锁定 / 点击锁定」四字，**完整规则**（留什么、烧什么、
                  *   烧完怎样）只能靠 tooltip 说清 —— 那是 `permanentLockCopy` 的整句；
                  * ② `jet-hub-panel-wiring.spec.ts` 有一条真渲染守卫断言
                  *   `typeof button.props.title === 'string'` 且非空。
+                 *
+                 * ★ 2026-12-01：文案里补一句「点保存后生效」—— 用户改完草稿
+                 *   但没保存时，必须知道它**还没生效**。
                  */
-                title: permanentLocked ? lockCopy.lockedTitle : lockCopy.lockTitle,
-                disabled: lockBusy,
-                onClick: () => void togglePermanentLock(),
-              }, lockBusy ? '处理中…' : (permanentLocked ? '已锁定' : '点击锁定'))
+                title: `${draftLocked ? lockCopy.lockedTitle : lockCopy.lockTitle}\n（点「保存」后生效）`,
+                /**
+                 * ⚠️ 禁用条件从 `lockBusy` 改成 `busy`（保存中）——
+                 * 本按钮不再有自己的异步请求，只跟着整体保存走。
+                 */
+                disabled: busy === true,
+                onClick: togglePermanentLock,
+              }, draftLocked ? '已锁定' : '点击锁定')
               : React.createElement('span', { className: 'dim-jh-windowDaysPlaceholder' }),
             floorValue: draftLongTermFloor,
             floorInvalid: parsedLongTermFloor === null,
@@ -1279,7 +1382,17 @@ export function CreditWindowModal(props) {
             || parsedImminentFloor === null || parsedExpiringFloor === null
             /** ★ 长期阈值非法也要拦住（2026-11-29 八档）。 */
             || parsedLongTermFloor === null
-            || !dirty,
+            /**
+             * ★★★ 2026-12-01：**锁定开关被改动也算 dirty**。
+             *
+             * 用户要求「点保存才生效」⇒ 只翻开关、不动任何窗口字段时，
+             * 保存按钮**必须亮起**，否则用户无法提交锁定改动。
+             *
+             * ⚠️ 用 `savedLocked !== draftLocked`（草稿 vs 已生效），
+             *   而不是「开关是否为 true」—— 后者会让「锁定态打开着」时
+             *   永远可点保存。
+             */
+            || !(dirty || (canLockPermanent && draftLocked !== savedLocked)),
           onClick: () => void onSave(),
         }, busy ? '保存中…' : '保存'),
       ),

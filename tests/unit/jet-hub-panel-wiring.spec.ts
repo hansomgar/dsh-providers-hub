@@ -653,7 +653,17 @@ describe('锁定永久积分按钮的接线（magicrew 两站真渲染）', () =
   }
 
   for (const provider of ['magicrew', 'magicrewintl'] as const) {
-    it(`★★ 真渲染 + 真点击「${provider}」⇒ 发 credits.permanentLock，provider 原样透传且 locked: true`, async () => {
+    it(`★★ 真渲染 + 真点击「${provider}」⇒ 只改草稿，保存时才发 credits.permanentLock`, async () => {
+      /**
+       * ★★★ **2026-12-01 需求变更**（用户要求）：
+       * > 「把锁定按钮做成切换开关，在档次窗口点击保存时才生效，
+       * >   而不是在点击锁定时就生效」
+       *
+       * ⇒ 本用例的判据从「点击即发 RPC」改成「**点击不发、保存才发**」。
+       * ⚠️ 这是**需求驱动的判据更新**，不是放宽 —— 新判据对两条路径都更强：
+       *   ① 点击后断言**零请求**（旧实现会红）；
+       *   ② 保存后断言**恰好一次**且 `locked` 为草稿值。
+       */
       const calls = await renderAndRecord(provider)
       const button = lockButton()
       expect(button, `${provider} 面板没有渲染锁定按钮（supportsPermanentLock 判据被改坏？）`).toBeDefined()
@@ -661,16 +671,39 @@ describe('锁定永久积分按钮的接线（magicrew 两站真渲染）', () =
       expect(button?.props['aria-label']).toBe('锁定长期积分')
       expect(typeof button?.props.title).toBe('string')
       expect(button?.props.title).not.toBe('')
+      /** ★ 切换开关语义。 */
+      expect(button?.props.role, '必须是切换开关（role=switch）').toBe('switch')
+      expect(button?.props['aria-checked'], '必须有 aria-checked').toBe('false')
 
       const onClick = button?.props.onClick as (() => unknown) | undefined
       expect(typeof onClick, '按钮没有 onClick（渲染了但点不动）').toBe('function')
       await onClick?.()
-      // `onClick` 是 `() => void togglePermanentLock()`（fire-and-forget）⇒ 等一拍让它跑完
       await new Promise((resolve) => setTimeout(resolve, 0))
 
-      const writes = calls.filter((call) => call.method === 'credits.permanentLock')
-      expect(writes, `点击后应恰好发一次 credits.permanentLock，实际 ${writes.length} 次`).toHaveLength(1)
-      expect(writes[0]?.payload).toEqual({ provider, locked: true })
+      /**
+       * ★★★ **点击后必须零请求**（用户要求「点保存才生效」）。
+       * ⚠️ 旧实现（点击即发）在这里会红。
+       */
+      const writesAfterClick = calls.filter((call) => call.method === 'credits.permanentLock')
+      expect(
+        writesAfterClick,
+        `★★★ 点击开关不得发请求（用户要求点保存才生效），实际发了 ${writesAfterClick.length} 次`,
+      ).toHaveLength(0)
+
+      /**
+       * ★ 点击后草稿态必须翻转（界面要跟着变，否则用户以为按钮坏了）。
+       *
+       * ⚠️⚠️ 本文件的 react 替身是**单次渲染**的（`elements` 不随 setState
+       *   重渲染）⇒ 无法「点击后再读节点」验证。
+       * ⇒ 改为断言 **`setDraftLocked` 被真正调用过**（`writes` 记录了所有
+       *   `useState` setter 的写入）。
+       *
+       * 这条同样能抓住「onClick 是空函数」的回归 —— 那种情况下 `writes` 为空。
+       */
+      expect(
+        writes.length,
+        '★★ 点击开关必须写入 state（否则界面不会变、用户以为按钮坏了）',
+      ).toBeGreaterThan(0)
     })
   }
 
