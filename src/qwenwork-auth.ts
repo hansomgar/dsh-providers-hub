@@ -464,14 +464,68 @@ export class QwenworkIntlAuth extends Service {
       return { ok: false, reason: '续期响应不是合法 JSON（上游协议可能已变化）' }
     }
     const data = (typeof parsed === 'object' && parsed !== null ? parsed : {}) as Record<string, unknown>
-    // ⚠️ 信封形状:`{ code:'ok', data:{ access, refresh, … } }` 或裸对象。
+    // ⚠️ 信封形状:`{ code:'ok', data:{ … } }` 或裸对象。
     const body = (typeof data.data === 'object' && data.data !== null ? data.data : data) as Record<string, unknown>
-    const access = body.access ?? body.access_token
+    /**
+     * ★★★ **续期响应的 access 字段叫 `device_token`**（2026-12-01 真机取证）。
+     *
+     * ## 真实响应体（`POST /api/v1/deviceToken/refresh`，HTTP 200，756 字节）
+     *
+     * ```
+     * device_token: string(509)     ← ★ 这才是新的访问令牌
+     * refresh_token: string(94)     ← 会轮换
+     * token_type:   string(6)       （"Bearer"）
+     * expires_at:   string(20)
+     * expires_in:   number = 604800 （★ 7 天，与 access token 的 JWT 寿命一致）
+     * created_at:   string(20)
+     * ```
+     *
+     * ## ⚠️⚠️ 这里曾读 `body.access ?? body.access_token` —— **两个字段都不存在**
+     *
+     * 后果：**每次续期都报「缺少 access_token」并判定失败**（真实缺陷，
+     * 2026-12-01 由「提前 2 天」上线后 6 个健康账号全部触发才暴露 ——
+     * 因为这家的边际只有 0.8 天，1 小时提前量下几乎从不真的走到续期，
+     * 于是这个错误**长期潜伏**）。
+     *
+     * ⚠️ 同时 `refresh_token` 字段名在本家是 **snake_case 全名**（不是 `refresh`）。
+     *
+     * ⚠️ **候选顺序刻意保留旧字段名兜底**：上游若哪天改回 `access_token`，
+     *   本实现不会失效（与登录路径 `body.token ?? body.access_token` 同款思路）。
+     */
+    const access = body.device_token ?? body.access ?? body.access_token
     if (typeof access !== 'string' || access.length === 0) {
-      return { ok: false, reason: '续期响应缺少 access_token' }
+      return { ok: false, reason: '续期响应里没有 device_token（上游可能改了字段名）' }
     }
-    const refresh = body.refresh ?? body.refresh_token
+    const refresh = body.refresh_token ?? body.refresh
     const jwt = decodeQwenworkJwt(access)
+    /**
+     * ⚠️ **`expires_at` / `expires_in` 的兜底**（真机取证里上游**两样都给**）：
+     *
+     * | 来源 | 优先级 | 说明 |
+     * |---|---|---|
+     * | JWT 的 `exp` | 最高 | 最权威（解不出才往下走）|
+     * | `expires_at` 字符串 | 次 | 上游显式下发 |
+     * | `expires_in`（604800 = 7 天）| 末 | 相对秒数，需 `now + n*1000` |
+     *
+     * ⇒ 三层任何一层能算出来就不该让账号「没有到期时刻」（那会导致
+     *   `isQwenworkExpired` 恒 false ⇒ 永不续期，是另一条已知死路）。
+     */
+    const expiresAtFromBody = ((): number | undefined => {
+      if (jwt?.exp !== undefined) return jwt.exp * 1000
+      const rawAt = body.expires_at
+      if (typeof rawAt === 'string' && rawAt.length > 0) {
+        const ms = Date.parse(rawAt)
+        if (Number.isFinite(ms)) return ms
+      }
+      if (typeof rawAt === 'number' && Number.isFinite(rawAt) && rawAt > 0) {
+        return rawAt < 1e12 ? rawAt * 1000 : rawAt
+      }
+      const inSec = body.expires_in
+      if (typeof inSec === 'number' && Number.isFinite(inSec) && inSec > 0) {
+        return Date.now() + inSec * 1000
+      }
+      return undefined
+    })()
     return {
       ok: true,
       credential: {
@@ -481,7 +535,7 @@ export class QwenworkIntlAuth extends Service {
           ? { refresh_token: refresh }
           : refreshToken === undefined ? {} : { refresh_token: refreshToken }),
         // ⚠️ 统一写**毫秒**；归一化只在这里做一次。
-        ...jwt?.exp === undefined ? {} : { expires_at: String(jwt.exp * 1000) },
+        ...expiresAtFromBody === undefined ? {} : { expires_at: String(expiresAtFromBody) },
         ...credential.user_id ?? jwt?.user_id === undefined
           ? {} : { user_id: credential.user_id ?? jwt?.user_id },
         ...credential.nickname ?? jwt?.username === undefined

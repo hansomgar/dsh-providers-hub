@@ -319,3 +319,89 @@ describe('qwenworkintl：提前量 = 2 天（用户 2026-12-01 定案）', () =>
     expect(shouldRefreshNow(expiresAt, now, LEAD), '传 2 天窗口 ⇒ 才该续').toBe(true)
   })
 })
+
+describe('qwenworkintl：续期响应的真实字段名（device_token）', () => {
+  /**
+   * 真机响应体（POST /api/v1/deviceToken/refresh，HTTP 200，756 字节）：
+   *   device_token(509) / refresh_token(94) / token_type(6) /
+   *   expires_at(20) / expires_in(604800) / created_at(20)
+   */
+  const realBody = (access, refresh) => ({
+    device_token: access,
+    refresh_token: refresh,
+    token_type: 'Bearer',
+    expires_at: new Date(Date.now() + 604800000).toISOString(),
+    expires_in: 604800,
+    created_at: new Date().toISOString(),
+  })
+
+  it('★★★ 必须能读懂 device_token（旧代码读 access/access_token ⇒ 恒失败）', async () => {
+    const newAccess = jwtWithExp(Math.floor(Date.now() / 1000) + 604800)
+    const credential = { access_token: 'old', refresh_token: 'old-rt', expires_at: String(Date.now() + 10 * MIN) }
+    const { auth, pool, store, REF } = await makeEnv({
+      credential,
+      refreshResponse: async () => new Response(
+        JSON.stringify({ code: 'ok', data: realBody(newAccess, 'new-rt') }),
+        { status: 200 },
+      ),
+    })
+    await auth.refreshAccountCredential(REF, pool, 'qwenworkintl-t1')
+    const saved = JSON.parse(store.get(REF))
+    expect(saved.access_token, 'device_token 必须被当成 access_token 写入').toBe(newAccess)
+    expect(saved.refresh_token, 'refresh_token 轮换后必须更新').toBe('new-rt')
+    const entry = (await pool.listAllAccounts()).find((a) => a.id === 'qwenworkintl-t1')
+    expect(entry.lastRefreshError, '成功时不应留下错误').toBeUndefined()
+  })
+
+  it('★★ expires_in 也是到期来源（JWT 解不出时兜底）', async () => {
+    /** ⚠️ 用非 JWT 的 token 逼出「JWT 解不出」这条腿。 */
+    const opaque = 'x'.repeat(200)
+    const credential = { access_token: 'old', refresh_token: 'old-rt', expires_at: String(Date.now() + 10 * MIN) }
+    const { auth, pool, store, REF } = await makeEnv({
+      credential,
+      refreshResponse: async () => new Response(
+        JSON.stringify({
+          code: 'ok',
+          data: { device_token: opaque, refresh_token: 'r2', expires_in: 3600 },
+        }),
+        { status: 200 },
+      ),
+    })
+    const before = Date.now()
+    await auth.refreshAccountCredential(REF, pool, 'qwenworkintl-t1')
+    const saved = JSON.parse(store.get(REF))
+    const expMs = Number(saved.expires_at)
+    expect(Number.isFinite(expMs), '必须写出 expires_at').toBe(true)
+    expect(expMs, 'expires_in=3600 ⇒ 约 1 小时后').toBeGreaterThanOrEqual(before + 3500 * 1000)
+    expect(expMs).toBeLessThanOrEqual(Date.now() + 3700 * 1000)
+  })
+
+  it('★★ 旧字段名仍可读（上游若改回 access_token 不失效）', async () => {
+    const newAccess = jwtWithExp(Math.floor(Date.now() / 1000) + 7200)
+    const credential = { access_token: 'old', refresh_token: 'old-rt', expires_at: String(Date.now() + 10 * MIN) }
+    const { auth, pool, store, REF } = await makeEnv({
+      credential,
+      refreshResponse: async () => new Response(
+        JSON.stringify({ code: 'ok', data: { access_token: newAccess } }),
+        { status: 200 },
+      ),
+    })
+    await auth.refreshAccountCredential(REF, pool, 'qwenworkintl-t1')
+    const saved = JSON.parse(store.get(REF))
+    expect(saved.access_token, 'access_token 兜底腿必须仍在').toBe(newAccess)
+  })
+
+  it('★★ 一个 token 字段都没有 ⇒ 明确报「没有 device_token」', async () => {
+    const credential = { access_token: 'old', refresh_token: 'old-rt', expires_at: String(Date.now() + 10 * MIN) }
+    const { auth, pool, REF } = await makeEnv({
+      credential,
+      refreshResponse: async () => new Response(
+        JSON.stringify({ code: 'ok', data: { foo: 'bar' } }),
+        { status: 200 },
+      ),
+    })
+    await auth.refreshAccountCredential(REF, pool, 'qwenworkintl-t1')
+    const entry = (await pool.listAllAccounts()).find((a) => a.id === 'qwenworkintl-t1')
+    expect(entry.lastRefreshError, '必须指出是字段名问题').toContain('device_token')
+  })
+})
