@@ -490,7 +490,16 @@ describe('用量徽标：槽位接线', () => {
       expect(rule, '应有 .dim-jh-badgeTabPanel 规则').not.toBeNull()
       const body = rule[1].replace(/\/\*[\s\S]*?\*\//g, '')
       expect(body, '面板不得用 display: contents（minHeight 会失效）').not.toMatch(/display:\s*contents/)
-      expect(body, '面板必须是 block').toMatch(/display:\s*block/)
+      /**
+       * ★★★ 2026-12-01 用户要求「弹窗不整体滚，只让账号列表滚」⇒ 面板改为
+       * flex column（内部的 .dim-jh-badgeScroll 才能用 flex:1 吸收剩余高度）。
+       * ⚠️ 原断言是 display:block —— 它锁的是旧取向，已随需求更新。
+       * 仍然成立的部分：**不得**用 display:contents（minHeight 会失效）。
+       */
+      expect(body, '面板必须是 flex column（滚动区才能吸收剩余高度）')
+        .toMatch(/display:\s*flex/)
+      expect(body, '面板必须是纵向 flex').toMatch(/flex-direction:\s*column/)
+      expect(body, '★ min-height:0 是 flex 滚动的前提').toMatch(/min-height:\s*0/)
     })
 
     it('页签控件使用 C 分段外框（border + overflow hidden + 圆角）', () => {
@@ -1260,7 +1269,7 @@ describe('用量徽标：弹窗的紧凑布局（信息一项不少）', () => {
       "transform: 'translateX(-50%)'",
       "bottom: 'calc(100% + 8px)'",
       "maxHeight: '58vh'",
-      "overflowY: 'auto'",
+      "overflow: 'hidden'",
       'zIndex: 40',
     ]) {
       expect(inline, `内联定位缺 ${decl}`).toContain(decl)
@@ -1371,7 +1380,12 @@ describe('用量徽标：弹窗的紧凑布局（信息一项不少）', () => {
     expect(css).toMatch(/width: 535px/)
     expect(css).toMatch(/max-width: min\(535px, 92vw\)/)
     expect(css).toMatch(/max-height: 58vh/)
-    expect(css).toMatch(/overflow-y: auto/)
+    /**
+     * ★★★ 2026-12-01 用户要求：弹窗**不整体滚**，只让账号列表滚。
+     * 原断言是 overflow-y:auto（那正是「整个弹窗滚」的根因），已随需求更新。
+     */
+    expect(css, '弹窗本体必须 overflow: hidden（不得整体滚）').toMatch(/overflow:\s*hidden/)
+    expect(css, '弹窗本体不得有 overflow-y: auto').not.toMatch(/overflow-y:\s*auto/)
     expect(css).toMatch(/z-index: 40/)
   })
 

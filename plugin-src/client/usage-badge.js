@@ -141,7 +141,22 @@ const POPOVER_ANCHOR_STYLE = Object.freeze({
   transform: 'translateX(-50%)',
   bottom: 'calc(100% + 8px)',
   maxHeight: '58vh',
-  overflowY: 'auto',
+  /**
+   * ★★★ 2026-12-01 用户要求：**弹窗不整体滚，只让账号列表滚**。
+   *
+   * > 「帐号很多时，出现了下拉条，但是下拉到底部后，弹窗顶部的信息看不到，
+   * >   所以我要你把弹窗改成当帐号多需要下拉条时，只在帐号列表出现下拉条即可，
+   * >   不用整个弹窗都滚动」
+   *
+   * ⇒ `overflow: hidden` + flex 列布局；可滚的是内部的
+   *   `.dim-jh-badgeScroll`（见样式表同名规则）。
+   *
+   * ⚠️ 与样式表 `.dim-jh-badgePop` 的 `overflow: hidden` **必须一致**：
+   *   宽屏走 CSS 类、这里走内联样式，是同一语义的两条运行路径。
+   */
+  overflow: 'hidden',
+  display: 'flex',
+  flexDirection: 'column',
   zIndex: 40,
 });
 
@@ -222,7 +237,19 @@ const NARROW_POPOVER_STYLE = Object.freeze({
   width: 'auto',
   maxWidth: 'none',
   maxHeight: 'max(120px, calc(100dvh - 160px))',
-  overflowY: 'auto',
+  /**
+   * ★★★ 2026-12-01 用户要求：**弹窗不整体滚，只让账号列表滚**。
+   *
+   * 这里从 `auto` 改成 `hidden`，与宽屏样式表 `.dim-jh-badgePop` 的
+   * `overflow: hidden` **必须一致**（两处是同一条规则的两种运行路径：
+   * 宽屏走 CSS 类、窄屏走内联样式）。
+   *
+   * ⚠️ 只改一处会让「窄屏仍然整体滚」—— 这正是本仓反复记录的
+   *   「同一语义两处实现」形态，故必须同改。
+   */
+  overflow: 'hidden',
+  display: 'flex',
+  flexDirection: 'column',
   zIndex: 1200,
 });
 
@@ -1961,6 +1988,10 @@ function UsageBadgeActive(props) {
        *
        * `minHeight` 用内联样式而不是样式表：它是**运行期测量值**
        * （依赖账号数量、展开状态、字体渲染），没法写成静态 CSS。
+       *
+       * ★★★ 2026-12-01 用户要求：「如果签到内容过多，也把签到文本做成滚动」。
+       *   ⇒ 签到页同样拆「固定区（页签行已在外面）+ 滚动区」：
+       *   整块签到内容包进 `dim-jh-badgeScroll`，超出时**只有它自己滚**。
        */
       const minH = creditsPaneHeightRef.current;
       return React.createElement('div', {
@@ -1968,7 +1999,16 @@ function UsageBadgeActive(props) {
         className: 'dim-jh-badgeTabPanel',
         role: 'tabpanel',
         ...(minH > 0 ? { style: { minHeight: `${minH}px` } } : {}),
-      }, [renderClaim()]);
+      }, [
+        React.createElement('div', {
+          key: 'scroll',
+          className: 'dim-jh-badgeScroll',
+          /**
+           * ⚠️ 签到内容**没有**「顶部固定区」的概念（页签行在外面已经固定），
+           *   所以这里把整块签到内容都放进滚动区。
+           */
+        }, [renderClaim()]),
+      ]);
     }
     return React.createElement('div', {
       key: 'tabCredits',
@@ -1987,7 +2027,27 @@ function UsageBadgeActive(props) {
        * 放在签到页是噪音 ⇒ 仅在 credits 分支渲染。
        */
       renderToolbar(),
-      snapshot === null ? null : renderSubscription(),
+      /**
+       * ★★★ **固定区**（2026-12-01 用户要求）。
+       *
+       * > 「帐号很多时，出现了下拉条，但是下拉到底部后，弹窗顶部的信息看不到，
+       * >   所以我要你把弹窗改成当帐号多需要下拉条时，只在帐号列表出现下拉条即可，
+       * >   不用整个弹窗都滚动」
+       *
+       * 并把「订阅套餐」与「帐号总数/合计」也划入固定区（用户确认）。
+       *
+       * ⚠️ 固定区**不在** `dim-jh-badgeScroll` 里 ⇒ 它永远可见、不随列表滚走。
+       */
+      React.createElement('div', {
+        key: 'fixed',
+        className: 'dim-jh-badgeFixed',
+      }, [
+        snapshot === null ? null : renderSubscription(),
+        /**
+         * ⚠️ `renderCredits()` 内部自己会拆「标题区（固定）」与「账号行（滚动）」，
+         *   故它**不在**这个固定容器里 —— 见 `renderCredits` 的实现。
+         */
+      ].filter(Boolean)),
       snapshot === null ? null : renderCredits(),
       renderCreditsFoot(),
     ].filter(Boolean));
@@ -3226,6 +3286,26 @@ function UsageBadgeActive(props) {
       now: Date.now(),
       rotationState,
     }));
+    /**
+     * ★★★ **积分节拆「固定标题 + 滚动列表」**（2026-12-01 用户要求）。
+     *
+     * > 「帐号很多时，出现了下拉条，但是下拉到底部后，弹窗顶部的信息看不到，
+     * >   所以我要你把弹窗改成当帐号多需要下拉条时，只在帐号列表出现下拉条即可，
+     * >   不用整个弹窗都滚动」
+     *
+     * 结构：
+     *
+     * ```
+     * .dim-jh-badgeSection
+     *   ├─ .dim-jh-badgeSectionTitle   ← 固定（帐号总数 / 可用 / 合计）
+     *   └─ .dim-jh-badgeScroll         ← 只有这里滚（账号行 + 展开按钮）
+     * ```
+     *
+     * ⚠️ 标题行**必须留在滚动区外**：它承载「可用 2340 积分 / 总 22020」，
+     *   正是用户滚到底后最想回看的那一行。
+     * ⚠️ `renderCreditsFoot()`（展开其余 N 个）留在**滚动区内**：
+     *   它是列表的一部分，跟着列表滚到底才自然。
+     */
     return React.createElement('div', { key: 'credits', className: 'dim-jh-badgeSection' }, [
       // 合计放进节标题右侧，省掉一整行
       React.createElement('div', { key: 'title', className: 'dim-jh-badgeSectionTitle' }, [
@@ -3331,7 +3411,20 @@ function UsageBadgeActive(props) {
               React.createElement('span', { key: 'tot' }, `总 ${sum}`),
             ]),
       ]),
-      ...(accounts.length === 0
+      /**
+       * ★★★ **滚动区**：账号行 + 展开按钮。
+       *
+       * 只有这一块带 `overflow-y: auto`（见样式表 `.dim-jh-badgeScroll`），
+       * 弹窗本体不再整体滚动 ⇒ 顶部信息（标题 / 页签 / 轮换起点 / 订阅套餐 /
+       * 帐号总数与合计）**永远可见**。
+       *
+       * ⚠️ 空态文案也放进滚动区：账号为 0 时滚动区没有内容、不产生滚动条，
+       *   视觉上与「直接放在外面」完全一致，但省掉一次结构分叉。
+       */
+      React.createElement('div', {
+        key: 'scroll',
+        className: 'dim-jh-badgeScroll',
+      }, accounts.length === 0
         ? [React.createElement('div', { key: 'empty', className: 'dim-jh-badgeNote' },
           value?.disabledCount > 0 ? '该渠道的账号全部已停用' : '该渠道还没有账号（可在 Jet Hub 设置页添加）')]
         : shown.map((row) => {
@@ -3473,16 +3566,24 @@ function UsageBadgeActive(props) {
               ? null
               : React.createElement('span', { key: 'note-inline', className: 'dim-jh-badgeNoteInlineWrap' }, splitNote),
           ]);
-        })),
-      hidden === 0
-        ? null
-        : React.createElement('button', {
-          key: 'more',
-          type: 'button',
-          className: 'dim-jh-badgeMore',
-          'aria-expanded': creditsExpanded,
-          onClick: () => setCreditsExpanded((was) => !was),
-        }, creditsExpanded ? '收起' : `展开其余 ${hidden} 个账号`),
+        }).concat(hidden === 0
+          /**
+           * ★ 「展开其余 N 个」**在滚动区内**（2026-12-01）。
+           *
+           * 它是列表的一部分 —— 跟着列表滚到底才自然；放在滚动区外会多占
+           * 一行固定高度，反而挤压列表本身。
+           *
+           * ⚠️ 用 `concat` 而不是在外面再放一个兄弟节点：那样它就落到
+           *   `.dim-jh-badgeScroll` 之外，又变成「固定区」了。
+           */
+          ? []
+          : [React.createElement('button', {
+            key: 'more',
+            type: 'button',
+            className: 'dim-jh-badgeMore',
+            'aria-expanded': creditsExpanded,
+            onClick: () => setCreditsExpanded((was) => !was),
+          }, creditsExpanded ? '收起' : `展开其余 ${hidden} 个账号`)])),
     ]);
   }
 
