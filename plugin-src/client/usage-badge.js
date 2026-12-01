@@ -3127,34 +3127,43 @@ function UsageBadgeActive(props) {
       windowDays,
       imminentDays,
       /**
-       * ★★★ **不可用账号必须排末尾**（2026-12-01 用户报障）。
+       * ★★★ **不可用账号必须排末尾**（2026-12-01，用户三次报障后定稿）。
        *
        * 报障原话：
        * > 「积分窗口列表排序还是有问题呀，像图中帐号受限就是帐号不可用状态，
        * >   肯定是排在末尾呀，怎么还会先根据积分档次排在前面」
        *
-       * ## 根因：弹窗与后端口径分叉
+       * ## ⚠️⚠️ 我前两版都错在这里：**数据结构搞错了**
        *
-       * | 侧 | 对「账号受限 / 本模型限流」|
-       * |---|---|
-       * | 后端 `candidateAccounts` | **直接过滤掉**，不参与档位排序 |
-       * | 弹窗（改前）| 只按积分档位排 ⇒ 受限账号按积分**插队到前面** |
+       * `accounts` 是 `value.accounts` —— **积分行**，形状是
+       * `{ accountId, nickname, balance }`。
        *
-       * ## 为什么用 `reasonOf` 算这个集合
+       * 而 `reasonOf(account)` 期望的是**账号池条目**
+       *（`rotationState.accounts` 的元素），形状是
+       * `{ id, nickname, policyBlocked, rateLimited, position }`。
        *
-       * `reasonOf(account)` 正是渲染「（账号受限）」「（本模型限流）」那两个
-       * 后缀的**同一个函数** ⇒ 「显示不可用」与「排在末尾」永远同源。
-       * 若这里另写一套判据，会出现「显示不可用但没沉底」或反之的分叉
-       *（本仓 failure-class #1）。
+       * ```js
+       * // ❌ 我前两版写的（对积分行调 reasonOf）
+       * accounts.filter(a => reasonOf(a) !== null).map(a => a.id)
+       * //   ⇒ 积分行没有 .policyBlocked / .rateLimited / .id
+       * //   ⇒ reasonOf 恒返回 null ⇒ 集合恒空 ⇒ 沉底**完全不生效**
+       * ```
        *
-       * ⚠️ `reasonOf` 还包含 `no-expiring`（锁定永久积分时无短临积分）——
-       *   那也是**不可用**（后端同样会跳过），一并沉底是正确的。
-       * ⚠️ 只对**当前列出的**账号求值（`accounts`），不额外遍历账号池。
+       * ⇒ 必须先 `rowMetaOf(row)` 反查账号池条目，再对它判原因，
+       *   最后取 **`meta.id`**（与 `row.accountId` 同值）。
+       *
+       * ⚠️ `rowMetaOf` 正是列表渲染「（账号受限）」那行用的**同一个**反查函数
+       *   ⇒ 「显示不可用」与「排在末尾」永远同源。
+       * ⚠️ `reasonOf` 还含 `no-expiring`（锁定永久积分时无短临积分）——
+       *   那也是后端会跳过的不可用态，一并沉底是正确的。
+       * ⚠️ `rowMetaOf` 返回 `null`（账号刚被删）⇒ 视为可用，不沉底
+       *   （与列表渲染的「该账号已不在账号池中」一致，不额外制造不可用态）。
        */
       unavailableIds: new Set(
         accounts
-          .filter((account) => reasonOf(account) !== null)
-          .map((account) => account.id),
+          .map((row) => rowMetaOf(row))
+          .filter((meta) => meta !== null && reasonOf(meta) !== null)
+          .map((meta) => meta.id),
       ),
       /**
        * ★★★ **两个积分阈值必须传**（2026-11-27 上游审计 D5）。
