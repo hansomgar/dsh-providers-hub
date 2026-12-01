@@ -1667,6 +1667,32 @@ export function creditOrderOptionsOf(input) {
    */
   if (source.unavailableIds instanceof Set) options.unavailableIds = source.unavailableIds;
   else if (Array.isArray(source.unavailableIds)) options.unavailableIds = new Set(source.unavailableIds);
+  /**
+   * ★★★ **不可用原因映射**（2026-12-01 用户新需求：「帐号不可用也要区分原因」）。
+   *
+   * `Map<accountId, reason>`，reason ∈ `'rate-limited' | 'no-expiring' | 'policy-blocked'`。
+   *
+   * 排序据此把不可用段拆成**三组**（用户定案顺序）：
+   *
+   * | 组 | 原因 | 依据 |
+   * |---|---|---|
+   * | 1 | `rate-limited` | 有明确解禁时刻，**等就行** |
+   * | 2 | `no-expiring` | 解除锁定 / 充值即恢复 |
+   * | 3 | `policy-blocked` | 封禁标记，只能人工处理 |
+   *
+   * ⚠️ 同样**只搬运、不判断**：原因来自 `usage-badge.js` 的 `reasonOf()`，
+   *   与渲染后缀用的是同一个函数（防分叉）。
+   * ⚠️ 只给 `unavailableIds` 而不给 `unavailableReasons` ⇒ 全部归入第 3 组
+   *   （`policy-blocked`），行为等价于「一个不可用段」= 旧行为。
+   */
+  if (source.unavailableReasons instanceof Map) options.unavailableReasons = source.unavailableReasons;
+  /**
+   * ★ **限流解禁时刻的读取器**（可选）：`(accountId) => number | undefined`。
+   *
+   * 供「限流组内按解禁时刻升序」使用。缺省时该组保持旋转后的相对顺序
+   *（`rateLimitUntilOf` 恒 `Infinity` ⇒ 组内稳定）。
+   */
+  if (typeof source.rateLimitUntilOf === 'function') options.rateLimitUntilOf = source.rateLimitUntilOf;
   return { ...options, ...rotationOrderOptionsOf(source.rotationState) };
 }
 
@@ -1814,6 +1840,52 @@ export function orderCreditRows(rows, options = {}) {
     : new Set(Array.isArray(options.unavailableIds) ? options.unavailableIds : []);
   const isUnavailable = (row) => unavailableIds.has(row?.accountId);
 
+  /**
+   * ★★★ **不可用原因 → 分组序号**（2026-12-01 用户定案）。
+   *
+   * ## 用户要求
+   *
+   * > 「我觉得帐号不可用也要区分原因的」
+   *
+   * 并确认顺序为：**限流 → 无短临积分 → 账号受限**，
+   * 且限流组内按**解禁时刻升序**。
+   *
+   * ## 为什么是这个顺序
+   *
+   * | 组 | 原因码 | 能否自愈 | 用户要做什么 |
+   * |---|---|---|---|
+   * | **1** | `rate-limited` | ✅ 有明确 `resetAt`，到点自动恢复 | 什么都不用做，等 |
+   * | **2** | `no-expiring` | ⚠️ 解除锁定 / 充值即恢复 | 动手改设置 |
+   * | **3** | `policy-blocked` | ❌ 封禁标记，只能人工解封/重新登录 | 成本最高 |
+   *
+   * ⇒ **按「用户需要付出多少」升序**：最省事的排前面。
+   *
+   * ## ⚠️ 三组都不可用，所以它们仍然全部排在**可用账号之后**
+   *
+   * `unusable` 仍是「是否不可用」的 0/1（供第一排序键用），
+   * 新增的 `unavailableRank` 只用于**不可用段内部**的二级排序。
+   * ⇒ 可用账号的档位序 / 手动序**完全不受影响**（零回归）。
+   */
+  const REASON_GROUP = { 'rate-limited': 1, 'no-expiring': 2, 'policy-blocked': 3 };
+  const unavailableReasons = options.unavailableReasons instanceof Map
+    ? options.unavailableReasons
+    : new Map();
+  /** 某个 row 的不可用分组序号（1~3）；可用 ⇒ 0。 */
+  const reasonGroupOf = (row) => {
+    const id = row?.accountId;
+    if (!unavailableIds.has(id)) return 0;
+    const reason = unavailableReasons.get(id);
+    return REASON_GROUP[reason] ?? 3;
+  };
+  /**
+   * 限流的解禁时刻（毫秒）；非限流或读不到 ⇒ `Infinity`（组内垫底）。
+   * ⚠️ 只在 `rate-limited` 组内当二级键用。
+   */
+  const rateLimitUntilOf = (row) => {
+    const until = Number(options.rateLimitUntilOf?.(row?.accountId));
+    return Number.isFinite(until) && until > 0 ? until : Number.POSITIVE_INFINITY;
+  };
+
   const decorated = copy.map((row, index) => ({
     row,
     index,
@@ -1826,9 +1898,28 @@ export function orderCreditRows(rows, options = {}) {
      *   - 手动序：按位次。
      */
     unusable: isUnavailable(row) ? 1 : 0,
+    /** ★ 不可用段内部的三级分组（0 = 可用）。 */
+    unavailableRank: reasonGroupOf(row),
+    /** ★ 限流组内部的二级键（解禁时刻升序）。 */
+    rateUntil: rateLimitUntilOf(row),
     usable: strict ? (backendOrderTierIsUsable(flatOf(row)) ? 0 : 1) : 0,
   }));
   decorated.sort((a, b) => (a.unusable - b.unusable)
+    /**
+     * ★ 限流组内按解禁时刻升序 —— **本键是这条规则的唯一实现**。
+     *
+     * ⚠️⚠️ 变异实测（2026-12-01）发现过**两份实现**：
+     *   我最初在 `decorated.sort` 写了 `rateUntil` 键，又在分区里对限流组
+     *   单独 `.sort(...)` —— 单独删掉**任一处**用例都全绿（互为掩码）。
+     *   这正是本仓 failure-class「同义实现分叉」⇒ 已删掉分区里那份。
+     *
+     * ⚠️ 同理，**不可用分组**（限流/无短临/受限）**只由下方分区实现**，
+     *   这里**刻意不再**加 `unavailableRank` 键 —— 那也会变成第二份实现
+     *   （变异实测：删掉分区里的分组后，用例仍全绿，说明 sort 那份在兜底）。
+     *
+     * ⚠️ 对可用账号无影响：`rateUntil` 恒 `Infinity` ⇒ 本键对它们恒等。
+     */
+    || (a.rateUntil - b.rateUntil)
     || (strict
       ? (a.usable - b.usable)
       : compareTierRank(a.rank, b.rank))
@@ -1963,11 +2054,49 @@ export function orderCreditRows(rows, options = {}) {
    *   （「循环起点不可用则切换循环」那条用户规则会失效）。
    * ⚠️ 只在**存在不可用账号**时才分区，否则原样返回（零回归、零额外分配）。
    */
+  /**
+   * ★★★ **旋转后再分区**（2026-12-01 用户三次报障 + 一次新需求）。
+   *
+   * ## 修法：**四段**稳定分区
+   *
+   * ```
+   * [可用…] + [限流…] + [无短临…] + [账号受限…]
+   * ```
+   *
+   * 每段内部**保持 `rotateRows` 算出的相对顺序**（不重排）。
+   *
+   * ## ⚠️ 为什么必须分区两次（sort 一次不够）
+   *
+   * `decorated.sort` 里的 `unavailableRank` 只影响 `orderedByStrategy`；
+   * 但 `startId` 存在时 `rotateRows` 会**按循环起点重排整个列表**
+   * ⇒ 不可用账号又被转回中间。故必须在旋转**之后**再分区。
+   *
+   * ## ⚠️⚠️ 为什么这里**不再**对限流组单独 sort（2026-12-01 变异验证发现）
+   *
+   * 我最初在限流组上又写了一次 `.sort((a,b) => rateLimitUntilOf(a) - ...)`，
+   * 与 `decorated.sort` 里的 `rateUntil` 键**互为冗余** ——
+   * 变异实测：单独删掉**任一处**，用例仍然全绿（两处都能得到正确结果）。
+   *
+   * 这正是本仓 failure-class「同义实现分叉」：两份逻辑各自演化后必然不一致。
+   * ⇒ **只保留 `decorated.sort` 里的 `rateUntil` 键**（一处实现），
+   *   本分区**只做稳定分组、不排序**。
+   *
+   * ⚠️ 为什么 `decorated.sort` 的 `rateUntil` 对可用段无影响：
+   *   可用账号的 `rateUntil` 恒 `Infinity` ⇒ 该键对它们恒等，不改变顺序。
+   *
+   * ⚠️ 只在**存在不可用账号**时才分区，否则原样返回（零回归、零额外分配）。
+   */
   const partitioned = unavailableIds.size === 0
     ? ordered
     : [
+      /** ① 可用账号（顺序完全不变）。 */
       ...ordered.filter((row) => !unavailableIds.has(row?.accountId)),
-      ...ordered.filter((row) => unavailableIds.has(row?.accountId)),
+      /** ② 限流组（组内顺序已由 `decorated.sort` 的 `rateUntil` 键排好）。 */
+      ...ordered.filter((row) => reasonGroupOf(row) === 1),
+      /** ③ 无短临积分组（保持旋转后的相对顺序）。 */
+      ...ordered.filter((row) => reasonGroupOf(row) === 2),
+      /** ④ 账号受限组（保持旋转后的相对顺序）。 */
+      ...ordered.filter((row) => reasonGroupOf(row) === 3),
     ];
   const hidden = Math.max(0, partitioned.length - limit);
   return { shown: options.expanded === true ? partitioned : partitioned.slice(0, limit), hidden };

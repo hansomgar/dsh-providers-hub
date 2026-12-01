@@ -3166,6 +3166,51 @@ function UsageBadgeActive(props) {
           .map((meta) => meta.id),
       ),
       /**
+       * ★★★ **不可用原因映射**（2026-12-01 用户新需求）。
+       *
+       * 用户原话：
+       * > 「我觉得帐号不可用也要区分原因的」
+       *
+       * 并确认顺序为 **限流 → 无短临积分 → 账号受限**，
+       * 且限流组内按**解禁时刻升序**。
+       *
+       * ## 为什么是这个顺序（按「用户要付出多少」升序）
+       *
+       * | 组 | 原因 | 用户要做什么 |
+       * |---|---|---|
+       * | 1 | `rate-limited` | 什么都不用做，等到点自动恢复 |
+       * | 2 | `no-expiring` | 解除锁定 / 充值 |
+       * | 3 | `policy-blocked` | 重新登录 / 人工申诉（成本最高）|
+       *
+       * ⚠️ 与上面的 `unavailableIds` **必须同源**（同一套 `rowMetaOf` + `reasonOf`），
+       *   否则会出现「在 reasons 里但不在 ids 里」⇒ 分组与沉底分叉。
+       * ⚠️ 这里刻意**复用同一个遍历结果**，不重复调用 `reasonOf`
+       *  （它内部可能读 `rotationState`，重复调用有漂移风险）。
+       */
+      unavailableReasons: (() => {
+        const map = new Map();
+        for (const row of accounts) {
+          const meta = rowMetaOf(row);
+          if (meta === null) continue;
+          const reason = reasonOf(meta);
+          if (reason === null) continue;
+          map.set(meta.id, reason);
+        }
+        return map;
+      })(),
+      /**
+       * ★ **限流解禁时刻**读取器 —— 供「限流组内按解禁时刻升序」。
+       *
+       * 用户定案：快解禁的排在前面，这样能一眼看出「等 5 分钟就能用」。
+       * ⚠️ 读账号池条目的 `rateLimitedUntil`（服务端已在 `account.getRotation`
+       *   下发，见 `jet-hub-rpc.ts`）。
+       */
+      rateLimitUntilOf: (accountId) => {
+        const meta = rotationState?.accounts?.find((a) => a.id === accountId);
+        const until = Number(meta?.rateLimitedUntil);
+        return Number.isFinite(until) && until > 0 ? until : undefined;
+      },
+      /**
        * ★★★ **两个积分阈值必须传**（2026-11-27 上游审计 D5）。
        *
        * 不传 ⇒ `orderCreditRows` 的排序 / 分组按 `> 0` 判档 ⇒
