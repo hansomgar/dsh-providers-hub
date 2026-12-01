@@ -2610,6 +2610,33 @@ function AccountCard({ account, index, order, provider, onToggle, onDelete, onRe
           account.expiresAt
             ? `${formatTime(account.expiresAt) || '未知'}${account.refreshable ? ' · 自动续期' : ''}`
             : '未知')),
+      /**
+       * ★★★ **续期失败提示**（2026-12-01，通用：所有 provider）。
+       *
+       * 用户报障：「有些帐号凭据失效了，它没有自动续期吗？」
+       * —— 排查发现续期**在跑**，但失败被静默吞掉，面板只显示「已过期」，
+       * 用户拿不到任何可行动线索。
+       *
+       * ## 显示规则
+       *
+       * | `account.lastRefreshError` | 本行 |
+       * |---|---|
+       * | 有值（最近一次续期失败）| 显示「续期失败：<原因>」+ 悬停「最近一次尝试：<时刻>」|
+       * | 无值（从未失败 / 已成功）| **整行不渲染**（不制造无意义噪音）|
+       *
+       * ⚠️ 成功续期时后端会把该字段清空（写 `undefined` ⇒ 落盘丢弃该键）
+       *   ⇒ 本行自动消失，不会留下过期的误导信息。
+       * ⚠️ `data-tone: 'warn'` 与「已过期」同色系：两者都是「需要用户处理」。
+       * ⚠️ 原因文本由**后端**给（含上游状态码），前端不拼接任何猜测。
+       */
+      account.lastRefreshError
+        ? React.createElement('div', { className: 'dim-jh-metaRow' },
+            React.createElement('dt', null, '续期'),
+            React.createElement('dd', {
+              'data-tone': 'warn',
+              title: `最近一次续期尝试：${formatTime(account.lastRefreshAt) || '未知时刻'}`,
+            }, `失败：${account.lastRefreshError}`))
+        : null,
       // 账号规格（目前只有 Gemini 有）：Pro / Free / Ultra。
       //
       // ⚠️ 判据是 `extra.accountTier` 有值才渲染 —— 取不到档位（上游改协议、

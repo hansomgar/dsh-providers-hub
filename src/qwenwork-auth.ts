@@ -51,7 +51,7 @@ import {
 } from './qwenwork.js'
 import { QWENWORK_INTL, type QwenworkProduct } from './qwenwork-product.js'
 import { AccountPool } from './account-pool.js'
-import { syncAccountExpiry, type ExpiryAccessors } from './expiry-sync.js'
+import { syncAccountExpiry, shouldRefreshNow, type ExpiryAccessors } from './expiry-sync.js'
 import { SerialQueue } from './serial-queue.js'
 
 /** 票据提前失效的余量（毫秒）。见模块头。 */
@@ -133,6 +133,30 @@ export function parseQwenworkCredential(value: string): QwenworkCredential | und
     return undefined
   }
 }
+
+/**
+ * ★★★ **续期结果**（2026-12-01）—— 把「成功/失败」与**失败原因**一起返回。
+ *
+ * ## 为什么不再是「`undefined` = 失败」
+ *
+ * 旧签名 `Promise<QwenworkCredential | undefined>` 把 **4 类完全不同的失败**
+ * 压成同一个 `undefined`，而调用方**连一条日志都不记**：
+ *
+ * | 真实原因 | 用户该怎么办 |
+ * |---|---|
+ * | 凭据里没有 `refresh_token` | 重新登录 |
+ * | HTTP 401/403（refresh_token 被判失效）| 重新登录 |
+ * | HTTP 5xx（上游故障）| 等一会儿再试 |
+ * | 响应不是 JSON / 缺 `access` | 上报（协议漂移）|
+ *
+ * ⇒ 用户只看到「凭据失效」，无法判断该做什么
+ *（报障原文：「有些帐号凭据失效了，它没有自动续期吗？」）。
+ *
+ * ⚠️ `reason` **绝不包含 token 片段**（响应体原文一律不截取）。
+ */
+export type QwenworkRenewResult =
+  | { ok: true; credential: QwenworkCredential }
+  | { ok: false; reason: string }
 
 /** `QwenworkIntlAuth` 的构造选项。 */
 export interface QwenworkIntlAuthOptions {
@@ -358,11 +382,21 @@ export class QwenworkIntlAuth extends Service {
    * ⚠️ 请求体必须带 `target: 'c'`（见 `qwenworkRefreshBody` 的注释）：
    * 漏掉会得到 401 `INVALID_TOKEN`，症状与「refresh token 真的失效」同形。
    *
-   * @returns 新的凭据；失败返回 `undefined`（调用方决定如何表述）。
+   * ★ 2026-12-01：**返回值从「凭据 | undefined」改为判别式结果**。
+   *
+   * 旧签名把 4 类完全不同的失败压成同一个 `undefined`，而调用方连日志都不记
+   * ⇒ 用户只看到「凭据失效」，无法判断「该重新登录」还是「等一会儿再试」。
+   *
+   * @returns `{ ok: true, credential }` 或 `{ ok: false, reason }`（reason 不含 token）。
    */
-  async renewCredential(credential: QwenworkCredential, signal?: AbortSignal): Promise<QwenworkCredential | undefined> {
+  async renewCredential(
+    credential: QwenworkCredential,
+    signal?: AbortSignal,
+  ): Promise<QwenworkRenewResult> {
     const refreshToken = credential.refresh_token
-    if (typeof refreshToken !== 'string' || refreshToken.length === 0) return undefined
+    if (typeof refreshToken !== 'string' || refreshToken.length === 0) {
+      return { ok: false, reason: '凭据里没有 refresh_token（该账号只能重新登录）' }
+    }
     const response = await this.fetchImpl(qwenworkDeviceRefreshUrl(this.product), {
       method: 'POST',
       headers: qwenworkHeaders(credential.access_token, 'application/json'),
@@ -370,55 +404,83 @@ export class QwenworkIntlAuth extends Service {
       ...signal === undefined ? {} : { signal },
     })
     const text = await response.text().catch(() => '')
-    if (!response.ok) return undefined
+    if (!response.ok) {
+      /**
+       * ⚠️ **只带状态码 + 上游 `code`/`message`，绝不带响应体原文**：
+       *   续期响应可能回显 token，原样截取会把它写进日志与账号池（落盘）。
+       */
+      const detail = (() => {
+        try {
+          const parsed = JSON.parse(text) as Record<string, unknown>
+          const msg = typeof parsed.message === 'string' ? parsed.message : ''
+          const code = parsed.code === undefined ? '' : String(parsed.code)
+          const parts = [code, msg].filter((x) => x.length > 0)
+          return parts.length > 0 ? `（${parts.join(' / ').slice(0, 120)}）` : ''
+        } catch {
+          return ''
+        }
+      })()
+      return { ok: false, reason: `上游拒绝续期（HTTP ${response.status}）${detail}` }
+    }
     let parsed: unknown
     try {
       parsed = JSON.parse(text)
     } catch {
-      return undefined
+      return { ok: false, reason: '续期响应不是合法 JSON（上游协议可能已变化）' }
     }
     const data = (typeof parsed === 'object' && parsed !== null ? parsed : {}) as Record<string, unknown>
     // ⚠️ 信封形状:`{ code:'ok', data:{ access, refresh, … } }` 或裸对象。
     const body = (typeof data.data === 'object' && data.data !== null ? data.data : data) as Record<string, unknown>
     const access = body.access ?? body.access_token
-    if (typeof access !== 'string' || access.length === 0) return undefined
+    if (typeof access !== 'string' || access.length === 0) {
+      return { ok: false, reason: '续期响应缺少 access_token' }
+    }
     const refresh = body.refresh ?? body.refresh_token
     const jwt = decodeQwenworkJwt(access)
     return {
-      access_token: access,
-      // ⚠️ 上游可能不轮换 refresh_token；此时**保留旧的**（丢掉会让账号失去续期能力）。
-      ...(typeof refresh === 'string' && refresh.length > 0
-        ? { refresh_token: refresh }
-        : refreshToken === undefined ? {} : { refresh_token: refreshToken }),
-      // ⚠️ 统一写**毫秒**；归一化只在这里做一次。
-      ...jwt?.exp === undefined ? {} : { expires_at: String(jwt.exp * 1000) },
-      ...credential.user_id ?? jwt?.user_id === undefined
-        ? {} : { user_id: credential.user_id ?? jwt?.user_id },
-      ...credential.nickname ?? jwt?.username === undefined
-        ? {} : { nickname: credential.nickname ?? jwt?.username },
-      ...credential.email ?? jwt?.email === undefined
-        ? {} : { email: credential.email ?? jwt?.email },
-      /**
-       * ⚠️ **`machine_id` 必须原样带过**（2026-11-23 二轮审计修，🟡B-8）。
-       *
-       * ## 为什么
-       *
-       * `qwenwork-login.ts` 的注释写着「`machine_id` 必须持久化：
-       * 聊天请求的 COSY 签名与它绑定」。续期是**重写整个凭据对象**，
-       * 漏带这个字段 ⇒ 续期后签名所需的机器标识就消失了。
-       *
-       * ⚠️ 当前**零功能影响**（推理链路目前零处读 `machine_id`），
-       * 但那是「还没接 COSY 签名」的偶然结果 —— 一旦按注释去接，
-       * 续期过的账号会**静默**拿不到它。
-       *
-       * ⚠️ 与其它字段同款「没有就不写」（`?? {}`），不编造值。
-       */
-      ...credential.machine_id === undefined
-        ? {} : { machine_id: credential.machine_id },
+      ok: true,
+      credential: {
+        access_token: access,
+        // ⚠️ 上游可能不轮换 refresh_token；此时**保留旧的**（丢掉会让账号失去续期能力）。
+        ...(typeof refresh === 'string' && refresh.length > 0
+          ? { refresh_token: refresh }
+          : refreshToken === undefined ? {} : { refresh_token: refreshToken }),
+        // ⚠️ 统一写**毫秒**；归一化只在这里做一次。
+        ...jwt?.exp === undefined ? {} : { expires_at: String(jwt.exp * 1000) },
+        ...credential.user_id ?? jwt?.user_id === undefined
+          ? {} : { user_id: credential.user_id ?? jwt?.user_id },
+        ...credential.nickname ?? jwt?.username === undefined
+          ? {} : { nickname: credential.nickname ?? jwt?.username },
+        ...credential.email ?? jwt?.email === undefined
+          ? {} : { email: credential.email ?? jwt?.email },
+        /**
+         * ⚠️ **`machine_id` 必须原样带过**（2026-11-23 二轮审计修，🟡B-8）。
+         *
+         * ## 为什么
+         *
+         * `qwenwork-login.ts` 的注释写着「`machine_id` 必须持久化：
+         * 聊天请求的 COSY 签名与它绑定」。续期是**重写整个凭据对象**，
+         * 漏带这个字段 ⇒ 续期后签名所需的机器标识就消失了。
+         *
+         * ⚠️ 当前**零功能影响**（推理链路目前零处读 `machine_id`），
+         * 但那是「还没接 COSY 签名」的偶然结果 —— 一旦按注释去接，
+         * 续期过的账号会**静默**拿不到它。
+         *
+         * ⚠️ 与其它字段同款「没有就不写」（`?? {}`），不编造值。
+         */
+        ...credential.machine_id === undefined
+          ? {} : { machine_id: credential.machine_id },
+      },
     }
   }
 
-  /** 单凭据路径的「续期」（读默认 ref 并尝试续期）。 */
+  /**
+   * 单凭据路径的「续期」（读默认 ref 并尝试续期）。
+   *
+   * ★ 2026-12-01：判据从「**已过期**才续」改为「**距过期 ≤1 小时就续**」，
+   *   与其余 21 家（`shouldRefreshNowWithRefreshExpiry`）对齐。
+   *   旧判据让凭据过期后最长要等 30 分钟定时器，那段窗口里请求必然 401。
+   */
   async refresh(): Promise<void> {
     const credential = await this.readCredential(this.credentialRefName)
     if (credential === undefined) {
@@ -427,15 +489,14 @@ export class QwenworkIntlAuth extends Service {
         + '请在 Jet Hub 的千问办公国际版面板重新登录。',
       )
     }
-    if (!isQwenworkExpired(credential) && isQwenworkRefreshable(credential)) return
+    if (!shouldRefreshNow(qwenworkCredentialExpiresAtMs(credential))) return
+    if (!isQwenworkRefreshable(credential)) return
     const renewed = await this.renewCredential(credential)
-    if (renewed === undefined) {
-      throw new Error(
-        'qwenworkintl: 续期失败（refresh_token 可能已失效）。请在 Jet Hub 的面板重新登录。',
-      )
+    if (!renewed.ok) {
+      throw new Error(`qwenworkintl: 续期失败：${renewed.reason}`)
     }
     await this.ctx.credentials
-      .set(credentialRef(this.credentialRefName), JSON.stringify(renewed))
+      .set(credentialRef(this.credentialRefName), JSON.stringify(renewed.credential))
       .catch(() => undefined)
   }
 
@@ -467,13 +528,35 @@ export class QwenworkIntlAuth extends Service {
         )
       }
       let current = credential
-      if (isQwenworkExpired(credential) && isQwenworkRefreshable(credential)) {
+      /**
+       * ★★★ **判据改为「距过期 ≤1 小时」**（2026-12-01，与其余 21 家对齐）。
+       *
+       * 旧判据 `isQwenworkExpired()` 要求**已经过期**才续 ⇒ 到期后最长要等
+       * 30 分钟定时器，那段窗口里请求必然 401/被面板标「凭据失效」。
+       */
+      if (shouldRefreshNow(qwenworkCredentialExpiresAtMs(credential))
+        && isQwenworkRefreshable(credential)) {
         const renewed = await this.renewCredential(credential)
-        if (renewed !== undefined) {
-          current = renewed
-          await this.ctx.credentials.set(credentialRef(refName), JSON.stringify(renewed)).catch(() => undefined)
+        if (renewed.ok) {
+          current = renewed.credential
+          await this.ctx.credentials.set(credentialRef(refName), JSON.stringify(renewed.credential)).catch(() => undefined)
           // 票据是用旧 token 换的，续期后必须作废，否则会用旧票打新会话。
           if (accountId !== undefined) this.invalidateTicket(accountId)
+          /** 成功 ⇒ **清空**上次的失败诊断（写 `undefined` ⇒ 落盘时该键被丢弃）。 */
+          await this.recordRefreshOutcome(pool, accountId, undefined)
+        } else {
+          /**
+           * ★★★ **失败不再静默**（2026-12-01）。
+           *
+           * 记一条 warn 并把原因写进账号池，面板据此显示
+           * 「续期失败：<原因>，请重新登录」—— 而不是只显示「已过期」。
+           * ⚠️ **不翻 `refreshable`**：那个字段是凭据材料的镜像，
+           *   一次网络失败不该把账号固化成「不可续期」。
+           */
+          this.ctx.logger?.warn?.(
+            `[qwenworkintl] 账号 ${accountId ?? refName} 续期失败：${renewed.reason}`,
+          )
+          await this.recordRefreshOutcome(pool, accountId, renewed.reason)
         }
       }
       await syncAccountExpiry({
@@ -485,6 +568,35 @@ export class QwenworkIntlAuth extends Service {
         tag: '[qwenworkintl]',
       })
     })
+  }
+
+  /**
+   * ★★★ **把续期结果落成账号池上的诊断字段**（2026-12-01）。
+   *
+   * | 字段 | 写入时机 |
+   * |---|---|
+   * | `lastRefreshAt` | **每次真正尝试续期**（成功或失败）|
+   * | `lastRefreshError` | 仅失败时；成功时写 `undefined`（落盘时键被丢弃）|
+   *
+   * ⚠️ **不改 `refreshable`**：那是「凭据材料是否非空」的镜像（本仓铁律），
+   *   一次网络失败不该把账号固化成「不可续期」。
+   * ⚠️ 写盘失败静默：诊断字段不该成为续期本身的单点故障。
+   * ⚠️ `accountId` 缺失（按 ref 路径的老调用方）⇒ 无处记账，直接跳过。
+   */
+  private async recordRefreshOutcome(
+    pool: AccountPool | undefined,
+    accountId: string | undefined,
+    error: string | undefined,
+  ): Promise<void> {
+    if (pool === undefined || accountId === undefined) return
+    try {
+      await pool.updateAccount(accountId, {
+        lastRefreshAt: Date.now(),
+        ...error === undefined ? { lastRefreshError: undefined } : { lastRefreshError: error },
+      })
+    } catch {
+      /* 诊断字段写不进去不影响续期结论 */
+    }
   }
 
   /**

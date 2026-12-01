@@ -1713,6 +1713,20 @@ export function sanitizeAccounts(raw: unknown): ProviderAccountEntry[] {
         && candidate.policyBlockedMessage.trim().length > 0
         ? candidate.policyBlockedMessage.slice(0, 200)
         : undefined,
+      /**
+       * ★ 2026-12-01：**续期失败诊断**两个字段也过闸。
+       *
+       * ⚠️ 与 `policyBlockedMessage` 同款：**显式写键名并置于 `...candidate` 之后** ——
+       *   备份文件是用户可编辑输入，原样透传会让一条超长/非字符串的脏值
+       *   直达面板。
+       * ⚠️ 空串归一成 `undefined`：`JSON.stringify` 会丢弃该键 ⇒ 落盘形态与
+       *   「从未失败过」完全一致（不留 `lastRefreshError: ""` 噪音）。
+       */
+      lastRefreshError: typeof candidate.lastRefreshError === 'string'
+        && candidate.lastRefreshError.trim().length > 0
+        ? candidate.lastRefreshError.slice(0, 200)
+        : undefined,
+      lastRefreshAt: isValidResetAtMs(candidate.lastRefreshAt) ? candidate.lastRefreshAt : undefined,
       // ⚠️ 四个代理字段统一过闸（2026-10-25 审计 B2-1，见 `PROXY_FIELDS` 的注释）。
       // 与 `modelRateLimits` 同款：**显式写键名并置于展开之后**，否则
       // `candidate` 里的脏值会把清理结果整个覆盖回去（本文件第一版正是如此）。

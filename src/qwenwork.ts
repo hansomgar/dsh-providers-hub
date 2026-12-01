@@ -104,11 +104,37 @@ export function qwenworkCredentialExpiresAtMs(
   credential: QwenworkCredential | undefined,
 ): number | undefined {
   const raw = credential?.expires_at
-  if (raw === undefined || raw === null) return undefined
-  const parsed = typeof raw === 'number' ? raw : Number(String(raw).trim())
-  if (!Number.isFinite(parsed) || parsed <= 0) return undefined
-  // 秒级（10 位）与毫秒级（13 位）的分界取 1e12。
-  return parsed > 1e12 ? parsed : parsed * 1000
+  if (raw !== undefined && raw !== null) {
+    const parsed = typeof raw === 'number' ? raw : Number(String(raw).trim())
+    if (Number.isFinite(parsed) && parsed > 0) {
+      // 秒级（10 位）与毫秒级（13 位）的分界取 1e12。
+      return parsed > 1e12 ? parsed : parsed * 1000
+    }
+  }
+  /**
+   * ★★★ **JWT 兜底**（2026-12-01）。
+   *
+   * ## 为什么必须有
+   *
+   * 原实现只读 `credential.expires_at`。而 `isQwenworkExpired()` 对
+   * **读不到到期时刻**的凭据恒返回 `false`（= 未过期，见那里注释）⇒
+   * 一旦某次登录/导入写入的凭据**没有 `expires_at`**，这个账号就
+   * **永远不会被续期**（判据恒假），凭据一路放到 401 ——
+   * 正是用户报障「有些账号凭据失效了，它没有自动续期吗？」的一个成因。
+   *
+   * ## 为什么用 `access_token` 的 `exp`
+   *
+   * 它是上游自己签的**权威过期时刻**，不是本仓推算。
+   * ⚠️ 只有在「字段缺失/非法」时才走这条腿 —— 字段有值时仍以字段为准
+   * （字段可能是上游显式下发的、与 JWT 略有出入的刷新时刻）。
+   * ⚠️ 解不出 JWT（不是三段式 / base64 坏）⇒ 仍返回 `undefined`
+   * （照旧「读不到」，不编造）。
+   */
+  const jwt = decodeQwenworkJwt(credential?.access_token)
+  if (typeof jwt?.exp === 'number' && Number.isFinite(jwt.exp) && jwt.exp > 0) {
+    return jwt.exp * 1000
+  }
+  return undefined
 }
 
 /**

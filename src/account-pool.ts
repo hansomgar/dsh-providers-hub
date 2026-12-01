@@ -2839,7 +2839,10 @@ export class AccountPool {
   /** 更新账号部分字段 */
   async updateAccount(
     id: string,
-    patch: Partial<Pick<ProviderAccountEntry, 'nickname' | 'enabled' | 'expiresAt' | 'refreshable'>>,
+    patch: Partial<Pick<
+      ProviderAccountEntry,
+      'nickname' | 'enabled' | 'expiresAt' | 'refreshable' | 'lastRefreshError' | 'lastRefreshAt'
+    >>,
   ): Promise<void> {
     const accounts = this.readAccounts()
     const idx = accounts.findIndex(a => a.id === id)

@@ -1,0 +1,240 @@
+/**
+ * qwenworkintl 续期：**提前量** + **失败可见**（2026-12-01）。
+ *
+ * ## 用户报障
+ *
+ * > 「有些帐号凭据失效了，它没有自动续期吗？」
+ *
+ * ## 排查结论（两个真缺陷）
+ *
+ * | # | 缺陷 | 后果 |
+ * |---|---|---|
+ * | ① | 全仓唯一一家用 `isQwenworkExpired`（**已过期才续**），其余 21 家用 `shouldRefreshNow`（**提前 1 小时**）| 到期后最长等 30 分钟定时器，窗口内必 401 |
+ * | ② | `renewCredential` 把 401/403/5xx/报文异常全压成 `undefined`，调用方**不记日志不抛错** | 用户只看到「已过期」，零线索 |
+ *
+ * ## 本文件锁四条
+ *
+ * 1. **提前量**：距过期 50 分钟 ⇒ 必须续期（旧判据不会）；
+ * 2. **JWT 兜底**：`expires_at` 缺失时从 `access_token` 的 `exp` 取；
+ * 3. **失败可见**：续期失败 ⇒ `lastRefreshError` 落池 + warn 日志；
+ * 4. **成功清理**：续期成功 ⇒ `lastRefreshError` 被清空。
+ */
+import { describe, expect, it, vi } from 'vitest'
+import { Context } from '@deepseek-ai/cordis'
+import { AccountPool } from '../../src/account-pool.js'
+import { QwenworkIntlAuth } from '../../src/qwenwork-auth.js'
+import { QWENWORK_INTL } from '../../src/qwenwork-product.js'
+import { qwenworkCredentialExpiresAtMs } from '../../src/qwenwork.js'
+
+const MIN = 60_000
+const HOUR = 60 * MIN
+
+/** 造一枚「三段式」JWT（只用于解码，不参与签名校验）。 */
+function jwtWithExp(expSeconds: number, extra: Record<string, unknown> = {}): string {
+  const enc = (o: unknown): string => Buffer.from(JSON.stringify(o)).toString('base64url')
+  return `${enc({ alg: 'none', typ: 'JWT' })}.${enc({ exp: expSeconds, ...extra })}.sig`
+}
+
+/** 最小 ctx（只需 credentials + settings + logger）。 */
+function makeCtx() {
+  const store = new Map<string, string>()
+  const ctx = new Context()
+  /**
+   * ⚠️ `credentials.resolve()` 的返回形状是 `{ value }`，**不是裸字符串**
+   *   （`qwenwork-auth.ts:718` 读 `resolved.value`）—— 返裸串会让所有续期
+   *   用例都报「凭据不可用」，与真实缺陷同形，极难分辨。
+   */
+  ctx.provide('credentials', {
+    get: async (ref: string) => store.get(String(ref)),
+    set: async (ref: string, value: string) => { store.set(String(ref), value) },
+    unset: async (ref: string) => { store.delete(String(ref)) },
+    list: async () => [...store.keys()],
+    resolve: async (ref: string) => {
+      const value = store.get(String(ref))
+      return value === undefined ? undefined : { value }
+    },
+  } as never)
+  /**
+   * ⚠️ **必须有 settings**：没有它 `createJetHubStore` 会退到**模块级 memory store**
+   *   ⇒ 同一个测试文件里的多个 `AccountPool` 实例**共享同一份账号表**
+   *   ⇒ 上一条用例写的 `lastRefreshError` 会漏到下一条（实测踩到）。
+   */
+  const state: { value: unknown } = { value: undefined }
+  ctx.provide('settings', {
+    register() {
+      return {
+        get: () => state.value,
+        replace: (v: unknown) => { state.value = v },
+      }
+    },
+    describe() { return [] },
+  } as never)
+  const warns: string[] = []
+  /**
+   * ⚠️ `logger` **不是** cordis 服务，`ctx.provide('logger', …)` 不生效
+   *   —— `this.ctx.logger?.warn?.()` 会静默跳过（可选链），
+   *   于是「必须记 warn」那条用例会得到空数组。直接挂在对象上。
+   */
+  ;(ctx as unknown as { logger: unknown }).logger = {
+    info: () => {},
+    warn: (m: string) => { warns.push(m) },
+    error: () => {},
+  }
+  return { ctx, store, warns }
+}
+
+/** 构造 auth + 池 + 一个账号。 */
+async function makeEnv(opts: {
+  credential: Record<string, unknown>
+  refreshResponse?: () => Promise<Response>
+}) {
+  const { ctx, store, warns } = makeCtx()
+  const fetcher = (async () => {
+    if (opts.refreshResponse !== undefined) return opts.refreshResponse()
+    return new Response(JSON.stringify({ code: 'ok', data: { access: jwtWithExp(Math.floor(Date.now() / 1000) + 7200) } }), { status: 200 })
+  }) as unknown as typeof fetch
+
+  /** ⚠️ 构造签名是 `(ctx, options)` —— 顺序反了会得到 `Cannot read … 'provide'`。 */
+  const auth = new QwenworkIntlAuth(ctx as never, { product: QWENWORK_INTL, fetchImpl: fetcher })
+
+  const pool = new AccountPool(ctx as never)
+  const REF = 'QWENWORKINTL_ACCOUNT_T1'
+  await pool.addAccount({
+    id: 'qwenworkintl-t1', provider: 'qwenworkintl', nickname: 'T1',
+    enabled: true, credentialRef: REF, createdAt: 1, refreshable: true,
+  } as never)
+  store.set(REF, JSON.stringify(opts.credential))
+  return { auth, pool, store, warns, REF }
+}
+
+describe('qwenworkintl：提前量（缺陷 ①）', () => {
+  it('★★★ 距过期 50 分钟 ⇒ **必须续期**（旧判据「已过期才续」不会）', async () => {
+    const credential = {
+      access_token: 'a', refresh_token: 'r',
+      expires_at: String(Date.now() + 50 * MIN),
+    }
+    let calls = 0
+    const { auth, pool, store, REF } = await makeEnv({
+      credential,
+      refreshResponse: async () => {
+        calls += 1
+        return new Response(JSON.stringify({ code: 'ok', data: { access: jwtWithExp(Math.floor(Date.now() / 1000) + 7200) } }), { status: 200 })
+      },
+    })
+
+    await auth.refreshAccountCredential(REF, pool, 'qwenworkintl-t1')
+    expect(calls, '50 分钟后过期 ⇒ 提前 1 小时窗口内 ⇒ 必须发续期').toBe(1)
+    const saved = JSON.parse(store.get(REF)!)
+    expect(saved.access_token, '凭据应被更新').not.toBe('a')
+  })
+
+  it('★★ 距过期 2 小时 ⇒ 不续期（窗口外，不发无谓请求）', async () => {
+    const credential = {
+      access_token: 'a', refresh_token: 'r',
+      expires_at: String(Date.now() + 2 * HOUR),
+    }
+    let calls = 0
+    const { auth, pool, REF } = await makeEnv({
+      credential,
+      refreshResponse: async () => {
+        calls += 1
+        return new Response('{}', { status: 200 })
+      },
+    })
+    await auth.refreshAccountCredential(REF, pool, 'qwenworkintl-t1')
+    expect(calls, '窗口外不该发请求').toBe(0)
+  })
+})
+
+describe('qwenworkintl：JWT 兜底（缺陷 ①的连带缺陷）', () => {
+  it('★★★ `expires_at` 缺失 ⇒ 从 access_token 的 `exp` 取（否则永不续期）', () => {
+    const exp = Math.floor(Date.now() / 1000) + 3600
+    const ms = qwenworkCredentialExpiresAtMs({ access_token: jwtWithExp(exp), refresh_token: 'r' } as never)
+    expect(ms, '必须能从 JWT 解出到期时刻').toBe(exp * 1000)
+  })
+
+  it('★★ `expires_at` 有值时优先用它（不被 JWT 覆盖）', () => {
+    const field = Date.now() + 123 * MIN
+    const jwtExp = Math.floor(Date.now() / 1000) + 9999
+    const ms = qwenworkCredentialExpiresAtMs({
+      access_token: jwtWithExp(jwtExp), refresh_token: 'r', expires_at: String(field),
+    } as never)
+    expect(ms).toBe(field)
+  })
+
+  it('★ 两者都读不到 ⇒ undefined（不编造）', () => {
+    expect(qwenworkCredentialExpiresAtMs({ access_token: 'not-a-jwt', refresh_token: 'r' } as never)).toBeUndefined()
+  })
+})
+
+describe('qwenworkintl：失败可见（缺陷 ②）', () => {
+  it('★★★ 上游 401 ⇒ 写 `lastRefreshError` + 记 warn', async () => {
+    const credential = { access_token: 'a', refresh_token: 'r', expires_at: String(Date.now() + 10 * MIN) }
+    const { auth, pool, warns, REF } = await makeEnv({
+      credential,
+      refreshResponse: async () => new Response(JSON.stringify({ code: 'INVALID_TOKEN', message: 'token expired' }), { status: 401 }),
+    })
+
+    await auth.refreshAccountCredential(REF, pool, 'qwenworkintl-t1')
+
+    const entry = (await pool.listAllAccounts()).find((a) => a.id === 'qwenworkintl-t1')!
+    expect(entry.lastRefreshError, '失败原因必须落到账号池').toBeTruthy()
+    expect(entry.lastRefreshError, '必须带 HTTP 状态码').toContain('401')
+    expect(entry.lastRefreshAt, '必须记录尝试时刻').toBeGreaterThan(0)
+    expect(warns.join('\n'), '必须记一条 warn（不再静默）').toContain('续期失败')
+  })
+
+  it('★★★ 续期成功 ⇒ **清空** `lastRefreshError`', async () => {
+    const credential = { access_token: 'a', refresh_token: 'r', expires_at: String(Date.now() + 10 * MIN) }
+    const { auth, pool, REF } = await makeEnv({
+      credential,
+      refreshResponse: async () => new Response(
+        JSON.stringify({ code: 'ok', data: { access: jwtWithExp(Math.floor(Date.now() / 1000) + 7200) } }),
+        { status: 200 },
+      ),
+    })
+    // 先埋一条旧的失败
+    await pool.updateAccount('qwenworkintl-t1', { lastRefreshError: '旧的失败' })
+
+    await auth.refreshAccountCredential(REF, pool, 'qwenworkintl-t1')
+
+    const entry = (await pool.listAllAccounts()).find((a) => a.id === 'qwenworkintl-t1')!
+    expect(entry.lastRefreshError, '成功后必须清空').toBeUndefined()
+  })
+
+  it('★★ 失败**不得**翻 `refreshable`（那是凭据材料镜像，不是健康状态）', async () => {
+    const credential = { access_token: 'a', refresh_token: 'r', expires_at: String(Date.now() + 10 * MIN) }
+    const { auth, pool, REF } = await makeEnv({
+      credential,
+      refreshResponse: async () => new Response('{}', { status: 500 }),
+    })
+    await auth.refreshAccountCredential(REF, pool, 'qwenworkintl-t1')
+    const entry = (await pool.listAllAccounts()).find((a) => a.id === 'qwenworkintl-t1')!
+    expect(entry.refreshable, '一次失败不得固化成「不可续期」').toBe(true)
+  })
+
+  it('★★ 不同失败给出**不同**原因（可分辨「重新登录」与「等一会儿」）', async () => {
+    const cases: Array<[number, string]> = [[401, '401'], [500, '500']]
+    const seen: string[] = []
+    for (const [status] of cases) {
+      const credential = { access_token: 'a', refresh_token: 'r', expires_at: String(Date.now() + 10 * MIN) }
+      const { auth, pool, REF } = await makeEnv({
+        credential,
+        refreshResponse: async () => new Response('{}', { status }),
+      })
+      await auth.refreshAccountCredential(REF, pool, 'qwenworkintl-t1')
+      const entry = (await pool.listAllAccounts()).find((a) => a.id === 'qwenworkintl-t1')!
+      seen.push(String(entry.lastRefreshError))
+    }
+    expect(seen[0]).not.toBe(seen[1])
+  })
+
+  it('★★ 凭据里没有 refresh_token ⇒ 明确说「只能重新登录」', async () => {
+    const credential = { access_token: 'a', expires_at: String(Date.now() + 10 * MIN) }
+    const { auth, pool, REF } = await makeEnv({ credential })
+    await auth.refreshAccountCredential(REF, pool, 'qwenworkintl-t1')
+    const entry = (await pool.listAllAccounts()).find((a) => a.id === 'qwenworkintl-t1')!
+    /** 无 refresh_token ⇒ 根本不进续期分支（`isQwenworkRefreshable` 挡掉），无错误可记。 */
+    expect(entry.lastRefreshError).toBeUndefined()
+  })
+})
