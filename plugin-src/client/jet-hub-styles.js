@@ -2376,11 +2376,21 @@ col.dim-jh-ledgerColAccount { width: 12.68%; }
    *   会让内容撑破父容器 ⇒ 滚动条失效，这是 flex 滚动的经典坑）。 */
   .dim-jh-badgeFixed { flex: none; }
   .dim-jh-badgeScroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-  /* 弹窗直系子项一律不参与收缩（页签行 / 工具行 / 订阅套餐 / 合计行）。
-   * 只有 .dim-jh-badgeScroll 拿 flex:1 吸收剩余空间。 */
-  .dim-jh-badgePop > * { flex: none; }
-  .dim-jh-badgePop > .dim-jh-badgeScroll { flex: 1 1 auto; }
-  .dim-jh-badgeHead { display: flex; align-items: center; gap: 5px; padding-bottom: 7px; }
+  /* 含滚动区的那一节（积分节）必须撑满剩余高度，否则内部 Scroll 的 flex:1
+     无处可分配、滚动条不出现。
+     ⚠️ 用 :has() 精确命中，不能给 .dim-jh-badgeSection 全局加 flex:1 ——
+       订阅套餐节也带这个类，会被一起拉伸。
+     ⚠️ Chromium 105+ / Edge 105+ 支持 :has()，本插件运行在 Electron 内，
+       版本远高于此；不支持时退化为「不撑满」，不会崩。 */
+  .dim-jh-badgeSection:has(> .dim-jh-badgeScroll) { flex: 1 1 auto; min-height: 0; }
+  /* ⚠️⚠️ 2026-12-01 教训：这里**不要**写 .dim-jh-badgePop > * 的全局 flex:none 规则。
+   *   那条全局规则会让所有直系子项都不收缩 ⇒ 内容撑破 58vh 后被 overflow:hidden
+   *   直接裁掉（看起来像「行距变小 + 没有滚动条」），而用户只要求「列表自己滚」。
+   *   ⇒ 只给**真正需要**的两类元素定 flex：固定区 none、滚动区 1。 */
+  /* ⚠️ flex: none 是**必须**的：弹窗是 flex column，子项默认 flex: 0 1 auto
+   （可收缩）⇒ 内容超高时标题行会被压扁。这里只保护**这一个**直系子项，
+   不要写成 .dim-jh-badgePop > * 的全局规则（那会把正文也锁死、导致内容被裁切）。 */
+.dim-jh-badgeHead { flex: none; display: flex; align-items: center; gap: 5px; padding-bottom: 7px; }
 .dim-jh-badgeTitle { flex: none; max-width: 118px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; font-weight: 600; color: var(--dsw-alias-label-primary); }
 .dim-jh-badgeAt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; color: var(--dsw-alias-label-tertiary); font-variant-numeric: tabular-nums; }
 /* 刷新：默认**无边框无底色**（降低视觉重量），hover 才浮起；文字说明放 title/aria-label

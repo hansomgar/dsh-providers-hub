@@ -179,3 +179,42 @@ describe('★ 弹窗只在账号列表滚动（2026-12-01 用户要求）', () =
       '★★★ 不得用 getBoundingClientRect().height —— flex 布局下它是被约束值',
     ).not.toContain('getBoundingClientRect().height')
   })
+
+  it('★★★ 不得写全局直系子项 flex 规则（会把内容裁掉而非滚动）', () => {
+    /**
+     * ⚠️⚠️ 2026-12-01 真实报障（用户）：
+     *
+     * > 「你是不是改了帐号间的间隔或者文字大小了，怎么不出现下拉条了？」
+     *
+     * 根因：我写了 `.dim-jh-badgePop > * { flex: none }` 这条**全局**规则
+     * ⇒ 所有直系子项都不收缩 ⇒ 内容撑破 58vh 后被 overflow:hidden
+     *   **直接裁掉**（看起来像行距变小 + 没有滚动条），而不是产生滚动。
+     *
+     * ⇒ 只给**真正需要**的元素定 flex：
+     *   - `.dim-jh-badgeHead` → flex: none（保护标题行）
+     *   - `.dim-jh-badgeScroll` → flex: 1（吸收剩余）
+     *   - `.dim-jh-badgeFixed` → flex: none（固定区）
+     * 绝不能写成 `.dim-jh-badgePop > *`。
+     */
+    const styles = read('jet-hub-styles.js')
+    expect(
+      styles,
+      '★★★ 不得有 .dim-jh-badgePop > * 的全局 flex 规则（内容会被裁切而非滚动）',
+    ).not.toMatch(/\.dim-jh-badgePop\s*>\s*\*\s*\{/)
+  })
+
+  it('★★★ 账号行样式不得被滚动改造波及（字号 / 行高）', () => {
+    /**
+     * 用户明确要求：「你不要改我帐号列表的间隔文字等样式呀」。
+     *
+     * 账号行的 `font-size: 12px` / `line-height: 20px` 是 2026-11-18
+     * 用户亲自定的（「字号再大一号」），滚动改造**不得**动它。
+     */
+    const styles = read('jet-hub-styles.js')
+    const m = /\.dim-jh-badgeRow\.dim-jh-badgeRowInline \{([^}]*)\}/.exec(styles)
+    expect(m, '必须存在 RowInline 规则').not.toBeNull()
+    const body = m![1]!.replace(/\/\*[\s\S]*?\*\//g, '')
+    expect(body, '★★★ 字号必须是 12px（用户 2026-11-18 定的）').toMatch(/font-size:\s*12px/)
+    expect(body, '★★★ 行高必须是 20px').toMatch(/line-height:\s*20px/)
+    expect(body, '★★ 必须仍是 display:block（flex 会拆行）').toMatch(/display:\s*block/)
+  })
