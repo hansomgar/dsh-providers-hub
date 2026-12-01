@@ -491,15 +491,19 @@ describe('用量徽标：槽位接线', () => {
       const body = rule[1].replace(/\/\*[\s\S]*?\*\//g, '')
       expect(body, '面板不得用 display: contents（minHeight 会失效）').not.toMatch(/display:\s*contents/)
       /**
-       * ★★★ 2026-12-01 用户要求「弹窗不整体滚，只让账号列表滚」⇒ 面板改为
-       * flex column（内部的 .dim-jh-badgeScroll 才能用 flex:1 吸收剩余高度）。
-       * ⚠️ 原断言是 display:block —— 它锁的是旧取向，已随需求更新。
-       * 仍然成立的部分：**不得**用 display:contents（minHeight 会失效）。
+       * ★★★ 2026-12-01 定稿：面板**恢复 display: block**。
+       *
+       * ⚠️⚠️ 我一度改成 flex column + flex:1 + min-height:0，被用户实测否决：
+       * > 「怎么不出现下拉条了？」
+       * 面板被压到极矮 ⇒ 工具栏的 .dim-jh-badgeRotation（flex-wrap:wrap）
+       * 换行、下拉框塌成空。
+       *
+       * ⇒ 面板保持 block（内容自然高度），限高只发生在滚动区自己身上。
        */
-      expect(body, '面板必须是 flex column（滚动区才能吸收剩余高度）')
-        .toMatch(/display:\s*flex/)
-      expect(body, '面板必须是纵向 flex').toMatch(/flex-direction:\s*column/)
-      expect(body, '★ min-height:0 是 flex 滚动的前提').toMatch(/min-height:\s*0/)
+      expect(body, '★★★ 面板必须是 block（flex:1 会压塌工具栏）')
+        .toMatch(/display:\s*block/)
+      expect(body, '★★★ 面板不得 flex:1（会被压到极矮）').not.toMatch(/flex:\s*1/)
+      expect(body, '★★★ 面板不得 min-height:0').not.toMatch(/min-height:\s*0/)
     })
 
     it('页签控件使用 C 分段外框（border + overflow hidden + 圆角）', () => {
@@ -1269,7 +1273,7 @@ describe('用量徽标：弹窗的紧凑布局（信息一项不少）', () => {
       "transform: 'translateX(-50%)'",
       "bottom: 'calc(100% + 8px)'",
       "maxHeight: '58vh'",
-      "overflow: 'hidden'",
+      "overflowY: 'auto'",
       'zIndex: 40',
     ]) {
       expect(inline, `内联定位缺 ${decl}`).toContain(decl)
@@ -1381,11 +1385,12 @@ describe('用量徽标：弹窗的紧凑布局（信息一项不少）', () => {
     expect(css).toMatch(/max-width: min\(535px, 92vw\)/)
     expect(css).toMatch(/max-height: 58vh/)
     /**
-     * ★★★ 2026-12-01 用户要求：弹窗**不整体滚**，只让账号列表滚。
-     * 原断言是 overflow-y:auto（那正是「整个弹窗滚」的根因），已随需求更新。
+     * ★★★ 2026-12-01 定稿：弹窗**保持 overflow-y: auto 作兜底**。
+     * ⚠️ hidden 是「裁切」不是「不滚动」（用户报障实测）。真正只滚列表
+     * 靠 .dim-jh-badgeScroll 的 max-height。
      */
-    expect(css, '弹窗本体必须 overflow: hidden（不得整体滚）').toMatch(/overflow:\s*hidden/)
-    expect(css, '弹窗本体不得有 overflow-y: auto').not.toMatch(/overflow-y:\s*auto/)
+    expect(css, '弹窗必须有 max-height 兜底').toMatch(/max-height: 58vh/)
+    expect(css, '★★ 弹窗不得 overflow: hidden').not.toMatch(/overflow:\s*hidden/)
     expect(css).toMatch(/z-index: 40/)
   })
 

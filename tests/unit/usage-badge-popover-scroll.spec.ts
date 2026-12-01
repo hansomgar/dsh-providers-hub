@@ -43,11 +43,21 @@ describe('★ 弹窗只在账号列表滚动（2026-12-01 用户要求）', () =
     expect(m, '必须存在 .dim-jh-badgePop 规则').not.toBeNull()
     const body = m![1]!
 
-    expect(body, '★★★ 弹窗本体必须 overflow: hidden').toContain('overflow: hidden')
+    /**
+     * ★★★ 2026-12-01 定稿：**弹窗保持 overflow-y: auto 作兜底**。
+     *
+     * ⚠️⚠️ 我一度改成 overflow: hidden，被用户实测否决：
+     * > 「怎么不出现下拉条了？」
+     * hidden **不是**「不滚动」，而是「裁掉」—— 超出部分直接消失，
+     * 还会连带压扁内部 flex 布局（工具栏下拉框被压塌）。
+     *
+     * ⇒ 真正「只滚列表」靠的是 .dim-jh-badgeScroll 自己 max-height 限高。
+     */
+    expect(body, '★★★ 弹窗必须有 max-height 兜底').toContain('max-height: 58vh')
     expect(
       body,
-      '★★★ 弹窗本体不得有 overflow-y: auto —— 那正是「整个弹窗滚」的根因',
-    ).not.toMatch(/overflow-y:\s*auto/)
+      '★★★ 弹窗不得 overflow: hidden —— 那是「裁切」不是「不滚动」',
+    ).not.toMatch(/overflow:\s*hidden/)
   })
 
   it('★★★ 两个内联样式（宽屏锚定 / 窄屏 portal）同样不得整体滚', () => {
@@ -57,21 +67,20 @@ describe('★ 弹窗只在账号列表滚动（2026-12-01 用户要求）', () =
     const anchorAt = src.indexOf('const POPOVER_ANCHOR_STYLE')
     expect(anchorAt, '必须存在 POPOVER_ANCHOR_STYLE').toBeGreaterThan(0)
     const anchorBody = src.slice(anchorAt, anchorAt + 1400)
-    expect(anchorBody, '★★ 宽屏内联样式必须 overflow: hidden').toContain("overflow: 'hidden'")
-    expect(
-      anchorBody.slice(0, anchorBody.indexOf('});')),
-      '★★ 宽屏内联样式不得有 overflowY auto',
-    ).not.toContain("overflowY: 'auto'")
+    /**
+     * ★★★ 与样式表一致：**保持 overflowY: 'auto' 作兜底**（不裁切）。
+     * 「只滚列表」由 .dim-jh-badgeScroll 的 max-height 实现。
+     */
+    expect(anchorBody, '★★ 宽屏内联必须 overflowY: auto（兜底）').toContain("overflowY: 'auto'")
+    expect(anchorBody, '★★ 宽屏内联不得 overflow: hidden').not.toContain("overflow: 'hidden'")
 
     /** ② NARROW_POPOVER_STYLE */
     const narrowAt = src.indexOf('const NARROW_POPOVER_STYLE')
     expect(narrowAt, '必须存在 NARROW_POPOVER_STYLE').toBeGreaterThan(0)
     const narrowBody = src.slice(narrowAt, narrowAt + 1400)
-    expect(narrowBody, '★★ 窄屏内联样式必须 overflow: hidden').toContain("overflow: 'hidden'")
-    expect(
-      narrowBody.slice(0, narrowBody.indexOf('});')),
-      '★★ 窄屏内联样式不得有 overflowY auto',
-    ).not.toContain("overflowY: 'auto'")
+    /** ★★★ 同宽屏：保持 overflowY: 'auto' 兜底，不裁切。 */
+    expect(narrowBody, '★★ 窄屏内联必须 overflowY: auto（兜底）').toContain("overflowY: 'auto'")
+    expect(narrowBody, '★★ 窄屏内联不得 overflow: hidden').not.toContain("overflow: 'hidden'")
   })
 
   it('★★★ 滚动区必须用 flex 吸收剩余空间（min-height:0 不可省）', () => {
@@ -82,11 +91,13 @@ describe('★ 弹窗只在账号列表滚动（2026-12-01 用户要求）', () =
 
     expect(body, '★★ 必须可滚').toMatch(/overflow-y:\s*auto/)
     /**
-     * ⚠️ `min-height: 0` 是 flex 子项能真正收缩的前提。
-     *   默认 `min-height: auto` 会让内容撑破父容器 ⇒ 滚动条失效。
+     * ★★★ 2026-12-01 定稿：滚动区**自己 max-height 限高**。
+     *
+     * ⚠️⚠️ 不能用 flex:1 让父级分配高度 —— 那要求祖先链全是可收缩 flex 容器，
+     * 而一旦让 TabPanel 可收缩，工具栏里的下拉框就被压塌（用户报障）。
      */
-    expect(body, '★★★ min-height: 0 是 flex 滚动的前提，不可省').toMatch(/min-height:\s*0/)
-    expect(body, '★★ 必须能吸收剩余空间').toMatch(/flex:\s*1/)
+    expect(body, '★★★ 必须自己限高（max-height）').toMatch(/max-height:/)
+    expect(body, '★★ 不得依赖 flex:1 分配高度').not.toMatch(/flex:\s*1/)
   })
 
   it('★★★ 账号行必须在滚动容器内，不得散在弹窗直系', () => {
@@ -197,8 +208,10 @@ describe('★ 弹窗只在账号列表滚动（2026-12-01 用户要求）', () =
      * 绝不能写成 `.dim-jh-badgePop > *`。
      */
     const styles = read('jet-hub-styles.js')
+    /** ⚠️ 必须先剥注释：注释里就有那条规则的反例说明，不剥会假红。 */
+    const code = styles.replace(/\/\*[\s\S]*?\*\//g, '')
     expect(
-      styles,
+      code,
       '★★★ 不得有 .dim-jh-badgePop > * 的全局 flex 规则（内容会被裁切而非滚动）',
     ).not.toMatch(/\.dim-jh-badgePop\s*>\s*\*\s*\{/)
   })

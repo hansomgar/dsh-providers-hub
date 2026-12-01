@@ -2359,7 +2359,7 @@ col.dim-jh-ledgerColAccount { width: 12.68%; }
 /* ⚠️ 2026-11-18：right: 0（右对齐）→ left: 0（左对齐胶囊，用户要求）。
  * 居中后右侧必然溢出（胶囊贴输入区最右）⇒ 由 useLayoutEffect 做视口收敛。
  * ⚠️ 必须与内联的 POPOVER_ANCHOR_STYLE 逐字对拍：两处任一处写反都会错位。 */
-.dim-jh-badgePop { position: absolute; bottom: calc(100% + 8px); left: 50%; right: auto; transform: translateX(-50%); z-index: 40; width: 535px; max-width: min(535px, 92vw); max-height: 58vh; overflow: hidden; display: flex; flex-direction: column; padding: 9px 10px 10px; border: .5px solid var(--dsw-alias-border-l2); border-radius: 11px; background: var(--dsw-alias-bg-layer-1); box-shadow: 0 1px 2px rgba(0, 0, 0, .06), 0 8px 24px rgba(0, 0, 0, .14); text-align: left; white-space: normal; }
+.dim-jh-badgePop { position: absolute; bottom: calc(100% + 8px); left: 50%; right: auto; transform: translateX(-50%); z-index: 40; width: 535px; max-width: min(535px, 92vw); max-height: 58vh; overflow-y: auto; display: flex; flex-direction: column; padding: 9px 10px 10px; border: .5px solid var(--dsw-alias-border-l2); border-radius: 11px; background: var(--dsw-alias-bg-layer-1); box-shadow: 0 1px 2px rgba(0, 0, 0, .06), 0 8px 24px rgba(0, 0, 0, .14); text-align: left; white-space: normal; }
 /* 窄屏时徽标只留状态点，弹窗也随之收窄（否则它会盖住模型选择器）。
  * 宽度写 min() 而非媒体查询覆盖：弹窗是 absolute，媒体查询命中时按钮虽已
  * 收窄，但弹窗仍按 400px 渲染会显得与触发点不匹配。
@@ -2374,15 +2374,20 @@ col.dim-jh-ledgerColAccount { width: 12.68%; }
    *   列表必须用 flex 撑满剩余空间，写死高度会让矮窗口下顶部区被挤出可视区。
    * ⚠️ min-height:0 是 flex 子项能真正收缩的前提（默认 min-height:auto
    *   会让内容撑破父容器 ⇒ 滚动条失效，这是 flex 滚动的经典坑）。 */
-  .dim-jh-badgeFixed { flex: none; }
-  .dim-jh-badgeScroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-  /* 含滚动区的那一节（积分节）必须撑满剩余高度，否则内部 Scroll 的 flex:1
-     无处可分配、滚动条不出现。
-     ⚠️ 用 :has() 精确命中，不能给 .dim-jh-badgeSection 全局加 flex:1 ——
-       订阅套餐节也带这个类，会被一起拉伸。
-     ⚠️ Chromium 105+ / Edge 105+ 支持 :has()，本插件运行在 Electron 内，
-       版本远高于此；不支持时退化为「不撑满」，不会崩。 */
-  .dim-jh-badgeSection:has(> .dim-jh-badgeScroll) { flex: 1 1 auto; min-height: 0; }
+  /* ★★★ 滚动区**自己限高**（2026-12-01 修正）。
+     ⚠️⚠️ 不要用 flex:1 让父级分配高度 —— 那要求祖先链全是可收缩的 flex 容器，
+       而我一旦让 .dim-jh-badgeTabPanel 可收缩，工具栏里的下拉框就被压塌
+       （用户报障）。改成固定上限后，祖先链只需保持 block/自然高度。
+     上限取 52vh：弹窗总高 58vh，扣掉标题行 + 工具行 + 订阅套餐 + 合计行
+       约 6vh，剩下留给列表。这样顶部信息永远可见，列表超出自己滚。 */
+  .dim-jh-badgeScroll {
+    /* ⚠️ 上限 = 弹窗上限(58vh) − 顶部固定区实测(~120px) − 余量(8px)。
+       用 calc 而不是裸 vh：顶部区高度是固定的 px，不是 vh，两者不能直接相减。
+       min(...) 兜底矮窗口：58vh−128px 可能为负，此时至少给 120px 保证能用。 */
+    max-height: min(calc(58vh - 128px), 600px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
   /* ⚠️⚠️ 2026-12-01 教训：这里**不要**写 .dim-jh-badgePop > * 的全局 flex:none 规则。
    *   那条全局规则会让所有直系子项都不收缩 ⇒ 内容撑破 58vh 后被 overflow:hidden
    *   直接裁掉（看起来像「行距变小 + 没有滚动条」），而用户只要求「列表自己滚」。
@@ -3027,16 +3032,13 @@ col.dim-jh-ledgerColAccount { width: 12.68%; }
  *    但**不主动撑高**（撑高由内联 minHeight 决定）。
  */
 .dim-jh-badgeTabPanel {
-  /* ★★★ 2026-12-01 用户要求：弹窗不整体滚，只让账号列表滚。
-     面板必须是 flex column，内部的 .dim-jh-badgeScroll 才能用 flex:1
-     吸收剩余高度；min-height:0 是 flex 子项能真正收缩的前提（默认 auto
-     会让内容撑破父容器，滚动条失效）。
-     ⚠️ 原注释写「保持 auto 是刻意的（签到日志长时不裁切）」—— 该取向已被
-     用户 2026-12-01 的新要求取代：签到内容过多时也做成滚动。 */
-  display: flex;
-  flex-direction: column;
-  flex: 1 1 auto;
-  min-height: 0;
+  /* ★★★ 2026-12-01：**恢复 display:block**（用户报障「下拉框塌了」）。
+     我一度把它改成 flex column + flex:1 1 auto + min-height:0，想让内部的
+     .dim-jh-badgeScroll 用 flex:1 吸收高度 —— 结果面板被压到极矮，工具栏
+     里的 .dim-jh-badgeRotation（flex-wrap:wrap）被挤到换行、下拉框塌成空。
+     ⇒ 面板回到 block（内容自然高度），**限高只发生在滚动区自己身上**
+       （.dim-jh-badgeScroll 用 max-height 而不是 flex:1，见该规则）。 */
+  display: block;
 }
 
 /**

@@ -142,19 +142,16 @@ const POPOVER_ANCHOR_STYLE = Object.freeze({
   bottom: 'calc(100% + 8px)',
   maxHeight: '58vh',
   /**
-   * ★★★ 2026-12-01 用户要求：**弹窗不整体滚，只让账号列表滚**。
+   * ★★★ 2026-12-01 用户要求：**只在账号列表滚，弹窗不整体滚**。
    *
-   * > 「帐号很多时，出现了下拉条，但是下拉到底部后，弹窗顶部的信息看不到，
-   * >   所以我要你把弹窗改成当帐号多需要下拉条时，只在帐号列表出现下拉条即可，
-   * >   不用整个弹窗都滚动」
-   *
-   * ⇒ `overflow: hidden` + flex 列布局；可滚的是内部的
-   *   `.dim-jh-badgeScroll`（见样式表同名规则）。
-   *
-   * ⚠️ 与样式表 `.dim-jh-badgePop` 的 `overflow: hidden` **必须一致**：
-   *   宽屏走 CSS 类、这里走内联样式，是同一语义的两条运行路径。
+   * ⚠️ 实现方式是**让 .dim-jh-badgeScroll 自己限高**
+   *   （max-height: calc(58vh - 128px)），而不是靠弹窗 overflow:hidden。
+   *   我一度用 hidden，结果内容被**裁切**而不是滚动（用户报障
+   *   「下拉框塌了」）—— 裁切会连带压扁内部 flex 布局。
+   * ⇒ 这里保持 auto 作兜底：正常情况滚动区先撑满，弹窗不会溢出。
+   * ⚠️ 与样式表 .dim-jh-badgePop 必须一致（两条运行路径）。
    */
-  overflow: 'hidden',
+  overflowY: 'auto',
   display: 'flex',
   flexDirection: 'column',
   zIndex: 40,
@@ -238,16 +235,14 @@ const NARROW_POPOVER_STYLE = Object.freeze({
   maxWidth: 'none',
   maxHeight: 'max(120px, calc(100dvh - 160px))',
   /**
-   * ★★★ 2026-12-01 用户要求：**弹窗不整体滚，只让账号列表滚**。
+   * ★★★ 2026-12-01：与宽屏一致 —— **保持 auto 作兜底**。
    *
-   * 这里从 `auto` 改成 `hidden`，与宽屏样式表 `.dim-jh-badgePop` 的
-   * `overflow: hidden` **必须一致**（两处是同一条规则的两种运行路径：
-   * 宽屏走 CSS 类、窄屏走内联样式）。
-   *
-   * ⚠️ 只改一处会让「窄屏仍然整体滚」—— 这正是本仓反复记录的
-   *   「同一语义两处实现」形态，故必须同改。
+   * 真正「只滚列表」靠的是 .dim-jh-badgeScroll 自己限高
+   * （max-height: calc(58vh - 128px)）。
+   * ⚠️ 我曾把这里改成 hidden，导致内容被裁切 + 内部 flex 被压扁
+   *   （用户报障「下拉框塌了」）。hidden 不是「不滚动」，是「裁掉」。
    */
-  overflow: 'hidden',
+  overflowY: 'auto',
   display: 'flex',
   flexDirection: 'column',
   zIndex: 1200,
