@@ -978,8 +978,24 @@ function UsageBadgeActive(props) {
     if (activeTab !== 'credits') return;
     const node = creditsPanelRef.current;
     if (node === null) return;
-    // `getBoundingClientRect` 含 padding/border（与弹窗的盒模型一致）
-    const height = Math.round(node.getBoundingClientRect().height);
+    /**
+     * ⚠️⚠️ **必须量「内容自然高度」，不能量被 flex 约束后的盒子高度**
+     *   （2026-12-01 改成 flex 滚动布局时发现的连带缺陷）。
+     *
+     * 改前：面板是 `display: block`、弹窗整体 `overflow-y: auto`
+     *   ⇒ `getBoundingClientRect().height` 就是**内容高度**（被撑到自然值）。
+     *
+     * 改后：面板 `flex: 1 1 auto; min-height: 0`、弹窗 `overflow: hidden`
+     *   ⇒ 面板高度被**弹窗高度约束**（≈58vh），不再是内容高度。
+     *
+     * 后果：`minHeight` 会退化成「当前可视高度」，切到签到页时
+     *   那个「撑到不矮于积分页」的效果**静默失效**（变成「不矮于当前视口」）。
+     *
+     * ⇒ 用 `scrollHeight`（内容总高，不受父容器约束）取自然高度。
+     *   ⚠️ 面板自身**没有** overflow，`scrollHeight` 仍返回内容高度；
+     *   若将来给面板加了 overflow，这里要改成量内部滚动区。
+     */
+    const height = Math.round(node.scrollHeight);
     if (height > 0) creditsPaneHeightRef.current = height;
   });
   /** 供定时器与按钮调用的「读一次」入口（每次渲染替换，避免闭包过期）。 */

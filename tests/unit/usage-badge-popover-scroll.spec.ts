@@ -152,3 +152,30 @@ describe('★ 弹窗只在账号列表滚动（2026-12-01 用户要求）', () =
     expect(seg, '★★ 固定区不得含账号行').not.toContain('shown.map(')
   })
 })
+
+  it('★★★ 高度测量必须用 scrollHeight（flex 布局下 rect.height 是被约束值）', () => {
+    /**
+     * ⚠️⚠️ 这是改成 flex 滚动布局时**连带发现的真缺陷**：
+     *
+     * - 改前：面板 `display:block` + 弹窗 `overflow-y:auto`
+     *   ⇒ `getBoundingClientRect().height` = 内容自然高度；
+     * - 改后：面板 `flex:1 1 auto; min-height:0` + 弹窗 `overflow:hidden`
+     *   ⇒ rect.height 被弹窗高度**约束**（≈58vh），不再是内容高度。
+     *
+     * 后果：签到页那句「不矮于积分页」的 minHeight **静默失效**
+     *（退化成「不矮于当前视口」）。
+     *
+     * ⇒ 必须用 `scrollHeight` 取内容总高。
+     */
+    const src = read('usage-badge.js')
+    const at = src.indexOf('creditsPaneHeightRef.current = height')
+    expect(at, '必须存在高度测量写入点').toBeGreaterThan(0)
+
+    /** 往回取测量表达式。 */
+    const seg = src.slice(Math.max(0, at - 400), at)
+    expect(seg, '★★★ 必须用 scrollHeight 量内容自然高度').toContain('scrollHeight')
+    expect(
+      seg,
+      '★★★ 不得用 getBoundingClientRect().height —— flex 布局下它是被约束值',
+    ).not.toContain('getBoundingClientRect().height')
+  })
