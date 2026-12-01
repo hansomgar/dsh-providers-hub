@@ -25,6 +25,7 @@ import { AccountPool } from '../../src/account-pool.js'
 import { QwenworkIntlAuth } from '../../src/qwenwork-auth.js'
 import { QWENWORK_INTL } from '../../src/qwenwork-product.js'
 import { qwenworkCredentialExpiresAtMs } from '../../src/qwenwork.js'
+import { shouldRefreshNow } from '../../src/expiry-sync.js'
 
 const MIN = 60_000
 const HOUR = 60 * MIN
@@ -108,10 +109,10 @@ async function makeEnv(opts: {
 }
 
 describe('qwenworkintl：提前量（缺陷 ①）', () => {
-  it('★★★ 距过期 50 分钟 ⇒ **必须续期**（旧判据「已过期才续」不会）', async () => {
+  it('★★★ 距过期 1.5 天 ⇒ **必须续期**（提前量已改为 2 天）', async () => {
     const credential = {
       access_token: 'a', refresh_token: 'r',
-      expires_at: String(Date.now() + 50 * MIN),
+      expires_at: String(Date.now() + 36 * HOUR),
     }
     let calls = 0
     const { auth, pool, store, REF } = await makeEnv({
@@ -123,15 +124,15 @@ describe('qwenworkintl：提前量（缺陷 ①）', () => {
     })
 
     await auth.refreshAccountCredential(REF, pool, 'qwenworkintl-t1')
-    expect(calls, '50 分钟后过期 ⇒ 提前 1 小时窗口内 ⇒ 必须发续期').toBe(1)
+    expect(calls, '1.5 天后过期 ⇒ 在 2 天窗口内 ⇒ 必须发续期').toBe(1)
     const saved = JSON.parse(store.get(REF)!)
     expect(saved.access_token, '凭据应被更新').not.toBe('a')
   })
 
-  it('★★ 距过期 2 小时 ⇒ 不续期（窗口外，不发无谓请求）', async () => {
+  it('★★ 距过期 3 天 ⇒ 不续期（2 天窗口外，不发无谓请求）', async () => {
     const credential = {
       access_token: 'a', refresh_token: 'r',
-      expires_at: String(Date.now() + 2 * HOUR),
+      expires_at: String(Date.now() + 3 * 24 * HOUR),
     }
     let calls = 0
     const { auth, pool, REF } = await makeEnv({
@@ -260,5 +261,61 @@ describe('qwenworkintl：失败可见（缺陷 ②）', () => {
     const entry = (await pool.listAllAccounts()).find((a) => a.id === 'qwenworkintl-t1')!
     /** 无 refresh_token ⇒ 根本不进续期分支（`isQwenworkRefreshable` 挡掉），无错误可记。 */
     expect(entry.lastRefreshError).toBeUndefined()
+  })
+})
+
+describe('qwenworkintl：提前量 = 2 天（用户 2026-12-01 定案）', () => {
+  /**
+   * ## 为什么是 2 天而不是默认的 1 小时
+   *
+   * 真机实测 21 个账号：
+   * - access_token 寿命 **恒 168 小时（7 天）**（JWT exp - iat，21/21 一致）；
+   * - refresh_token 寿命 **约 7.8 天**（13 个失败账号签发后 7.79~9.38 天全回 401）。
+   *
+   * 因此安全边际只有约 **0.8 天**。1 小时提前量下调度器只剩约 38 次机会，
+   * 任一次上游抖动就永久报废账号 —— 这正是用户那 13 个号失效的机制。
+   */
+  const LEAD = 2 * 24 * HOUR
+
+  it('★★★ 距过期恰 2 天 ⇒ 续期（边界包含）', async () => {
+    const now = Date.now()
+    const credential = { access_token: 'a', refresh_token: 'r', expires_at: String(now + LEAD) }
+    let calls = 0
+    const { auth, pool, REF } = await makeEnv({
+      credential,
+      refreshResponse: async () => {
+        calls += 1
+        return new Response(JSON.stringify({ code: 'ok', data: { access: jwtWithExp(Math.floor(now / 1000) + 7200) } }), { status: 200 })
+      },
+    })
+    await auth.refreshAccountCredential(REF, pool, 'qwenworkintl-t1')
+    expect(calls, '恰在 2 天边界 ⇒ 应续').toBe(1)
+  })
+
+  it('★★★ 距过期 2 天零 1 分钟 ⇒ 不续期（窗口外，避免白烧一次性 refresh_token）', async () => {
+    const credential = {
+      access_token: 'a', refresh_token: 'r',
+      expires_at: String(Date.now() + LEAD + MIN),
+    }
+    let calls = 0
+    const { auth, pool, REF } = await makeEnv({
+      credential,
+      refreshResponse: async () => { calls += 1; return new Response('{}', { status: 200 }) },
+    })
+    await auth.refreshAccountCredential(REF, pool, 'qwenworkintl-t1')
+    expect(calls, '2 天零 1 分钟 ⇒ 窗口外，不该发请求').toBe(0)
+  })
+
+  it('★★ 其余 provider 的默认提前量不得被改成 2 天（本仓红线）', () => {
+    /**
+     * 这条是**设计约束**守卫：shouldRefreshNow 的默认 leadMs 必须是
+     * REFRESH_LEAD_MS（1 小时）。若有人把常量本身改成 2 天，
+     * 其余 21 家会在每轮都无谓续期。
+     */
+    const now = Date.now()
+    /** 1.5 小时后过期：默认口径（1 小时）不该续；2 天口径才续。 */
+    const expiresAt = now + 90 * MIN
+    expect(shouldRefreshNow(expiresAt, now), '默认 1 小时窗口 ⇒ 1.5 小时后过期不该续').toBe(false)
+    expect(shouldRefreshNow(expiresAt, now, LEAD), '传 2 天窗口 ⇒ 才该续').toBe(true)
   })
 })

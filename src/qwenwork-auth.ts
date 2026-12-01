@@ -57,6 +57,34 @@ import { SerialQueue } from './serial-queue.js'
 /** 票据提前失效的余量（毫秒）。见模块头。 */
 const TICKET_EXPIRY_MARGIN_MS = 60_000
 
+/**
+ * ★★★ **续期提前量：2 天**（用户 2026-12-01 定案）。
+ *
+ * ## 为什么本家不能用默认的 1 小时（真机实测 21 个账号）
+ *
+ * | 量 | 值 | 取证 |
+ * |---|---|---|
+ * | `access_token` 寿命 | **恒 168 小时（7 天）** | 逐条解 JWT `exp - iat`，21/21 完全一致 |
+ * | `refresh_token` 寿命 | **≈ 7.8 天**（签发后算，**与是否使用无关**）| 13 个失败账号签发后 7.79~9.38 天全回 401；8 个未续期账号 4.92~6.57 天仍活 |
+ *
+ * ⇒ 两者的**安全边际只有约 0.8 天**：
+ *
+ * ```
+ * 签发 T+0 ──────── access 有效 7 天 ──────── T+7d 到期
+ *                                                    ↓ 只有 0.8 天
+ *                              refresh_token 在 T+7.8d 失效
+ * ```
+ *
+ * 用 1 小时提前量 ⇒ 30 分钟一轮的调度器只剩约 38 次机会，**任一上游抖动
+ * 就可能永久报废账号**（这正是用户那 13 个号失效的完整机制）。
+ *
+ * 提前 2 天 ⇒ 余量约 **2.8 天**（约 134 轮），即使连续失败几十轮也能自愈。
+ *
+ * ⚠️ **只在本家生效**：其余 21 家 access 寿命普遍数周~数月，提前 2 天会
+ *   让每轮都无谓续期（一次性 refresh_token 白烧，本仓 2026-10-27 两次事故）。
+ */
+const QWENWORK_REFRESH_LEAD_MS = 2 * 24 * 60 * 60 * 1000
+
 /** 换票响应的缺省 TTL（上游未下发 `ttl_ms` 时用；实测下发的是 7_200_000）。 */
 const DEFAULT_TICKET_TTL_MS = 6 * 60 * 60_000
 
@@ -496,7 +524,11 @@ export class QwenworkIntlAuth extends Service {
         + '请在 Jet Hub 的千问办公国际版面板重新登录。',
       )
     }
-    if (!shouldRefreshNow(qwenworkCredentialExpiresAtMs(credential))) return
+    if (!shouldRefreshNow(
+      qwenworkCredentialExpiresAtMs(credential),
+      Date.now(),
+      QWENWORK_REFRESH_LEAD_MS,
+    )) return
     if (!isQwenworkRefreshable(credential)) return
     const renewed = await this.renewCredential(credential)
     if (!renewed.ok) {
@@ -541,8 +573,11 @@ export class QwenworkIntlAuth extends Service {
        * 旧判据 `isQwenworkExpired()` 要求**已经过期**才续 ⇒ 到期后最长要等
        * 30 分钟定时器，那段窗口里请求必然 401/被面板标「凭据失效」。
        */
-      if (shouldRefreshNow(qwenworkCredentialExpiresAtMs(credential))
-        && isQwenworkRefreshable(credential)) {
+      if (shouldRefreshNow(
+        qwenworkCredentialExpiresAtMs(credential),
+        Date.now(),
+        QWENWORK_REFRESH_LEAD_MS,
+      ) && isQwenworkRefreshable(credential)) {
         const renewed = await this.renewCredential(credential)
         if (renewed.ok) {
           current = renewed.credential

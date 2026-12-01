@@ -145,10 +145,34 @@ const EXPIRY_TOLERANCE_MS = 1000
  * 读它只是一次本地存储访问，不花网络也不花模型额度。
  *
  * @param expiresAtMs 凭据 access_token 的过期时刻；`undefined` 一律视为需要刷。
+ * @param nowMs 当前时刻（可注入，便于单测固定时钟）。
+ * @param leadMs **提前量**；缺省 {@link REFRESH_LEAD_MS}（1 小时）= 其余 21 家的既有行为。
+ *
+ * ## ★ 2026-12-01：新增 `leadMs`，只给 **qwenworkintl** 用（用户要求提前 2 天）
+ *
+ * 那家的特殊性（真机实测 21 个账号）：
+ *
+ * | 量 | 值 | 来源 |
+ * |---|---|---|
+ * | `access_token` 寿命 | **恒 168 小时（7 天）** | 逐条解 JWT `exp - iat`，21/21 完全一致 |
+ * | `refresh_token` 寿命 | **≈ 7.8 天**（签发后算，与是否使用无关）| 13 个失败账号在 7.79~9.38 天全回 401 |
+ *
+ * ⇒ 两者的**边际只有约 0.8 天**。用 1 小时提前量时，从「access 到期」到
+ * 「refresh_token 失效」只剩 0.8 天，而调度器 30 分钟一轮 ⇒ **只有约 38 次机会**，
+ * 任何一次上游抖动都可能永久报废该账号（这正是那 13 个账号的失效机制）。
+ * 提前 2 天 ⇒ 余量变成约 2.8 天，**即使连续失败几十轮也能自愈**。
+ *
+ * ⚠️ 其余家**不得**改这个值：它们的 access 寿命普遍数周~数月，提前 2 天会让
+ *   每个账号每轮都被无谓续期一次（一次性 refresh_token 被白烧，本仓
+ *   2026-10-27 两次同型事故）。
  */
-export function shouldRefreshNow(expiresAtMs: number | undefined, nowMs = Date.now()): boolean {
+export function shouldRefreshNow(
+  expiresAtMs: number | undefined,
+  nowMs = Date.now(),
+  leadMs = REFRESH_LEAD_MS,
+): boolean {
   if (expiresAtMs === undefined || !Number.isFinite(expiresAtMs)) return true
-  return expiresAtMs - nowMs <= REFRESH_LEAD_MS
+  return expiresAtMs - nowMs <= leadMs
 }
 
 /**
