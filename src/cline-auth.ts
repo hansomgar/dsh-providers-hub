@@ -15,6 +15,7 @@
  */
 
 import { Service, type Context } from '@deepseek-ai/cordis'
+import { rescueRenewResponse } from './renew-rescue.js'
 import { credentialRef, type CredentialRef } from '@deepseek-ai/dsh-credentials'
 import {
   CLINE_HTTP_TIMEOUT_MS,
@@ -417,6 +418,25 @@ export class ClineAuth extends Service {
     try {
       parsed = await response.json()
     } catch {
+      /**
+       * ★★★ **200 但读不出 JSON ⇒ 先抢救响应体**（2026-12-01，方案 A）。
+       *
+       * Cline 的续期响应**会轮换 refresh_token**（`cline.ts` 的
+       * `applyClineRefresh` 会把 `payload.refreshToken` 写回凭据）。
+       * 上游既然回了非 401/403 的状态，旧 token 很可能**已被消耗** ——
+       * 此刻丢掉响应体就等于永久丢失新令牌、账号报废。
+       *
+       * ⚠️ `response.json()` 失败后**不能**再读一次 body（流已被消费），
+       *   所以这里用 `text()` 兜底尝试；再失败就只能落一条诊断。
+       */
+      const rescued = await response.text().catch(() => '')
+      if (rescued.length > 0) {
+        await rescueRenewResponse({
+          provider: this.product.id,
+          rawText: rescued,
+          reason: `续期响应不是 JSON（HTTP ${response.status}）`,
+        })
+      }
       throw new Error(`Cline 续期响应不是 JSON（HTTP ${response.status}）`)
     }
 
@@ -428,8 +448,18 @@ export class ClineAuth extends Service {
 
     const payload = parseClineTokenPayload(parsed)
     if (payload.accessToken.length === 0) {
-      // 拿到 200 却没有 token：视为无法续期（需重新登录），
-      // 而不是当成可重试的瞬时故障。
+      /**
+       * ★★★ **200 但没有访问令牌 ⇒ 抢救原文**（2026-12-01，方案 A）。
+       *
+       * 这是 qwenworkintl 那类事故的**同款形态**：上游回了 200（旧 RT 可能
+       * 已消耗并轮换），但字段名变了 / 信封多了一层，我们读不到 access。
+       * 此时若不落盘原文，新令牌就永久丢失。
+       */
+      await rescueRenewResponse({
+        provider: this.product.id,
+        rawText: JSON.stringify(parsed),
+        reason: `续期响应缺少访问令牌（HTTP ${response.status}）`,
+      })
       throw new RefreshTokenExpiredError('续期响应缺少访问令牌，请重新登录')
     }
     return applyClineRefresh(credential, payload, this.product)

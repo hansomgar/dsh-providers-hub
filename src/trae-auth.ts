@@ -15,6 +15,7 @@
  */
 
 import { Service, type Context } from '@deepseek-ai/cordis'
+import { rescueRenewResponse } from './renew-rescue.js'
 import { credentialRef, type CredentialRef } from '@deepseek-ai/dsh-credentials'
 import {
   TRAE_BATCH_MODELS_PATH,
@@ -439,6 +440,24 @@ export class TraeAuth extends Service {
       const noTokenInSuccessResponse = response.ok && parsed !== undefined
       if (response.status === 401 || response.status === 403
         || isTraeTerminalError(kind) || noTokenInSuccessResponse) {
+        /**
+         * ★★★ **200 但缺 accessToken ⇒ 抢救原文**（2026-12-01，方案 A）。
+         *
+         * TRAE 续期会轮换 `refresh_token`（`trae.ts` 的
+         * `exchange.refreshToken` 会写回凭据）。上游回了 2xx 却没有 token，
+         * 说明字段名变了或信封多了一层 —— 此时旧 token 很可能已被消耗，
+         * 丢掉响应体 = 新令牌永久丢失。
+         *
+         * ⚠️ 只在 `noTokenInSuccessResponse`（**2xx + JSON**）时落盘：
+         *   401/403 的响应体不含可用令牌，落盘只会堆积敏感垃圾。
+         */
+        if (noTokenInSuccessResponse) {
+          await rescueRenewResponse({
+            provider: this.product.id,
+            rawText: text,
+            reason: `续期响应缺少 accessToken（HTTP ${response.status}）`,
+          })
+        }
         throw new RefreshTokenExpiredError('TRAE refresh_token 已失效，请重新登录')
       }
       throw new Error(`TRAE 续期失败（HTTP ${response.status}）：${text.slice(0, 200)}`)

@@ -53,6 +53,7 @@ import {
   type QwenworkCredential,
 } from './qwenwork.js'
 import { QWENWORK_INTL, type QwenworkProduct } from './qwenwork-product.js'
+import { rescueRenewResponse } from './renew-rescue.js'
 import { AccountPool } from './account-pool.js'
 import { syncAccountExpiry, shouldRefreshNow, type ExpiryAccessors } from './expiry-sync.js'
 import { SerialQueue } from './serial-queue.js'
@@ -752,21 +753,34 @@ export class QwenworkIntlAuth extends Service {
    *
    * @param accountId 账号 id（用于文件名）；缺失时不落盘（无处分账）。
    */
+  /**
+   * ★ 2026-12-01：**改用共享实现** `renew-rescue.ts`（方案 A 的统一化）。
+   *
+   * 本方法原先是私有实现（`~/.dsh/jet-hub/renew-response-<id>.json`）。
+   * 抽到共享模块后：
+   *
+   * | 项 | 私有实现 | 共享实现 |
+   * |---|---|---|
+   * | 路径 | `renew-response-<id>.json` | `renew-rescue/<provider>-<id>-<ts>.json` |
+   * | 保留份数 | 覆盖写（只留最后一份）| 每账号最多 3 份 |
+   * | 失败原因 | 只写日志 | 额外落 `.meta.json`（可排查）|
+   * | 其它 provider | ❌ 各自为政 | ✅ 同一份实现 |
+   *
+   * ⚠️ 保留本方法名是为了**不动调用点**（`refreshAccountCredential` 里两处），
+   *   内部直接委托给共享模块。
+   */
   private async preserveRenewResponse(accountId: string | undefined, rawText: string): Promise<void> {
-    if (accountId === undefined || accountId.length === 0) return
-    try {
-      const dir = join(homedir(), '.dsh', 'jet-hub')
-      await mkdir(dir, { recursive: true })
-      /** 文件名只保留安全字符（账号 id 形如 `qwenworkintl-1a2b3c4d`）。 */
-      const safe = accountId.replace(/[^A-Za-z0-9_-]/g, '_')
-      await writeFile(join(dir, `renew-response-${safe}.json`), rawText, 'utf8')
+    const result = await rescueRenewResponse({
+      provider: this.product.id,
+      ...accountId === undefined ? {} : { accountId },
+      rawText,
+      reason: '续期响应无法解析出可用凭据',
+    })
+    if (result.saved && result.path !== undefined) {
       this.ctx.logger?.warn?.(
-        `[qwenworkintl] 账号 ${accountId} 续期响应无法解析，原文已存到 `
-        + `~/.dsh/jet-hub/renew-response-${safe}.json（**含令牌**，请勿外传；`
-        + `该 refresh_token 已被上游消耗，需人工核对）`,
+        `[qwenworkintl] 账号 ${accountId ?? 'unknown'} 续期响应无法解析，原文已存到 `
+        + `${result.path}（**含令牌**，请勿外传；该 refresh_token 已被上游消耗，需人工核对）`,
       )
-    } catch {
-      /* 落盘失败不影响主流程 */
     }
   }
 

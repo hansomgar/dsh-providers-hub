@@ -17,6 +17,7 @@
  */
 
 import { Service, type Context } from '@deepseek-ai/cordis'
+import { rescueRenewResponse } from './renew-rescue.js'
 import { credentialRef, type CredentialRef } from '@deepseek-ai/dsh-credentials'
 import {
   LOBSTERAI_REQUEST_TIMEOUT_MS,
@@ -537,6 +538,21 @@ export class LobsteraiAuth extends Service {
     try {
       parsed = await response.json()
     } catch {
+      /**
+       * ★★★ **200 但读不出 JSON ⇒ 抢救响应体**（2026-12-01，方案 A）。
+       *
+       * LobsterAI 续期会轮换 `refresh_token`（`applyLobsteraiRefresh` 会写回
+       * `payload.refreshToken`）。上游既然回了非 401/403，旧 token 很可能
+       * 已被消耗 —— 丢掉响应体等于永久丢失新令牌。
+       */
+      const rescued = await response.text().catch(() => '')
+      if (rescued.length > 0) {
+        await rescueRenewResponse({
+          provider: this.product.id,
+          rawText: rescued,
+          reason: `续期响应不是 JSON（HTTP ${response.status}）`,
+        })
+      }
       throw new Error(`LobsterAI 续期响应不是 JSON（HTTP ${response.status}）`)
     }
 
@@ -554,8 +570,16 @@ export class LobsteraiAuth extends Service {
 
     const payload = parseLobsteraiTokenPayload(envelope.data)
     if (payload.accessToken.length === 0) {
-      // 拿到 code:0 却没有 accessToken：与 Go 的 `refresh_failed` 同理，
-      // 视为无法续期（需重新登录），而不是当成可重试的瞬时故障。
+      /**
+       * ★★★ **200 但缺 accessToken ⇒ 抢救原文**（2026-12-01，方案 A）。
+       * 与 qwenworkintl 事故同款：字段名变了就会走到这里，
+       * 而不落盘原文 = 新令牌永久丢失。
+       */
+      await rescueRenewResponse({
+        provider: this.product.id,
+        rawText,
+        reason: `续期响应缺少 accessToken（HTTP ${response.status}）`,
+      })
       throw new RefreshTokenExpiredError('续期响应缺少 accessToken，请重新登录')
     }
     return applyLobsteraiRefresh(credential, payload)
