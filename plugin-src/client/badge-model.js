@@ -1658,6 +1658,15 @@ export function creditOrderOptionsOf(input) {
    * 而后端已经放行长期二档 ⇒ 用户看到「列表说不可用」而请求真实发出去了。
    */
   if (Number.isFinite(source.longTermFloor)) options.longTermFloor = source.longTermFloor;
+  /**
+   * ★★★ **不可用账号集合**（2026-12-01）：账号受限 / 本模型限流的账号必须排末尾。
+   *
+   * ⚠️ 这里**只搬运、不判断**：真正的判据在 `usage-badge.js` 的 `reasonOf()`
+   *   （它同时决定「（账号受限）」这行文案要不要渲染）——
+   *   两处共用同一个函数，才不会出现「显示不可用但排在前面」的分叉。
+   */
+  if (source.unavailableIds instanceof Set) options.unavailableIds = source.unavailableIds;
+  else if (Array.isArray(source.unavailableIds)) options.unavailableIds = new Set(source.unavailableIds);
   return { ...options, ...rotationOrderOptionsOf(source.rotationState) };
 }
 
@@ -1774,15 +1783,56 @@ export function orderCreditRows(rows, options = {}) {
    *    两个数组相减是 `NaN`，比较器恒 `NaN` 会让排序退化成引擎实现细节
    *   （表现：列表顺序在每次渲染间抖动）。
    */
+  /**
+   * ★★★ **不可用账号的判据**（2026-12-01 用户报障）。
+   *
+   * ## 报障
+   *
+   * > 「积分窗口列表排序还是有问题呀，像图中帐号受限就是帐号不可用状态，
+   * >   肯定是排在末尾呀，怎么还会先根据积分档次排在前面」
+   *
+   * 截图里 `位次 23 · cupergar（账号受限）` 等 5 个账号夹在**位次 22 与 27 之间**，
+   * 因为它们积分档位高（`总 1000 · 长 910 · 短 30 · 临 60`）。
+   *
+   * ## 根因：弹窗排序与后端选号**口径分叉**
+   *
+   * | 侧 | 对「账号受限 / 本模型限流」的处置 |
+   * |---|---|
+   * | **后端** `AccountPool.candidateAccounts` | **直接过滤掉**（`isPolicyBlockedAccount` + `modelRateLimits` 两道闸）⇒ 它们**根本不参与档位排序** |
+   * | **弹窗** `orderCreditRows` | 只按 `backendOrderTier` 排 ⇒ 受限账号按积分档位**正常插队** |
+   *
+   * ⇒ 用户看到的第 N 个 ≠ 后端实际会选的第 N 个，且「不可用」被渲染成「低档」。
+   *
+   * ## 判据（与后端**同一份语义**，但这里不 import 后端代码）
+   *
+   * 由调用方传入 `unavailableIds`（`usage-badge.js` 用 `reasonOf()` 算出，
+   * 与它渲染「（账号受限）」用的是**同一个函数**）——
+   * 保证「显示不可用」与「排在末尾」永远同源，不会各自漂移。
+   */
+  const unavailableIds = options.unavailableIds instanceof Set
+    ? options.unavailableIds
+    : new Set(Array.isArray(options.unavailableIds) ? options.unavailableIds : []);
+  const isUnavailable = (row) => unavailableIds.has(row?.accountId);
+
   const decorated = copy.map((row, index) => ({
     row,
     index,
     rank: rankOf(row),
+    /**
+     * ⚠️ 这里**不再**只在 `strict` 模式下沉底：
+     *   不可用账号在**两种模式**下都必须排末尾（用户要求「肯定是排在末尾」）。
+     *   两种模式的区别只在于「可用账号之间」怎么排：
+     *   - 档位序：按积分档位；
+     *   - 手动序：按位次。
+     */
+    unusable: isUnavailable(row) ? 1 : 0,
     usable: strict ? (backendOrderTierIsUsable(flatOf(row)) ? 0 : 1) : 0,
   }));
-  decorated.sort((a, b) => (strict
-    ? (a.usable - b.usable)
-    : compareTierRank(a.rank, b.rank)) || (a.index - b.index));
+  decorated.sort((a, b) => (a.unusable - b.unusable)
+    || (strict
+      ? (a.usable - b.usable)
+      : compareTierRank(a.rank, b.rank))
+    || (a.index - b.index));
   const orderedByStrategy = decorated.map((entry) => entry.row);
   // 「轮换起点」：在上面的策略序之上，按 S4 语义旋转（与后端 rotateFromPreferred 同构）
   /**
