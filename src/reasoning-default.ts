@@ -285,8 +285,24 @@ export function withStrongestDefaultEffort<T extends { reasoning?: DeclaredReaso
  *    一拉目录就能看到档位选择器（对用户说假话）。
  */
 export const PROVIDERS_WITHOUT_REASONING: readonly string[] = Object.freeze([
-  // 华为 MaaS 云端直连：`resolveModel` 只回 name / inputModalities / context。
-  'officeace',
+  /**
+   * ⚠️ **`officeace` 已从这里删除**（2026-12-03 真机实测后）。
+   *
+   * 原先它在这份名单里，理由是「`resolveModel` 只回 name / inputModalities / context」。
+   * 2026-12-03 实测确认上游**支持** 6 个档位
+   *（`none | low | medium | high | xhigh | max`，权威枚举来自上游 400 报错的原文），
+   * 已在 `officeace-product.ts` 的 `DEEPSEEK_V41_FLASH_EFFORTS` 里声明、
+   * 并在 adapter 的请求体里**真的发送** `reasoning_effort`。
+   *
+   * ⇒ 留在本名单里会让面板对用户说假话（把可调的档位说成「没有」），
+   *   而这正是 `model-catalog-parity.spec.ts` 第 (j) 格抓到的红 ——
+   *   **那次红是正确的，它逼出了这份同步**。
+   *
+   * ⚠️ 注意：`officeace` 只有 `deepseek-v4.1-flash` 一个模型做了档位实测，
+   *   其余模型（GLM 三兄弟 / qwen / kimi）**未声明档位**。
+   *   但本名单是**按 provider 粒度**的（「该家结构上有没有」），
+   *   只要**有一款**模型声明了档位，该家就不属于「结构上没有」。
+   */
   // 白泽 + 网关常量两段合并的目录，条目里没有档位字段。
   'monkeycode',
   'monkeycodeintl',

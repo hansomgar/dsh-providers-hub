@@ -16,6 +16,14 @@ import type {
   LlmResolvedModelInfo,
   StreamChunk,
 } from '@deepseek-ai/dsh-llm'
+/**
+ * ★ **思考档位 id 的品牌类型**（2026-12-03）。
+ *
+ * `dsh-llm` 的 `reasoning.efforts[].id` 是 branded string
+ * （`ReasoningEffortId`），不能直接塞裸 `string` ⇒ 必须过这个构造器。
+ * 与 `buddy-adapter.ts` 的用法一致（那里的 `efforts.map(id => ({ id: ReasoningEffortId(id), … }))`）。
+ */
+import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { Context } from '@deepseek-ai/cordis'
 import { OFFICEACE, OFFICEACE_MODELS } from './officeace-product.js'
 import { basicAuthorization, fetchModelTokenRates, isExpiring, readOfficeAceCredential, refreshStoredCredential, type OfficeAceCredential } from './officeace-auth.js'
@@ -379,6 +387,45 @@ export class OfficeAceAdapter extends LlmAdapter {
       //    不声明 `image` 时附件在入库阶段就被拒（用户看到「当前模型不支持
       //    图片」）—— 这是对 6 个纯文本模型的**诚实**行为。
       inputModalities: isMultimodalModel(m.id) ? (['text', 'image'] as const) : (['text'] as const),
+      /**
+       * ★★★ **思考档位**（2026-12-03 真机实测后补）。
+       *
+       * ## 补之前的状态：界面上没有档位选择器
+       *
+       * 目录条目不声明 `reasoning` ⇒ `dsh-llm` 认为该模型**没有档位轴**
+       * ⇒ 用户在模型选择器里看不到「思考强度」那一栏。
+       *
+       * ## 现在声明的依据（权威，来自上游自己的错误消息）
+       *
+       * 发非法值 `BOGUS` 触发 400，上游原样吐出合法列表：
+       * `reasoning_effort must be none or low or medium or high or xhigh or max`
+       *
+       * ⇒ **6 档，无 `minimal`**（`minimal` 会被静默降级，详见
+       *   `officeace-product.ts` 的 `DEEPSEEK_V41_FLASH_EFFORTS` 长注释）。
+       *
+       * ⚠️ **只在实测过的模型上声明**：`efforts` 缺席 ⇒ 整个 `reasoning` 键
+       *   都不出现（未实测的模型保持原样，不猜）。
+       *   声明错的档位会让用户选中后收到 400，比「没有选择器」糟糕得多。
+       */
+      ...('efforts' in m && Array.isArray(m.efforts) && m.efforts.length > 0
+        ? {
+            reasoning: {
+              efforts: m.efforts.map((id: string) => ({
+                id: ReasoningEffortId(id),
+                /**
+                 * ⚠️ 显示名用**原样小写 id**（`none` / `low` / …）而不是
+                 * `Low` / `High` 那种首字母大写：
+                 * 用户要在**面板的阈值设置**与**这里的选择器**之间对齐同一个词，
+                 * 两处文案必须逐字一致（上游枚举本身就是小写）。
+                 */
+                name: id,
+              })),
+              ...('defaultEffort' in m && typeof m.defaultEffort === 'string'
+                ? { defaultEffort: ReasoningEffortId(m.defaultEffort) }
+                : {}),
+            },
+          }
+        : {}),
     }
   }
 
@@ -410,6 +457,29 @@ export class OfficeAceAdapter extends LlmAdapter {
       //    拿一个猜测值（131072）会让自动压缩按错误阈值决策 —— 如实 `undefined`
       //    比编一个数诚实（`model-catalog-parity.spec.ts` 会红并点名这种编造）。
       ...(known === undefined ? {} : { context: { contextWindow: known.contextWindow } }),
+      /**
+       * ★★★ **思考档位必须与 `toCatalogEntry` 同源**（2026-12-03）。
+       *
+       * ⚠️ 两处都要给：`listModels` 决定**选择器里有没有那一栏**，
+       *   `resolveModel` 决定**选中后档位轴是否可用**。
+       *   只补一处 ⇒ 选择器列了档位但实际发不出去（或反过来）。
+       *   本仓库反复记录过这类「同语义两处实现漏一处」。
+       *
+       * ⚠️ 判据同样只看 `known.efforts`：目录外的 id ⇒ 不声明（不猜）。
+       */
+      ...(known !== undefined && 'efforts' in known && Array.isArray(known.efforts) && known.efforts.length > 0
+        ? {
+            reasoning: {
+              efforts: known.efforts.map((id: string) => ({
+                id: ReasoningEffortId(id),
+                name: id,
+              })),
+              ...('defaultEffort' in known && typeof known.defaultEffort === 'string'
+                ? { defaultEffort: ReasoningEffortId(known.defaultEffort) }
+                : {}),
+            },
+          }
+        : {}),
     }
   }
 
@@ -623,6 +693,43 @@ export class OfficeAceAdapter extends LlmAdapter {
       toolsPayload = undefined
     }
 
+    /**
+     * ★★★ **把用户选的思考档位真正发出去**（2026-12-03）。
+     *
+     * ## 补之前：**声明了但从不发送**
+     *
+     * 我先前只在目录里补了 `reasoning.efforts`（让选择器出现档位），
+     * 但请求体里**从来没有 `reasoning_effort`** ⇒ 用户选了 `max`，
+     * 发出去的仍是默认档 ⇒ **档位选择器是个摆设**。
+     *
+     * 本仓库反复记录过「声明与行为分叉」这类缺陷，这次差点又犯。
+     *
+     * ## 上游契约（实测，见 `officeace-product.ts` 的长注释）
+     *
+     * - 合法值：`none | low | medium | high | xhigh | max`（**无 minimal**）
+     * - 严格白名单：空串 / 大写 / 带空格 ⇒ **400 `ModelArts.81001`**
+     *
+     * ⚠️ **只在「该模型声明过档位」时发送**：未声明档位的模型（GLM 三兄弟、
+     *   qwen、kimi 等尚未实测）发 `reasoning_effort` 可能被上游 400 拒掉
+     *   ⇒ 宁可保持原行为（不带该字段）。
+     *
+     * ⚠️ **只接受目录里列出的值**（第二道闸门）：`options.effort` 来自宿主，
+     *   虽然是 branded 类型，但**跨进程字段形状不受 TS 保护**。
+     *   非法值若原样透传 ⇒ 一次 400 把整条请求打死，而正确行为是
+     *   「忽略这个未知档位、按默认跑」。
+     */
+    const effortsOfModel: readonly string[] = (() => {
+      const known = OFFICEACE_MODELS.find((m) => m.id === model)
+      if (known === undefined || !('efforts' in known)) return []
+      const e = (known as { efforts?: readonly string[] }).efforts
+      return Array.isArray(e) ? e : []
+    })()
+    const requestedEffort = (options as { effort?: unknown }).effort
+    const effectiveEffort = typeof requestedEffort === 'string'
+        && effortsOfModel.includes(requestedEffort)
+      ? requestedEffort
+      : undefined
+
     const payload = JSON.stringify({
       model,
       messages: wireMessages,
@@ -630,6 +737,7 @@ export class OfficeAceAdapter extends LlmAdapter {
       ...toolsPayload !== undefined && toolsPayload.length > 0 ? { tools: toolsPayload } : {},
       ...maxTokens === undefined ? {} : { max_tokens: maxTokens },
       ...options.temperature === undefined ? {} : { temperature: options.temperature },
+      ...effectiveEffort === undefined ? {} : { reasoning_effort: effectiveEffort },
     })
 
     try {

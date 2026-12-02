@@ -132,11 +132,80 @@ export const OFFICEACE: OfficeAceProduct = {
  * 但 ⚠️ **目前没有任何代码读 `maxTokens`**（`resolveModel` 只下发 `contextWindow`
  * 与模态）⇒ 它是**死字段**，填了不生效；要用得先接 `defaultMaxTokens`。
  */
+/**
+ * ★★★ **思考档位（`reasoning_effort`）** —— 2026-12-03 真机实测（`deepseek-v4.1-flash`）。
+ *
+ * ## 权威枚举来自**上游自己的错误消息**
+ *
+ * 发一个非法值 `BOGUS` 触发 400，上游原样吐出合法列表：
+ *
+ * ```
+ * {"error":{"code":"ModelArts.81001",
+ *   "message":"parameter check failed, reasoning_effort must be
+ *              none or low or medium or high or xhigh or max"}}
+ * ```
+ *
+ * ⇒ **6 档，没有 `minimal`**。
+ *
+ * ## 校验行为（实测）
+ *
+ * | 输入 | 结果 |
+ * |---|---|
+ * | `none` / `low` / `medium` / `high` / `xhigh` / `max` | ✅ 200 |
+ * | 非法值 / 空串 / 大写 `HIGH` / 带空格 `"high "` | ❌ **400** `ModelArts.81001` |
+ *
+ * ⇒ **严格白名单 + 大小写敏感 + 不容忍空白**。
+ *
+ * ## ⚠️ `minimal` 会「静默降级」（不要声明它）
+ *
+ * `minimal` 不在枚举里，但**返回 200 而非 400**（陷阱）。分布实测（每组 4 次）：
+ *
+ * | 值 | reasoning_tokens 均值 |
+ * |---|---|
+ * | `minimal` | **100.0** |
+ * | 不传 | **120.5** |
+ * | `high` | 113.5 |
+ * | **`max`** | **240.3** |
+ *
+ * ⇒ `minimal` 与「不传」几乎重合（差 17%）⇒ **被静默降级到默认档**。
+ * 声明它会骗用户「选了最小思考」，实际没用。
+ *
+ * ## ⚠️ 档位间的思考量差异**不单调**（如实登记）
+ *
+ * 实测均值：`none` 125.5 > 不传 120.5 > `high` 113.5。
+ * **中间档位的排序被采样噪声淹没**（`none` 出现过 182 的离群值）。
+ *
+ * 唯一**确定**的是 `max` 显著更高（240.3，约为其他档 2 倍）。
+ * ⇒ 本表按**上游声明的官方顺序**（弱 → 强）排列，不按实测均值重排
+ *   —— 上游的枚举顺序才是权威，实测样本量不足以推翻它。
+ *
+ * ## 为什么排在 `none` 之前（而不是按强度升序从 none 开始）
+ *
+ * 与 `astudio-product.ts` 的既有做法一致：`none`（关闭思考）在最前，
+ * 之后才是强度递增。这是本仓库既有的展示约定。
+ */
+const DEEPSEEK_V41_FLASH_EFFORTS = ['none', 'low', 'medium', 'high', 'xhigh', 'max'] as const
+
+/**
+ * ★ **模型目录**。
+ *
+ * ⚠️ `efforts` 只在**实测过的模型**上声明。未实测的模型**不猜**
+ *（声明错的档位会让用户选中后收到 400，比「没有档位选择器」糟糕得多）。
+ */
 export const OFFICEACE_MODELS = [
   { id: 'glm-5.3', name: 'GLM-5.3', contextWindow: 1_048_576, maxTokens: 131_072 },
   { id: 'glm-5.2', name: 'GLM-5.2', contextWindow: 1_044_480, maxTokens: 131_072 },
   { id: 'glm-5.1', name: 'GLM-5.1', contextWindow: 196_608, maxTokens: 131_072 },
-  { id: 'deepseek-v4.1-flash', name: 'DeepSeek-V4.1-Flash', contextWindow: 1_048_576, maxTokens: 393_216, multimodal: true },
+  {
+    id: 'deepseek-v4.1-flash',
+    name: 'DeepSeek-V4.1-Flash',
+    contextWindow: 1_048_576,
+    maxTokens: 393_216,
+    multimodal: true,
+    /** ★ 2026-12-03 真机实测（见上方 `DEEPSEEK_V41_FLASH_EFFORTS` 的长注释）。 */
+    efforts: DEEPSEEK_V41_FLASH_EFFORTS,
+    defaultEffort: 'high',
+  },
   { id: 'deepseek-v4-flash', name: 'DeepSeek-V4-Flash', contextWindow: 1_044_480, maxTokens: 393_216 },
   { id: 'kimi-k2.6', name: 'Kimi-K2.6', contextWindow: 262_144, maxTokens: 131_072, multimodal: true },
   { id: 'qwen3-32b', name: 'Qwen3-32B', contextWindow: 131_072, maxTokens: 65_536 },
