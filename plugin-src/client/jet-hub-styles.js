@@ -4037,7 +4037,7 @@ function installScrollTipDelegation() {
   }
 
   /**
-   * 定位：贴触发元素左下，**超出视口则翻到上方**。
+   * 定位：贴触发元素的**右侧**，超出视口则右对齐（不翻到下方）。
    *
    * ⚠️ 用 getBoundingClientRect()（视口坐标）+ position: fixed：
    * 用 offsetTop（文档坐标）会在页面滚动后错位。
@@ -4045,7 +4045,39 @@ function installScrollTipDelegation() {
    * ★ 2026-12-02：**高度改为「能放多少放多少」**，让内容一次显示完全。
    * 用户原话：「调整它的高度，让它一次显示完全，就不需要滚动了」。
    * 高度上限由 CSS 的 max-height: calc(100vh - 16px) 保证，这里只需按
-   * **实际量到的高度**做翻转判断。
+   * **实际量到的高度**做上下夹取。
+   *
+   * ## ★★★ 2026-12-02 晚：改为**右侧展开**（用户报障）
+   *
+   * 用户原话：
+   *
+   * > 「浮层显示的位置挡了原来下层的内容，你把浮层的出现窗口位置改成
+   * >   在下方文字的右边」
+   *
+   * 用户给的取舍（明确回答，别再猜）：
+   *
+   * > 「硬放右侧，右边放不下，就右对齐」
+   *
+   * ## 缺陷（改之前）
+   *
+   * 原实现在**正下方**展开（「top = r.bottom + gap「）⇒ 浮层有 32 个资源包时
+   * 高达一屏 ⇒ **把下面第 2~6 个账号卡片整片盖住**，用户没法一边看清单
+   * 一边对照别的账号。
+   *
+   * ## 修法
+   *
+   * | 轴 | 规则 |
+   * |---|---|
+   * | **横向** | 贴文字右边缘 + 8px；**超出视口右边界 ⇒ 右对齐**（「left = vw - margin - w「），**不回落到下方、不翻到左侧** |
+   * | **纵向** | 与文字**顶边对齐**（「top = r.top「）；下方超出视口就上移，上方超出就下移，最终夹在 「[margin, vh - margin - h]「 |
+   *
+   * ⚠️ **纵向夹取是必须的**：浮层可能比视口还高（32 个包），
+   *   若只写 「top = r.top「，触发元素在页面底部时浮层会整片溢出到视口外。
+   *   夹取后至少保证「顶部可见 + 内部可滚」。
+   *
+   * ⚠️ **右对齐不是「翻到左侧」**：用户明确要「硬放右侧」。
+   *   右对齐时浮层左边缘仍在文字右侧附近（除非浮层比视口还宽，
+   *   那时 「max-width「 已把它夹到 「100vw - 16px「）。
    */
   const place = (el) => {
     const p = ensurePanel()
@@ -4057,15 +4089,28 @@ function installScrollTipDelegation() {
     const w = p.offsetWidth
     const h = p.offsetHeight
 
-    let left = r.left
-    if (left + w > vw - margin) left = Math.max(margin, vw - margin - w)
+    /**
+     * ★ 横向：贴文字**右侧**。
+     *
+     * - 右侧放得下 ⇒ 「left = r.right + gap「；
+     * - 放不下 ⇒ **右对齐**（浮层右边缘贴视口右边界，仍留在右侧区域）。
+     *
+     * ⚠️ 右对齐后仍要 「Math.max(margin, …)「 兜底：浮层比视口还宽时
+     *   （理论上 「max-width「 已排除，但外力改 CSS 时可能发生）不能算出负数。
+     */
+    let left = r.right + gap
+    if (left + w > vw - margin) left = vw - margin - w
     if (left < margin) left = margin
 
-    /** 优先在下方；下方放不下且上方更宽裕则翻上去。 */
-    let top = r.bottom + gap
-    if (top + h > vh - margin && r.top - gap - h > margin) top = r.top - gap - h
-    /** 两侧都放不下 ⇒ 顶到上边距（此时高度已被 CSS 夹到视口内，必然放得下）。 */
-    if (top + h > vh - margin) top = Math.max(margin, vh - margin - h)
+    /**
+     * ★ 纵向：与文字**顶边对齐**，然后夹进视口。
+     *
+     * ⚠️ 顺序不能反：先夹「下溢出」（上移），再夹「上溢出」（下移），
+     *   最后再兜一次上边界 —— 浮层比视口还高时 「top「 会落在 「margin「，
+     *   此时下半部分是溢出的，但 「max-height「 已保证内容可滚。
+     */
+    let top = r.top
+    if (top + h > vh - margin) top = vh - margin - h
     if (top < margin) top = margin
 
     p.style.left = left + 'px'
