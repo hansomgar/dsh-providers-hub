@@ -59,10 +59,45 @@ describe('一档 / 二档拆分：判据', () => {
     expect(high.imminentTwo, '二档应为 0').toBe(0)
   })
 
-  it('★★ 边界：正好等于阈值 ⇒ 归**一档**（`>=` 语义）', () => {
+  /**
+   * ★★★ **边界必须是 `>`（不是 `>=`）** —— 2026-12-02 与宿主对齐。
+   *
+   * ## 旧断言（已证伪）
+   *
+   * 原先写「正好等于阈值 ⇒ 归**一档**（`>=` 语义）」。
+   *
+   * ## 为什么改
+   *
+   * 宿主 `buddy-balance-rank.ts` 的 `buddyTierRank` 是：
+   *
+   * ```js
+   * if (imminent > imminentFloor) return [imminent, 0]   // 一档
+   * if (imminent > 0)            return [imminent, 1]   // 二档
+   * ```
+   *
+   * **实测宿主**（`lib/buddy-balance-rank.js`）：
+   *
+   * | imminent | 元组 | 档 |
+   * |---|---|---|
+   * | 104.99 | `[0,1]` | 二档 |
+   * | **105** | **`[0,1]`** | **二档** |
+   * | 105.01 | `[0,0]` | 一档 |
+   *
+   * ⇒ 等于阈值归**二档**。旧断言让面板与宿主分叉，正是本仓红线
+   * 「同一语义不得两套判据」。
+   *
+   * 用户原话也支持这一侧：「**只有低于阀值时才加上二**」——
+   * 等于阈值不算「高于」，按二档算与宿主的 `>` 判据一致。
+   */
+  it('★★★ 边界：正好等于阈值 ⇒ 归**二档**（`>` 语义，与宿主同构）', () => {
     const eq = splitCreditsByExpiry(imminentOnly(105), 2, NOW, 1, FLOORS(105))
-    expect(eq.imminentOne, '105 >= 105 ⇒ 一档').toBe(105)
-    expect(eq.imminentTwo).toBe(0)
+    expect(eq.imminentTwo, '105 <= 105 ⇒ 二档（宿主实测 [0,1]）').toBe(105)
+    expect(eq.imminentOne, '一档应为 0').toBe(0)
+
+    /** ★ 反向对照：只比阈值多 0.01 就翻成一档。 */
+    const over = splitCreditsByExpiry(imminentOnly(105.01), 2, NOW, 1, FLOORS(105))
+    expect(over.imminentOne, '105.01 > 105 ⇒ 一档').toBeCloseTo(105.01, 2)
+    expect(over.imminentTwo, '二档应为 0').toBe(0)
   })
 
   it('★★ 短期：用 expiringFloor 判据（与临期同构）', () => {

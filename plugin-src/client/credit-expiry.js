@@ -385,21 +385,49 @@ export function splitCreditsByExpiry(packages, windowDays, now, imminentDays, fl
       if (end - at < imminentMs) {
         imminent += remaining;
         /**
-         * ★★★ **临期一档 / 二档二分**（2026-11-30）。
+         * ★★★ **临期一档 / 二档的判据 = 汇总后的总量**（2026-12-02 用户报障，阻断级）。
          *
-         * ## 判据（与后端 `buddyTierRank` 逐格同构）
+         * ## 用户报障（原话）
          *
+         * > 「我明明设置了是105临期阀值，但是为什么有些帐号临期积分是187,
+         * >   都超过了105,它还显示临二，而不是临」
+         *
+         * > 「只有低于阀值时才加上二，如果高于阀值则只显示一个单字临」
+         *
+         * ## 缺陷（改之前：**按单个资源包**判）
+         *
+         * 原实现把每个包**各自**与阈值比：
+         *
+         * ```js
+         * if (remaining < imminentFloor) imminentTwo += remaining
+         * else imminentOne += remaining
          * ```
-         * remaining >= imminentFloor  ⇒ 临期一档
-         * remaining <  imminentFloor  ⇒ 临期二档
+         *
+         * 实测那个账号：3 个包各 73.99 / 100 / 14 —— **每个都 < 105**
+         * ⇒ 全部进二档 ⇒ `imminentOne = 0` ⇒ 显示「临二 187.99」
+         * ⇒ 而**总量 187.99 明明 > 105**，按用户规则应该是「临 187.99」。
+         *
+         * ## ⚠️⚠️ 这条同时是「显示与选号分叉」
+         *
+         * 宿主侧 `buddy-balance-rank.ts:1469` 一直是**按总量**判的：
+         *
+         * ```js
+         * if (imminent > imminentFloor) return [imminent, 0]   // 一档
+         * if (imminent > 0) return [imminent, 1]               // 二档
          * ```
          *
-         * ⚠️ `imminentFloor` 缺席或 `<= 0` ⇒ **不分子档**（全部算一档）
-         *   —— 与「阈值关闭时行为逐字节不变」那条纪律一致。
-         * ⚠️ 边界是 `>=` 归**一档**：用户原话「临期剩余 < 105 积分就算二档」。
+         * ⇒ 同一个账号，**宿主判一档、面板显示二档**。
+         * 用户看到的档位与实际选号依据不一致 —— 正是本仓红线
+         * 「同一语义不得两套判据」的经典形态。
+         *
+         * ## 修法
+         *
+         * 循环内**只累加母量**，子档拆分留到循环**结束后**按总量统一判一次
+         * （见函数末尾 `imminentOne` / `imminentTwo` 的赋值）。
+         *
+         * ⚠️ 与后端 `buddyTierRank` 的 `>` 边界对齐：
+         *   `总量 > floor ⇒ 一档`、`总量 ≤ floor ⇒ 二档`（阈值 0 时不分子档）。
          */
-        if (imminentFloor > 0 && remaining < imminentFloor) imminentTwo += remaining;
-        else imminentOne += remaining;
         if (end > at && (earliestImminentAt === null || end < earliestImminentAt)) {
           earliestImminentAt = end;
           earliestImminentAmount = remaining;
@@ -410,10 +438,11 @@ export function splitCreditsByExpiry(packages, windowDays, now, imminentDays, fl
       } else {
         shortTerm += remaining;
         /**
-         * ★ **短期一档 / 二档二分**：判据与临期同构，用 `expiringFloor`。
+         * ★★★ **短期一档 / 二档同样按「汇总后的总量」判**（2026-12-02，与临期同因）。
+         *
+         * ⚠️ 判据与临期**完全同构**：`总量 > expiringFloor ⇒ 一档`，
+         *   否则二档（阈值 0 时不分子档）。子档拆分在循环结束后统一做。
          */
-        if (expiringFloor > 0 && remaining < expiringFloor) expiringTwo += remaining;
-        else expiringOne += remaining;
         if (end > at && (earliestShortTermAt === null || end < earliestShortTermAt)) {
           earliestShortTermAt = end;
         }
@@ -437,14 +466,70 @@ export function splitCreditsByExpiry(packages, windowDays, now, imminentDays, fl
     } else {
       longTerm += remaining;
       /**
-       * ★ **长期一档 / 二档二分**（2026-11-30）：判据与临期同构，用 `longTermFloor`。
+       * ★★★ **长期一档 / 二档同样按「汇总后的总量」判**（2026-12-02，与临期同因）。
+       *
+       * ⚠️ 判据与临期/短期**完全同构**：`总量 > longTermFloor ⇒ 一档`，
+       *   否则二档（阈值 0 时不分子档）。子档拆分在循环结束后统一做。
        *
        * ⚠️ `permanent`（无到期日期）**不参与**这个二分 —— 它是「永不按时间作废」，
        *   与「长期但还很远」不是一回事（本仓 `unknownExpiry` 那条注释同理）。
        */
-      if (longTermFloor > 0 && remaining < longTermFloor) longTermTwo += remaining;
-      else longTermOne += remaining;
     }
+  }
+  /**
+   * ★★★ **子档拆分：循环结束后按「总量」统一判一次**（2026-12-02 用户报障）。
+   *
+   * ## 为什么必须在这里判（而不是循环内逐包判）
+   *
+   * 用户原话：
+   *
+   * > 「只有低于阀值时才加上二，如果高于阀值则只显示一个单字临」
+   *
+   * 逐包判会把「3 个各 73.99/100/14 的包」全判成二档（每个都 < 105）
+   * ⇒ 合计 187.99 仍标「临二」⇒ **违反用户规则**。
+   *
+   * 而宿主侧 `buddy-balance-rank.ts:1469` 一直是按总量判的：
+   *
+   * ```js
+   * if (imminent > imminentFloor) return [imminent, 0]   // 一档
+   * if (imminent > 0)            return [imminent, 1]   // 二档
+   * ```
+   *
+   * ⇒ 逐包判同时造成「显示与选号分叉」。改成按总量判后**两侧同源**。
+   *
+   * ## 三条不变量
+   *
+   * 1. `imminentOne + imminentTwo === imminent`（母量守恒）；
+   * 2. `expiringOne + expiringTwo === shortTerm`；
+   * 3. `longTermOne + longTermTwo === longTerm`。
+   *
+   * ⚠️ **阈值 `<= 0` ⇒ 全部算一档**（不分子档）—— 与「阈值关闭时行为
+   *   逐字节不变」那条纪律一致。
+   *
+   * ⚠️ 边界用 `>`（不是 `>=`）：`总量 === floor` 归**二档**，
+   *   与后端 `buddyTierRank` 的 `if (imminent > imminentFloor) return [.., 0]`
+   *   逐格同构（用户原话「低于阀值时才加上二」，等于阈值时按二档算）。
+   */
+  if (imminentFloor > 0 && imminent <= imminentFloor) {
+    imminentTwo = imminent;
+    imminentOne = 0;
+  } else {
+    imminentOne = imminent;
+    imminentTwo = 0;
+  }
+  if (expiringFloor > 0 && shortTerm <= expiringFloor) {
+    expiringTwo = shortTerm;
+    expiringOne = 0;
+  } else {
+    expiringOne = shortTerm;
+    expiringTwo = 0;
+  }
+  if (longTermFloor > 0 && longTerm <= longTermFloor) {
+    longTermTwo = longTerm;
+    longTermOne = 0;
+  } else {
+    longTermOne = longTerm;
+    longTermTwo = 0;
   }
   // ⚠️ `expired` 只在**有已作废额度时**才出现（与 `modelRateLimits` 那类「无值即不写键」
   //    同款式）：否则每个调用方都要为「多一个恒 0 的键」改断言，而它对 0 值毫无信息量。
@@ -525,6 +610,54 @@ export function expiryBucketLabel(pkg, windowDays, now, imminentDays) {
    */
   const tiered = imminentDaysValue > 0 && imminentDaysValue < days;
   if (left < days) {
+    /**
+     * ★★★ **不足 1 天 ⇒ 报「xx 小时 xx 分」**（2026-12-02 用户要求）。
+     *
+     * 用户原话：
+     *
+     * > 「浮层中，1天内到期的，改成xx小时xx分到期」
+     *
+     * ## 为什么必须改
+     *
+     * 原实现对「不足 1 天」也走 `${Math.ceil(left)} 天内到期` ⇒
+     * 所有 24 小时内的包**全部显示「1 天内到期」**，彼此毫无区分度。
+     *
+     * 用户截图里的实况：6 个包的到期时刻分别距现在 1 小时、2 小时、
+     * 5 小时……**全都写「1 天内到期」** ⇒ 用户无法判断哪个真的快作废。
+     *
+     * ## 判据与边界
+     *
+     * | 剩余 | 文案 |
+     * |---|---|
+     * | `< 1 天` | `xx 小时 xx 分到期` |
+     * | `1 天 ~ 窗口内` | 保持原样（`N 天内到期` / `N~M 天内到期`）|
+     *
+     * ⚠️ **分钟要 `Math.floor`、小时也要 `Math.floor`**：向上取整会渲染出
+     *   「1 小时 60 分」这类不可能的组合，且「还剩 59 分」被说成「1 小时」
+     *   会让用户误判还有时间。
+     *
+     * ⚠️ **不足 1 分钟 ⇒ 报「不到 1 分钟」**，不能报「0 小时 0 分」
+     *   （那读起来像「已经到期」，而它其实还没到期 —— `left <= 0` 才走「已过期」）。
+     *
+     * ⚠️ 阈值用 `< 1` 而不是 `<= 1`：正好 24 小时应走「1 天内到期」
+     *   （那是「天」的自然边界，且 `Math.ceil(1) === 1`）。
+     */
+    if (left < 1) {
+      const totalMinutes = Math.floor(left * 24 * 60);
+      if (totalMinutes < 1) return '不到 1 分钟到期';
+      const hours = Math.floor(totalMinutes / 60);
+      const minutes = totalMinutes % 60;
+      if (hours === 0) return `${minutes} 分到期`;
+      /**
+       * ★ **整点省掉「0 分」**（2026-12-02 用户定稿）：
+       * `1 小时到期` 而不是 `1 小时 0 分到期`。
+       *
+       * ⚠️ 非整点仍报两段（`23 小时 59 分到期`）—— 那段时间的分钟数
+       *   对用户有真实决策价值，不能省。
+       */
+      if (minutes === 0) return `${hours} 小时到期`;
+      return `${hours} 小时 ${minutes} 分到期`;
+    }
     if (tiered && left >= imminentDaysValue) return `${imminentDaysValue}~${days} 天内到期`;
     return `${Math.ceil(left)} 天内到期`;
   }

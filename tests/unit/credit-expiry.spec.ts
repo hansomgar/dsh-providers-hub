@@ -744,9 +744,18 @@ describe('daysUntilExpiry / expiryBucketLabel', () => {
       .toBe('5~15 天内到期')
     expect(expiryBucketLabel(pkg({ deductionEndTime: NOW + 3008 * DAY }), WINDOW_DAYS, NOW, IMMINENT_DAYS))
       .toBe('还有 3008 天')
-    // 不足 1 天向上取整为 1，避免出现「0 天内到期」
+    /**
+     * ★★★ **不足 1 天改报「xx 小时 xx 分」**（2026-12-02 用户要求）。
+     *
+     * 旧断言是「不足 1 天向上取整为 1 ⇒ `1 天内到期`」，那会让**所有 24 小时
+     * 内的包全都显示同一句话**，用户无法判断哪个真的快作废（用户截图里
+     * 6 个包分别 1/2/5 小时到期，全写「1 天内到期」）。
+     *
+     * ⚠️ 旧断言想防的是「0 天内到期」那句荒谬文案 —— 这个目标在新实现下
+     *   由「不到 1 分钟到期」承接，仍然成立。
+     */
     expect(expiryBucketLabel(pkg({ deductionEndTime: NOW + 60_000 }), WINDOW_DAYS, NOW, IMMINENT_DAYS))
-      .toBe('1 天内到期')
+      .toBe('1 分到期')
     expect(expiryBucketLabel(pkg({ deductionEndTime: undefined }), WINDOW_DAYS, NOW, IMMINENT_DAYS))
       .toBe('到期时间未知')
   })
@@ -855,8 +864,16 @@ describe('daysUntilExpiry / expiryBucketLabel', () => {
     expect(expiryBucketLabel(pkg({ deductionEndTime: NOW - 3 * DAY }), null, NOW)).toBe('已过期')
     // 恰好到期的那一毫秒算「已过期」（`left <= 0`），与 `formatPackageExpiry` 的 `days <= 0` 同口径
     expect(expiryBucketLabel(pkg({ deductionEndTime: NOW }), WINDOW_DAYS, NOW, IMMINENT_DAYS)).toBe('已过期')
-    // 对照：还有 1 毫秒就是「1 天内到期」，不是「已过期」
-    expect(expiryBucketLabel(pkg({ deductionEndTime: NOW + 1 }), WINDOW_DAYS, NOW, IMMINENT_DAYS)).toBe('1 天内到期')
+    /**
+     * ★★★ **对照：还有 1 毫秒 ⇒ 新实现报「不到 1 分钟到期」**（2026-12-02）。
+     *
+     * 旧断言是 `1 天内到期` —— 那是「不足 1 天向上取整为 1」的产物，
+     * 已随「改报 xx 小时 xx 分」一并失效。
+     *
+     * ⚠️ 这条对照要守的**语义没变**：它仍然证明「1 毫秒 ≠ 已过期」，
+     *   只是文案从「1 天内到期」变成「不到 1 分钟到期」。
+     */
+    expect(expiryBucketLabel(pkg({ deductionEndTime: NOW + 1 }), WINDOW_DAYS, NOW, IMMINENT_DAYS)).toBe('不到 1 分钟到期')
   })
 })
 
