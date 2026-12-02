@@ -101,16 +101,25 @@ describe('★ 积分行：单行 + 省略号（窄容器）', () => {
       .toMatch(/\.dim-jh-metaRow dd\.dim-jh-creditValue > \* \+ \* \{[^}]*margin-left:\s*6px/)
   })
 
-  it('★★ 悬浮可看详情：title 必须包含行内全文（不只是资源包明细）', () => {
+  it('★★ 悬浮可看详情：hover 全文必须挂在 data-jet-hub-tip（不是原生 title）', () => {
     // ⚠️ 原先 title 只挂资源包明细，不含行内分桶文字 ⇒ 行内被截断后，
     //    hover 反而看不到被截掉的那几个数字。必须拼上 lineText。
     expect(hub, '缺少行内全文变量').toContain('const lineText = [')
     expect(hub, '缺少 hover 全文变量').toContain('const hoverTitle = ')
-    // 判据：dd 的 title 用的是 hoverTitle，不是旧的 quotaDetail/detail。
+    /**
+     * ★★★ **2026-12-02：载体从 `title` 换成 `data-jet-hub-tip`**。
+     *
+     * 用户报障：「原有tooltip还存在，现在有两个tooltip弹窗了，你把原有的禁用」
+     * ⇒ `dd` 只挂 `data-jet-hub-tip`，**不挂 `title`**。
+     *
+     * ⚠️ 断言的语义未变（hover 必须能看到行内全文 + 明细），只是载体换了。
+     */
     const at = hub.indexOf("className: 'dim-jh-creditValue',")
     expect(at, '找不到积分值节点').toBeGreaterThan(-1)
-    const ddProps = hub.slice(at, at + 260)
-    expect(ddProps, 'title 必须挂 hoverTitle（行内全文 + 明细）').toContain('title: hoverTitle')
+    const ddProps = hub.slice(at, at + 400)
+    expect(ddProps, 'hover 全文必须挂 data-jet-hub-tip').toContain("'data-jet-hub-tip': hoverTitle")
+    // 反向钉子：原生 title 必须已移除（否则与自绘浮层双显）。
+    expect(ddProps, '不得再挂原生 title ⇒ 会与自绘浮层双显').not.toContain('title: hoverTitle')
     // 反向钉子：旧的「只有明细」写法必须已删除。
     expect(ddProps, 'title 仍是旧的明细写法 ⇒ 被截断的数字看不到')
       .not.toContain('quotaDetail ?? (detail || undefined)')

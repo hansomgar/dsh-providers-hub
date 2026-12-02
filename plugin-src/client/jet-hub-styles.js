@@ -325,8 +325,21 @@ const STYLES = `
   box-sizing: border-box;
   min-width: 260px;
   max-width: min(720px, calc(100vw - 16px));
-  /* ⚠️ 上限取 min(70vh, 480px)：小窗口下 70vh 更小，不会顶到屏幕边。 */
-  max-height: min(70vh, 480px);
+  /**
+   * ★ 2026-12-02 用户第二次报障后改：**一次显示完全，不需要滚动**。
+   *
+   * 用户原话：
+   *
+   * > 「调整它的高度，让它一次显示完全，就不需要滚动了」
+   *
+   * 旧值 min(70vh, 480px) 只给约 24 行，而 TRAE 账号有 33 行 ⇒ 仍需滚动。
+   * ⇒ 上限放到 **calc(100vh - 16px)**（几乎整个视口），33 行约 654px，
+   *   常见 1080p 屏（视口约 900px）**一屏放得下**。
+   *
+   * ⚠️ overflow-y: auto 仍然保留：它是**兜底** —— 万一某个账号有 100+ 个包、
+   *   或用户把窗口拖得很矮，至少还能滚，而不是被裁掉（那正是最初的问题）。
+   */
+  max-height: calc(100vh - 16px);
   overflow-y: auto;
   overflow-x: hidden;
   padding: 10px 12px;
@@ -3890,19 +3903,40 @@ function installScrollTipDelegation() {
     }
   }
 
+  /**
+   * 延时隐藏。
+   *
+   * ⚠️⚠️ **延时必须够长，否则「鼠标还没移过去浮层就没了」**（2026-12-02 用户报障）：
+   *
+   * > 「自建的tooltip没法滚动呀，鼠标还没放过去，它就消失了」
+   *
+   * 用户想把鼠标从触发元素移到浮层上去滚动，但两者之间有 8px 缝隙 +
+   * 手要移动一段距离，**180ms 根本不够** ⇒ 浮层先消失、鼠标扑空。
+   *
+   * ⇒ 改成 **500ms**（约等于人的反应 + 移动时间），并且：
+   * - 鼠标进入浮层时 「cancelHide()」（已在 「ensurePanel」 里绑定）；
+   * - **浮层一旦显示，就不再因「鼠标离开触发元素」而隐藏** —— 见 「onOut」 的注释。
+   *
+   * 这是**双保险**：延时够长 + 移入即取消。
+   */
   function scheduleHide() {
     cancelHide()
     hideTimer = setTimeout(() => {
       hideTimer = null
       hide()
-    }, 180)
+    }, 500)
   }
 
   /**
    * 定位：贴触发元素左下，**超出视口则翻到上方**。
    *
-   * ⚠️ 用 「getBoundingClientRect()「（视口坐标）+ 「position: fixed「：
-   * 用 「offsetTop「（文档坐标）会在页面滚动后错位。
+   * ⚠️ 用 getBoundingClientRect()（视口坐标）+ position: fixed：
+   * 用 offsetTop（文档坐标）会在页面滚动后错位。
+   *
+   * ★ 2026-12-02：**高度改为「能放多少放多少」**，让内容一次显示完全。
+   * 用户原话：「调整它的高度，让它一次显示完全，就不需要滚动了」。
+   * 高度上限由 CSS 的 max-height: calc(100vh - 16px) 保证，这里只需按
+   * **实际量到的高度**做翻转判断。
    */
   const place = (el) => {
     const p = ensurePanel()
@@ -3921,7 +3955,9 @@ function installScrollTipDelegation() {
     /** 优先在下方；下方放不下且上方更宽裕则翻上去。 */
     let top = r.bottom + gap
     if (top + h > vh - margin && r.top - gap - h > margin) top = r.top - gap - h
+    /** 两侧都放不下 ⇒ 顶到上边距（此时高度已被 CSS 夹到视口内，必然放得下）。 */
     if (top + h > vh - margin) top = Math.max(margin, vh - margin - h)
+    if (top < margin) top = margin
 
     p.style.left = left + 'px'
     p.style.top = top + 'px'
@@ -3934,16 +3970,49 @@ function installScrollTipDelegation() {
     currentEl = el
     const p = ensurePanel()
     p.textContent = text
-    /** ⚠️ 先 display:block 再量尺寸，否则 offsetHeight 恒 0、定位会算错。 */
+    /**
+     * ⚠️ 先 display:block 再量尺寸，否则 offsetHeight 恒 0、定位会算错。
+     * ⚠️ 同时把 scrollTop 归零：否则换一个 tip 会继承上一个的滚动位置。
+     */
     p.style.display = 'block'
+    p.scrollTop = 0
     place(el)
+  }
+
+  /**
+   * 滚轮：**鼠标还在触发元素上时，滚轮直接滚浮层**。
+   *
+   * 用户原话：
+   *
+   * > 「当它弹出来时，不需要鼠标放过去直接滚动就可以了」
+   *
+   * ⇒ 在 「document」 上捕获 「wheel」：只要浮层开着，且滚轮落在
+   * **触发元素或浮层自身**上，就把滚轮转给浮层。
+   *
+   * ⚠️ 必须 「preventDefault()」，否则页面会跟着滚 —— 那样浮层会与触发元素错位
+   * （我们的 「onScroll」 会把它隐藏，用户就更看不到了）。
+   */
+  const onWheel = (event) => {
+    if (panel === null || panel.style.display === 'none') return
+    const target = event.target
+    if (!(target instanceof Element)) return
+    const inPanel = panel.contains(target)
+    const inTrigger = currentEl !== null && currentEl.contains(target)
+    if (!inPanel && !inTrigger) return
+    /** 浮层自己不需要滚（内容已全部显示）⇒ 不拦截，让页面正常滚。 */
+    if (panel.scrollHeight <= panel.clientHeight) return
+    event.preventDefault()
+    panel.scrollTop += event.deltaY
   }
 
   const onOver = (event) => {
     const target = event.target
     if (!(target instanceof Element)) return
     /** ⚠️ 鼠标移到浮层自身不算「换了 tip」，否则会被当成 target 找不到属性而隐藏。 */
-    if (panel !== null && panel.contains(target)) return
+    if (panel !== null && panel.contains(target)) {
+      cancelHide()
+      return
+    }
     const el = target.closest('[' + ATTR + ']')
     if (el === null) {
       /** 移到了没有 tip 的地方 ⇒ 稍后隐藏（留时间给「移进浮层」）。 */
@@ -3967,6 +4036,12 @@ function installScrollTipDelegation() {
   }
 
   document.addEventListener('mouseover', onOver, true)
+  /**
+   * ⚠️ 「wheel」 必须 「{ passive: false }」 —— 默认 passive 会让
+   * 「preventDefault()」 失效（浏览器控制台会警告 "Unable to preventDefault
+   * inside passive event listener"），页面就会跟着滚、浮层错位。
+   */
+  document.addEventListener('wheel', onWheel, { capture: true, passive: false })
   window.addEventListener('scroll', onScroll, true)
   window.addEventListener('resize', onScroll)
   document.addEventListener('keydown', onKey)
@@ -3974,6 +4049,7 @@ function installScrollTipDelegation() {
   return () => {
     scrollTipInstalled = false
     document.removeEventListener('mouseover', onOver, true)
+    document.removeEventListener('wheel', onWheel, { capture: true })
     window.removeEventListener('scroll', onScroll, true)
     window.removeEventListener('resize', onScroll)
     document.removeEventListener('keydown', onKey)

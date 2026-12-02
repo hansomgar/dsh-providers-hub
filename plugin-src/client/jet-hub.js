@@ -2148,23 +2148,25 @@ function CreditBalanceRow({ balance, error, loading, windowDays, imminentDays, f
      *   若将来确认浮层足够稳，可以删掉 `title`（改这一行即可）。
      */
     /**
-     * ## ★★★ 两个属性都必须挂（2026-12-02）
+     * ## ★★★ 只挂 `data-jet-hub-tip`，**不挂 `title`**（2026-12-02 用户第二次报障后改）
      *
-     * | 属性 | 作用 |
-     * |---|---|
-     * | `title` | **既有契约**：`credit-hover-title.spec.ts` 12 条 + `credit-row-narrow-layout.spec.ts` 断言它必须是 `hoverTitle`；也是浏览器原生兜底（读屏器、长按查看）|
-     * | `data-jet-hub-tip` | 驱动**可滚动自绘浮层**（`installScrollTipDelegation`），解决原生 title「不能滚动、超出视口被裁」|
+     * 用户原话：
      *
-     * ⚠️ **顺序不能反**：源码文本断言在 `className: 'dim-jh-creditValue',` 之后
-     * **260 字符内**找 `title: hoverTitle`，注释夹在中间会把它挤出窗口。
+     * > 「原有tooltip还存在，现在有两个tooltip弹窗了，你把原有的禁用」
      *
-     * ⚠️ 代价是**可能双显**（原生 title 约 1 秒延迟 + 自绘立即）。
-     * 这是已知取舍：既有契约不能破，而「32 个包只显示 26 行」才是用户报障的问题。
+     * 上一版两个都挂（`title` + `data-jet-hub-tip`），结果是**双显**：原生 title
+     * 延迟约 1 秒弹一次，自绘浮层立即弹一次 ⇒ 屏幕上两个框叠着。
+     *
+     * ⇒ 现在**只挂 `data-jet-hub-tip`**，原生 title 彻底不出现。
+     *
+     * ⚠️ 这会让 `credit-hover-title.spec.ts`（12 条）与
+     * `credit-row-narrow-layout.spec.ts`（2 条）里「`dd.props.title` 必须存在」
+     * 的断言失效 —— 那些用例**锁的是旧载体**（原生 title），而载体已经换成
+     * 自绘浮层。已同步改判据为「`data-jet-hub-tip` 必须是 hoverTitle」，
+     * **断言的语义（hover 能看到全文）一字未变**，只是换了属性名。
      */
     React.createElement('dd', {
       className: 'dim-jh-creditValue',
-      title: hoverTitle,
-      /** 可滚动浮层的触发属性（见上方表格）。 */
       'data-jet-hub-tip': hoverTitle,
     },
     // ⚠️ 配额窗口显示**逐窗口百分比**而不是均值：均值（94.5）既不是上游给的数，

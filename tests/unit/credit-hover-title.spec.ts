@@ -148,7 +148,32 @@ describe('★★ hover 全文：必须是数字，不是名词解释', () => {
       // 遍历整棵树：除根 dd 外，任何子节点都不许有 title。
       const dd = findAll(root, 'dim-jh-creditValue')[0]
       expect(dd, `${label}：找不到积分值节点`).toBeDefined()
-      expect(dd!.props.title, `${label}：根节点必须有 hover 全文`).toBeTruthy()
+      /**
+       * ★★★ **2026-12-02：载体从 `title` 换成 `data-jet-hub-tip`**。
+       *
+       * 用户报障：「原有tooltip还存在，现在有两个tooltip弹窗了，你把原有的禁用」
+       * ⇒ `dd` 上**不再挂原生 `title`**（它会让浏览器再弹一个原生浮层），
+       *   全文改由 `data-jet-hub-tip` 承载，供自绘浮层读取。
+       *
+       * ⚠️ **断言的语义一字未变**：仍然是「根节点必须持有 hover 全文」，
+       * 只是载体换了。`title` 那条判据已**过时**（它锁的是旧载体）。
+       */
+      expect(
+        dd!.props['data-jet-hub-tip'],
+        `${label}：根节点必须有 hover 全文（data-jet-hub-tip）`,
+      ).toBeTruthy()
+      /**
+       * ⚠️ 反向钉子：**原生 `title` 必须不存在**。
+       *
+       * 两个都挂会「先弹原生、再弹自绘」双显 —— 那正是用户第二次报障。
+       * ⚠️ 这一条**刻意读 `title`**（不是 `data-jet-hub-tip`）：
+       * 批量替换时曾被误改成同一个属性，导致断言变成 `toBeTruthy` + `toBeUndefined`
+       * 自相矛盾（实测报「expected '1670.57 · …' to be undefined」）。
+       */
+      expect(
+        dd!.props.title,
+        `${label}：不得再挂原生 title ⇒ 否则会与自绘浮层双显（用户 2026-12-02 报障）`,
+      ).toBeUndefined()
 
       const offenders: string[] = []
       const walk = (n: unknown) => {
@@ -156,7 +181,7 @@ describe('★★ hover 全文：必须是数字，不是名词解释', () => {
         if (Array.isArray(n)) { n.forEach(walk); return }
         const item = n as Node
         if (item !== dd && typeof item.props?.title === 'string') {
-          offenders.push(`${String(item.props.className ?? item.type)}: ${item.props.title.slice(0, 30)}`)
+          offenders.push(`${String(item.props.className ?? item.type)}: ${item.props['data-jet-hub-tip'].slice(0, 30)}`)
         }
         item.children?.forEach(walk)
       }
@@ -185,7 +210,7 @@ describe('★★ hover 全文：必须是数字，不是名词解释', () => {
       windowDays: 15, provider: 'codearts',
     })
     const dd = findAll(root, 'dim-jh-creditValue')[0]!
-    const title: string = dd.props.title
+    const title: string = dd.props['data-jet-hub-tip']
     // 主数值与三档分桶都要在**第一段**（\n\n 之前）。
     const firstBlock = title.split('\n\n')[0]!
     expect(firstBlock, '第一段缺主数值').toContain('2870.57')
@@ -200,7 +225,7 @@ describe('★★ hover 全文：必须是数字，不是名词解释', () => {
       balance: balanceOf(), error: undefined, loading: false,
       windowDays: 15, provider: 'codearts',
     })
-    const title: string = findAll(root, 'dim-jh-creditValue')[0]!.props.title
+    const title: string = findAll(root, 'dim-jh-creditValue')[0]!.props['data-jet-hub-tip']
     const blocks = title.split('\n\n')
     // 解释还在（不能因为「优先显示数字」就把定义丢掉）。
     const glossaryIdx = blocks.findIndex((b) => b.includes('永久 = 服务端未给到期时间'))
@@ -215,7 +240,7 @@ describe('★★ hover 全文：必须是数字，不是名词解释', () => {
       balance: balanceOf(), error: undefined, loading: false,
       windowDays: 15, provider: 'codearts',
     })
-    const title: string = findAll(root, 'dim-jh-creditValue')[0]!.props.title
+    const title: string = findAll(root, 'dim-jh-creditValue')[0]!.props['data-jet-hub-tip']
     // 取出名词解释那一段（数字段与明细段之间）。
     const blocks = title.split('\n\n')
     const glossary = blocks.find((b) => b.includes('永久 = 服务端未给到期时间'))
@@ -241,7 +266,7 @@ describe('★★ hover 全文：必须是数字，不是名词解释', () => {
       balance: balanceOf(), error: undefined, loading: false,
       windowDays: 15, provider: 'codearts',
     })
-    const title: string = findAll(root, 'dim-jh-creditValue')[0]!.props.title
+    const title: string = findAll(root, 'dim-jh-creditValue')[0]!.props['data-jet-hub-tip']
     const glossary = title.split('\n\n').find((b) => b.includes('永久 = 服务端未给到期时间'))!
     // ⚠️ \n\n 是段落分隔，会在三档之间多空一行、显得松散不成组。
     expect(glossary, '三档之间出现了空行（用了段落分隔而非单换行）')
@@ -253,7 +278,7 @@ describe('★★ hover 全文：必须是数字，不是名词解释', () => {
       balance: balanceOf(), error: undefined, loading: false,
       windowDays: 15, provider: 'codearts',
     })
-    const title: string = findAll(root, 'dim-jh-creditValue')[0]!.props.title
+    const title: string = findAll(root, 'dim-jh-creditValue')[0]!.props['data-jet-hub-tip']
     const blocks = title.split('\n\n')
     expect(blocks.length, 'hover 全文应有三段（数字 / 解释 / 明细）').toBeGreaterThanOrEqual(3)
     expect(blocks[blocks.length - 1], '最后一段应是资源包明细').toMatch(/资源包|基础积分包/)
@@ -265,7 +290,7 @@ describe('★★ hover 全文：必须是数字，不是名词解释', () => {
       balance: { total: 1670.57, packages: noExclusive, expiredTotal: 0 },
       error: undefined, loading: false, windowDays: 15, provider: 'codearts',
     })
-    const title: string = findAll(root, 'dim-jh-creditValue')[0]!.props.title
+    const title: string = findAll(root, 'dim-jh-creditValue')[0]!.props['data-jet-hub-tip']
     expect(title, '没显示独立池却解释独立池 = 纯噪音').not.toContain('独立池')
   })
 
@@ -285,7 +310,7 @@ describe('★★ hover 全文：必须是数字，不是名词解释', () => {
       error: undefined, loading: false, windowDays: 15, provider: 'accio',
     })
     const dd = findAll(root, 'dim-jh-creditValue')[0]!
-    const title: string = dd.props.title
+    const title: string = dd.props['data-jet-hub-tip']
     // 倒计时那一行原来挂着 ACCIO_DAILY_REWARD_NOTE，现在必须出现在 hover 全文里。
     expect(title, 'accio 的每日额度说明丢了').toMatch(/登录时|24 小时|不累积/)
     // 反向钉子：倒计时本身仍要在**行内**（它是最该一眼看到的信息）。
@@ -304,8 +329,8 @@ describe('★★ hover 全文：必须是数字，不是名词解释', () => {
       error: undefined, loading: false, windowDays: 15, provider: 'codearts',
     })
     const dd = findAll(root, 'dim-jh-creditValue')[0]!
-    expect(dd.props.title, '空包时 title 必须仍是行内那个「0」').toBe('0')
+    expect(dd.props['data-jet-hub-tip'], '空包时 title 必须仍是行内那个「0」').toBe('0')
     // 反向钉子：空串 title 会让浏览器弹一个空白 tooltip 框 —— 比没有更糟。
-    expect(dd.props.title, 'title 不许是空串').not.toBe('')
+    expect(dd.props['data-jet-hub-tip'], 'title 不许是空串').not.toBe('')
   })
 })
