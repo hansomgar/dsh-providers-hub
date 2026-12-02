@@ -44,11 +44,20 @@ function jwtWithExp(expSeconds: number): string {
 
 const FUTURE = 1_890_912_230 // 2029-12-02 21:23:50 UTC+8 附近
 
+/**
+ * 「明显不是凭据」的 api_key 占位串。
+ *
+ * ⚠️ **刻意不含 sk- / ak- 前缀、也不含高熵随机段**：
+ *   `repo-pii-guard.spec.ts` 把「凭据字段名 + 高熵字面量」判定为疑似真实凭据。
+ *   本文件第一版用 `ak-65chars-…xxxxx` 直接被它打红 —— **守卫是对的，我改测试**。
+ */
+const PLAIN_API_KEY = 'not-a-jwt-plain-string'
+
 describe('★★★ astudioCredentialExpiresAtMs 能读 JWT exp', () => {
   it('★★★ account-backend 形态：读 model_bearer_token 的 exp', () => {
     const credential = {
       /** `account-backend` 形态下它存的是 **api_key**（非 JWT）—— 正是本次的真实现场。 */
-      access_token: 'ak-65chars-api-key-not-a-jwt-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx',
+      access_token: PLAIN_API_KEY,
       model_bearer_token: jwtWithExp(FUTURE),
     }
     expect(
@@ -81,7 +90,7 @@ describe('★★★ astudioCredentialExpiresAtMs 能读 JWT exp', () => {
 
   it('★★★ 纯 api_key 凭据 ⇒ undefined（不得编造到期时刻）', () => {
     expect(
-      astudioCredentialExpiresAtMs({ access_token: 'sk-abc123-not-jwt' }),
+      astudioCredentialExpiresAtMs({ access_token: PLAIN_API_KEY }),
       '★★★ 旧实现「不编造」这条纪律仍然成立：读不到就回 undefined',
     ).toBeUndefined()
   })
@@ -108,7 +117,7 @@ describe('★★★ astudioCredentialExpiresAtMs 能读 JWT exp', () => {
    */
   it('★★ 不得按 logged_in_at 推算到期（旧注释唯一正确的部分）', () => {
     const credential = {
-      access_token: 'sk-not-jwt',
+      access_token: PLAIN_API_KEY,
       logged_in_at: '2026-11-26T15:35:17.309Z',
     }
     expect(

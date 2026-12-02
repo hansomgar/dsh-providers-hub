@@ -8181,9 +8181,25 @@ function registerJetHubEndpoints(
             }
 
             if (imported !== undefined) {
+              /**
+               * ★★★ **有效期必须写真实值**（2026-12-03 用户报障：新登录的账号仍显示「未知」）。
+               *
+               * 与下面 Carrier 分支那处**同因**：原先都硬编码 `expiresAt: undefined`。
+               * 我第一轮只改了微信扫码那一处（L4727 附近），**漏了这两条**——
+               * 本仓反复记录的「同一语义多处实现必然漏一条」。
+               *
+               * ⇒ 现在**三处**全部用 `astudioCredentialExpiresAtMs`：
+               *
+               * | 路径 | 位置 |
+               * |---|---|
+               * | 微信扫码（`login.poll`）| 上一轮已修 |
+               * | **导入本机会话**（`loginMethod !== 'web'`）| **本处** |
+               * | **Carrier 网页登录**（短信 / 密码 / 扫码）| **下面那处** |
+               */
+              const expiresAt = astudioCredentialExpiresAtMs(imported)
               await pool.updateAccount(id, {
                 nickname: astudioAccountNickname(imported, id),
-                expiresAt: undefined,
+                ...(expiresAt === undefined ? {} : { expiresAt }),
                 refreshable: isAstudioRefreshable(imported),
               })
               return { ok: true, value: { accountId: id, loginUrl: '', reused: true } }
@@ -8218,9 +8234,39 @@ function registerJetHubEndpoints(
                 return
               }
               try {
+                /**
+                 * ★★★ **有效期必须写真实值**（2026-12-03 用户报障，本处是**主路径**）。
+                 *
+                 * ## 用户报障
+                 *
+                 * > 「为什么我新登录的一个帐号，它不会显示凭据有效期呀，是不是你没修复好呀」
+                 *
+                 * 实测那个账号（`astudio-ba8cb9e6`，`login_method=password`）：
+                 * 凭据里 `model_bearer_token` 是**正常的 155 字符 JWT**
+                 *（`astudioCredentialExpiresAtMs` 对它算出 2029-12-03 完全正确），
+                 * 但池条目里 `expiresAt` 仍是 `undefined`。
+                 *
+                 * ## 根因：我上一轮只改了一条路径
+                 *
+                 * AStudio 有**三条**写池的路径，我上一轮只改了「微信扫码」
+                 *（`login.poll` 里那处），**漏了**：
+                 *
+                 * | 路径 | `login_method` | 位置 |
+                 * |---|---|---|
+                 * | 微信扫码 | `wechat` | 上一轮已修 |
+                 * | 导入本机会话 | `local` | 上面那处（本次修）|
+                 * | **Carrier 网页登录**（短信 / **密码** / 扫码）| `password` / `sms` | **本处（本次修）**|
+                 *
+                 * ⇒ 用密码登录新建的账号**必然** `expiresAt: undefined`，
+                 *   与「修复是否生效」无关 —— 它压根没走那条被修的路径。
+                 *
+                 * ⚠️ 这正是本仓反复记录的「同一语义多处实现必然漏一条」。
+                 *   `astudioCredentialExpiresAtMs` 是唯一判据，三条路径都调它。
+                 */
+                const expiresAt = astudioCredentialExpiresAtMs(credential)
                 await pool.updateAccount(id, {
                   nickname: astudioAccountNickname(credential, id),
-                  expiresAt: undefined,
+                  ...(expiresAt === undefined ? {} : { expiresAt }),
                   refreshable: isAstudioRefreshable(credential),
                 })
               } catch (error) {
