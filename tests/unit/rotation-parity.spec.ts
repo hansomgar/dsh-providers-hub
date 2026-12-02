@@ -274,11 +274,33 @@ describe('rotationOrderOptionsOf：起点参数的生产来源', () => {
       .toEqual({ rotationStartId: 'b', enabledAccountIds: ['a', 'b'] })
   })
 
-  it('★★ 无起点 ⇒ 两个字段**都不出现**（不是 undefined 值，是没有键）', () => {
+  /**
+   * ★★★ **2026-12-02 修正：无起点时 `enabledAccountIds` 必须仍然出现**。
+   *
+   * ## 旧契约（已证伪）
+   *
+   * 原先断言「无起点 ⇒ 两个字段都不出现」。但那是**分叉的根因之一**：
+   * `orderCreditRows` 的最终 tiebreak 要用池位次对齐宿主的 `index`，
+   * 缺池序就只能退回「输入数组下标」⇒ 29 个同档账号时
+   * **面板第一行 ≠ 实际会用谁**（用户报障：「实际在用的是位次15，
+   * 但为什么位次15没排最前面」）。
+   *
+   * ## 新契约（两条互不依赖的输出）
+   *
+   * | 输出 | 何时给 | 用途 |
+   * |---|---|---|
+   * | `enabledAccountIds` | **只要拿得到池序就给** | tiebreak 基准（对齐宿主）|
+   * | `rotationStartId` | 只在设了起点时给 | 驱动 `rotateRows` |
+   *
+   * ⚠️ 旧契约里**仍然成立的那一半**：`rotationStartId` 不得出现
+   *（`rotateRows` 只在它非空时被调用；多传空串会让「没设」与「设了但空」
+   * 在日志里不可区分）。
+   */
+  it('★★ 无起点 ⇒ 有池序，但**没有** rotationStartId', () => {
     const options = rotationOrderOptionsOf(state([{ id: 'a' }], null))
-    expect(Object.keys(options)).toEqual([])
-    expect('rotationStartId' in options).toBe(false)
-    expect('enabledAccountIds' in options).toBe(false)
+    expect(Object.keys(options)).toEqual(['enabledAccountIds'])
+    expect('rotationStartId' in options, '不得出现 rotationStartId').toBe(false)
+    expect(options.enabledAccountIds, '★ 池序必须给（tiebreak 基准）').toEqual(['a'])
   })
 
   it('★ 有起点但池序拿不到（老宿主 / RPC 超时后 state 为 null）⇒ 只给起点', () => {
@@ -292,9 +314,17 @@ describe('rotationOrderOptionsOf：起点参数的生产来源', () => {
     }
   })
 
-  it('★ 起点是空串 / 非字符串 ⇒ 空选项（与「无起点」同义）', () => {
+  /**
+   * ★ 起点是空串 / 非字符串 ⇒ 与「无起点」同义。
+   *
+   * ⚠️ 2026-12-02：池序仍要给（tiebreak 基准与有没有起点无关），
+   * 但 `rotationStartId` 不得出现。
+   */
+  it('★ 起点是空串 / 非字符串 ⇒ 无 rotationStartId（池序仍给）', () => {
     for (const bad of ['', 0, null, undefined, {}, []]) {
-      expect(rotationOrderOptionsOf(state([{ id: 'a' }], bad))).toEqual({})
+      const options = rotationOrderOptionsOf(state([{ id: 'a' }], bad))
+      expect('rotationStartId' in options, `bad=${String(bad)}`).toBe(false)
+      expect(options.enabledAccountIds, `bad=${String(bad)}：池序仍要给`).toEqual(['a'])
     }
   })
 

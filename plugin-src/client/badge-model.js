@@ -1567,9 +1567,33 @@ export function rotationIdsOf(rotationState) {
  */
 export function rotationOrderOptionsOf(rotationState) {
   if (rotationState === null || typeof rotationState !== 'object') return {};
-  const selected = rotationState.selected;
-  if (typeof selected !== 'string' || selected.length === 0) return {};
+  /**
+   * ★★★ **池序必须始终传入，不能只在设了起点时传**（2026-12-02 修）。
+   *
+   * ## 缺陷
+   *
+   * 原实现：`selected` 为空就直接 `return {}` ⇒ **不设起点时没有池序**。
+   * 而 `orderCreditRows` 的最终 tiebreak 要用池位次对齐宿主的 `index`
+   * （宿主输入数组就是池序）⇒ 缺池序就只能退回「输入数组下标」
+   * ⇒ 29 个账号全同档时面板第一行 ≠ 实际会用谁（用户报障）。
+   *
+   * ⇒ 拆成两条**互不依赖**的输出：
+   *
+   * | 输出 | 何时给 | 用途 |
+   * |---|---|---|
+   * | `enabledAccountIds` | **只要拿得到池序就给** | tiebreak 基准（对齐宿主）|
+   * | `rotationStartId` + `tierAtSelection` | 只在设了起点时给 | 驱动 `rotateRows` |
+   *
+   * ⚠️ 保持既有不变量：**没设起点时不得出现 `rotationStartId` 键**
+   * （`rotateRows` 只在它非空时被调用；多传空串会让「没设」与「设了但空」
+   * 在日志里不可区分）。
+   */
   const ids = rotationIdsOf(rotationState);
+  const selected = rotationState.selected;
+  const hasStart = typeof selected === 'string' && selected.length > 0;
+  /** 池序：无条件带上（它是 tiebreak 基准，与有没有起点无关）。 */
+  const pool = ids.length === 0 ? {} : { enabledAccountIds: ids };
+  if (!hasStart) return pool;
   /**
    * ★ **起点选定时的档位快照**（S6，2026-11-20）。
    *
@@ -1582,9 +1606,7 @@ export function rotationOrderOptionsOf(rotationState) {
   const tier = typeof rotationState.tierAtSelection === 'string'
     ? { tierAtSelection: rotationState.tierAtSelection }
     : {};
-  return ids.length === 0
-    ? { rotationStartId: selected, ...tier }
-    : { rotationStartId: selected, enabledAccountIds: ids, ...tier };
+  return { rotationStartId: selected, ...pool, ...tier };
 }
 
 /**
@@ -1886,9 +1908,64 @@ export function orderCreditRows(rows, options = {}) {
     return Number.isFinite(until) && until > 0 ? until : Number.POSITIVE_INFINITY;
   };
 
+  /**
+   * ★★★ **池位次**（2026-12-02，用户报障「实际在用的账号没排最前」后修）。
+   *
+   * ## 缺陷（真实数据实测）
+   *
+   * 用户报障：
+   *
+   * > 「这个积分弹窗的排序还是有问题，像图中，实际上在用的是位次15，
+   * >   但是为什么位次15没有排到最前面」
+   *
+   * 真实数据（workbuddy 29 个账号）：
+   *
+   * | | 宿主 `rankBuddyAccountsByBalance` | 面板 `orderCreditRows` |
+   * |---|---|---|
+   * | 输入数组 | `state.accounts` 过滤后的**池序** | `value.accounts`（**另一处构造**）|
+   * | 第 1 位 | `cdefcf1f` | `98233544` |
+   *
+   * **29 个账号全部同档**（元组 `[3,0]` = none）⇒ 档位排序完全不起作用
+   * ⇒ 最终顺序 **100% 由 tiebreak 的 `index`（输入数组下标）决定**
+   * ⇒ 两侧输入顺序不同 ⇒ **面板第一行 ≠ 实际会用谁**。
+   *
+   * 实测同一批账号换个输入顺序，第 1 名就从 `ffa67af2` 变成 `98233544`
+   * —— 这直接证明「结果由输入顺序决定」。
+   *
+   * ## 修法
+   *
+   * tiebreak 从「输入数组下标」改成「**池位次**」：从 `enabledAccountIds`
+   * （池序）查位置，**两侧共用同一个基准**。
+   *
+   * ⚠️ 这与 `rotateRows` 里已有的 `poolPosOf`（本文件 L2350 一带）
+   * **同一份语义** —— 它已经证明是对的（S7 第四次修正就靠它）。
+   * ⇒ 不要再写第二套，直接复用同一个判据。
+   *
+   * ⚠️ 查不到（账号刚被删 / 池为空）⇒ 回落到输入下标，保持稳定
+   * （`Number.MAX_SAFE_INTEGER` 会让它们全挤到最后且顺序随引擎漂移）。
+   */
+  const poolIds = Array.isArray(options.enabledAccountIds) ? options.enabledAccountIds : [];
+  const poolPosCache = new Map();
+  const poolPosOfRow = (row) => {
+    const id = row?.accountId;
+    if (typeof id !== 'string' || poolIds.length === 0) return undefined;
+    if (poolPosCache.has(id)) return poolPosCache.get(id);
+    const at = poolIds.indexOf(id);
+    const value = at < 0 ? undefined : at;
+    poolPosCache.set(id, value);
+    return value;
+  };
+
   const decorated = copy.map((row, index) => ({
     row,
     index,
+    /**
+     * ★ 排序用的位次：**优先池位次，缺失才回落输入下标**。
+     * ⚠️ 两者不能混用同一个字段（会失去「是否查到」的区分）。
+     */
+    position: poolPosOfRow(row) ?? index,
+    /** ★ 是否真的查到了池位次（用于同值时让「查到的」优先于「回落的」）。 */
+    hasPoolPos: poolPosOfRow(row) !== undefined,
     rank: rankOf(row),
     /**
      * ⚠️ 这里**不再**只在 `strict` 模式下沉底：
@@ -1923,6 +2000,26 @@ export function orderCreditRows(rows, options = {}) {
     || (strict
       ? (a.usable - b.usable)
       : compareTierRank(a.rank, b.rank))
+    /**
+     * ★★★ **最终 tiebreak：池位次，不是输入数组下标**（2026-12-02 修）。
+     *
+     * ## 为什么必须换
+     *
+     * 原先是 `a.index - b.index`，而 `index` 是**传入数组的下标**。
+     * 宿主与面板传入的数组**顺序不同**（宿主 = 池序，面板 = `value.accounts`）
+     * ⇒ 29 个账号全同档时，档位排序不起作用 ⇒ **结果完全由输入顺序决定**
+     * ⇒ 面板第一行 ≠ 实际会用谁（用户报障）。
+     *
+     * 实测同一批账号换个输入顺序，第 1 名就从 `ffa67af2` 变成 `98233544`。
+     *
+     * ⇒ 改用 `position`（= 池位次），两侧共用同一个基准。
+     *
+     * ⚠️ `hasPoolPos` 那一格：查不到池位次的（账号刚删）排在同值之后，
+     *   而不是靠 `index` 与真实位次混比（混比会让「删掉的号」插到中间）。
+     */
+    || (a.hasPoolPos === b.hasPoolPos ? 0 : (a.hasPoolPos ? -1 : 1))
+    || (a.position - b.position)
+    /** ⚠️ 最后仍以输入下标兜底：保证全序确定，不依赖引擎的稳定排序。 */
     || (a.index - b.index));
   const orderedByStrategy = decorated.map((entry) => entry.row);
   // 「轮换起点」：在上面的策略序之上，按 S4 语义旋转（与后端 rotateFromPreferred 同构）
