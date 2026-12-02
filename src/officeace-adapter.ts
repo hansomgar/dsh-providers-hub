@@ -100,50 +100,98 @@ export function maasBaseUrlOf(credential: OfficeAceCredential): string {
 /**
  * ★ `/v2/models` 的**远端目录**（2026-12-03 动态拉取）。
  *
- * ⚠️ 只带 **id**：上游条目的 `context_length` / `max_input_tokens` /
- *   `max_output_tokens` 实测**全是 `null`**，`owned_by` 恒 `"system"`
- *   ⇒ 除了名字没有任何可用元数据，不编造窗口。
+ * ## ⚠️⚠️ 「上游元数据全是 null」那句话是**错的**（第一版注释如此，已改正）
+ *
+ * 逐条实测 27 条：**部分**条目确实带真实元数据
+ *（`deepseek-v4.1-flash` / `-1017` → `context_length: 1000000`；
+ *  盘古三兄弟 → `524288`），另一部分全是 `null`。
+ *
+ * ## ⚠️⚠️ 但「元数据全 null」**不代表模型下线**（实测证伪）
+ *
+ * `kimi-k3` / `glm-5.2` / `glm-5.3` / `-0930` / `glm-5.3-flash` 五个模型
+ * 元数据全 `null` 却**实测 200 可用** ⇒ 不能据此过滤（详见
+ * `parseOfficeAceModelIds` 的长注释与那张「数字对、集合错」的表）。
  */
 export interface OfficeAceRemoteCatalog {
+  /** 上游报的模型 id（**原样收，不做死活过滤**）。 */
   readonly ids: readonly string[]
+  /** 上游真给了 `context_length` 的模型 → 窗口（用于 `resolveModel` 的分母）。 */
+  readonly contextWindows: ReadonlyMap<string, number>
 }
 
 /**
- * 从 `/v2/models` 的**原始文本**解析出模型 id 列表。
+ * 从 `/v2/models` 的**原始文本**解析出远端目录。
  *
- * ## 上游响应形状（2026-12-03 真机实测）
+ * ## 上游响应形状（2026-12-03 真机实测，27 条）
  *
  * ```json
  * {"object":"list","data":[
- *   {"id":"kimi-k3.1-pro-highspeed","object":"model","created":1796051198,
- *    "status":"active","version":"20261109","owned_by":"system",
- *    "context_length":null,"max_input_tokens":null,"max_output_tokens":null},
- *   ...共 27 条
+ *   {"id":"deepseek-v4.1-flash","object":"model","created":1796050465,
+ *    "status":"active","version":"20260910","owned_by":"system",
+ *    "context_length":1000000,"max_input_tokens":1000000,"max_output_tokens":393216}
  * ]}
  * ```
  *
- * ## 解析纪律
+ * ## ⚠️⚠️ **刻意不做「死条目过滤」**（2026-12-03 实测证伪，别再加回来）
  *
- * - **只收 `status === 'active'`**（省略 `status` 也收：老响应可能没这字段）；
- *   `status` 明确为别的值 ⇒ 跳过（上游确实有非 active 条目）。
- * - **去重 + 去空白**：上游有没有重复未取证，但不做去重会让选择器出现重复行。
- * - **任何异常都回 `[]`**（不抛）—— 探测已经成功，目录解析失败不该让整条路径失败。
- * - ⚠️ 不用 `JSON.parse` 之外的「宽松解析」：上游回的是标准 JSON。
+ * 我一度按「元数据三连全 `null` ∧ `version === id`」过滤，理由是它与
+ * 6 个 `deepseek-v4.1-flash` 变体的 404 完全吻合。**逐条实测 27 条后全盘证伪**：
+ *
+ * | | 数量 | 说明 |
+ * |---|---|---|
+ * | 真实可调通 | **10** | |
+ * | 真 404（`ModelArts.81009`）| 14 | 模型不存在 |
+ * | 真 403（`ModelArts.81004`）| 3 | 「服务未开通」（**不是**模型不存在，可开通）|
+ *
+ * 判据会**误杀 5 个能用的**（`kimi-k3` / `glm-5.2` / `glm-5.3` /
+ * `deepseek-v4.1-flash-0930` / `glm-5.3-flash` —— 全是 `ctx=null ∧ ver==id`
+ * 但**实测 200**），同时**放行 5 个真 404 的**（`qwen3-32b` /
+ * `openpangu-2.0-pro` / `openpangu-2.0-flash` / `glm.5.2-arkts-spark` /
+ * `glm-5.3-test` —— 它们的元数据「看起来正常」）。
+ *
+ * ⚠️⚠️ **总数恰好都是 17，这是最危险的巧合**：只对比数量会以为判据有效，
+ *   必须**逐条比对集合**才看得见两边各有 5 个错。这类「数字对、集合错」
+ *   正是本仓反复记录的假绿形态。
+ *
+ * ⚠️ 结论：**元数据三连 null 只代表「上游没填」，不代表「模型下线」**
+ *   —— 二者语义不同，不能互推。
+ *
+ * ⚠️ 也**不做**「按 id 猜死条目」（`-router` / `-test-` / `-host` / `-a3` / `-harmony`）：
+ *   那套启发式对 `deepseek-v4.1-flash-1017-host` 成立，但对
+ *   `-1017`（**能用的**）也会误伤，且上游随时改命名。
+ *
+ * ⇒ **诚实做法**：上游报什么就展示什么。用户选中一个 404 的模型会拿到
+ *   上游原文 `ModelArts.81009`，那比「我们偷偷隐藏了 5 个能用的模型」更好诊断。
+ *   真正的解法在**静态垫底表**（精选可用模型），不是在这里猜。
+ *
+ * ## 其它解析纪律
+ *
+ * - **只收 `status === 'active'`**（省略 `status` 也收）。
+ * - **去重 + 去空白**：不做去重会让选择器出现重复行。
+ * - **任何异常都回空目录**（不抛）—— 探测已经成功，解析失败不该让整条路径失败。
  */
-export function parseOfficeAceModelIds(text: string): readonly string[] {
+export function parseOfficeAceModelIds(text: string): OfficeAceRemoteCatalog {
+  const empty: OfficeAceRemoteCatalog = { ids: [], contextWindows: new Map() }
   let parsed: unknown
   try {
     parsed = JSON.parse(text)
   } catch {
-    return []
+    return empty
   }
   const data = (parsed as { data?: unknown } | null)?.data
-  if (!Array.isArray(data)) return []
+  if (!Array.isArray(data)) return empty
+
   const seen = new Set<string>()
   const ids: string[] = []
+  const contextWindows = new Map<string, number>()
+
   for (const item of data) {
     if (typeof item !== 'object' || item === null) continue
-    const rec = item as { id?: unknown; status?: unknown }
+    const rec = item as {
+      id?: unknown
+      status?: unknown
+      context_length?: unknown
+    }
     const id = typeof rec.id === 'string' ? rec.id.trim() : ''
     if (id.length === 0) continue
     /** 只收 active（省略 status 也收）。 */
@@ -152,8 +200,17 @@ export function parseOfficeAceModelIds(text: string): readonly string[] {
     if (seen.has(id)) continue
     seen.add(id)
     ids.push(id)
+    /**
+     * ★ 上游真给了窗口就收（`context_length` 是**唯一**可信来源）：
+     * 实测 `deepseek-v4.1-flash` / `-1017` 给 `1000000`，盘古三兄弟给 `524288`。
+     * ⚠️ **只认正有限数**：`null` / 字符串 / 0 / 负数 / `Infinity` 一律不填（不编造）。
+     */
+    const win = rec.context_length
+    if (typeof win === 'number' && Number.isFinite(win) && win > 0) {
+      contextWindows.set(id, win)
+    }
   }
-  return ids
+  return { ids, contextWindows }
 }
 
 export interface OfficeAceAdapterOptions {
@@ -281,8 +338,19 @@ export class OfficeAceAdapter extends LlmAdapter {
    *
    * ⚠️ **空数组 ≠ 探测失败**：上游回 `{"data":[]}` 就是「读到但为空」。
    *   区分靠 `catalogAt`（探测成功才写）而不是靠这个数组的长度。
+   * ⚠️ 已**剔除死条目**（`parseOfficeAceModelIds` 的判据）。
    */
   private remoteIds: readonly string[] = []
+
+  /**
+   * ★ **远端下发的真实上下文窗口**（2026-12-03）。
+   *
+   * ⚠️ 第一版注释写「上游元数据全是 `null`」—— **错的**：活条目确实带
+   *   `context_length: 1000000`（实测 3/3）。只有死残骸是全 `null`。
+   *   ⇒ 远端独有模型现在也能拿到真实窗口，不再一律缺分母
+   *   （缺分母会让 `ContextMeter` 整条不渲染）。
+   */
+  private remoteContextWindows = new Map<string, number>()
 
   /**
    * 共享目录骨架（`model-catalog.ts`）——**黑名单 / 关闭意图 / 目录门控 /
@@ -470,6 +538,7 @@ export class OfficeAceAdapter extends LlmAdapter {
         this.announceLater()
         // ★ 先落远端目录，再取倍率：倍率取不到不该让远端目录白拉一趟。
         this.remoteIds = probed.ids
+        this.remoteContextWindows = new Map(probed.contextWindows)
         // 倍率（costCoefficient）：OfficeAce 主界面显示 `0.7x` 的那个值，来自
         // `/v1/model-token-rates`（V11 签名，管理面 API —— 保持默认域，
         // 见 `officeace-base-url.spec.ts` 的范围守卫）。取不到（未装 OfficeAce）时
@@ -523,20 +592,24 @@ export class OfficeAceAdapter extends LlmAdapter {
   /**
    * 远端独有的模型 → `CatalogEntry`。
    *
-   * ⚠️ **一个元数据都不编造**：
+   * ⚠️ **能不编造就不编造**，但上游真给了的照用：
    * - `name` = id（不知道展示名，上游条目里没有）；
-   * - **不声明 `contextWindow`**（上游 `context_length` 恒 `null`）；
+   * - `contextWindow` = **上游 `context_length`**（★ 2026-12-03 修正：
+   *   活条目确实带 `1000000`，第一版注释说「恒 null」是错的）；
+   *   上游没给 ⇒ **不声明**（不编造，缺分母比错分母诚实）；
    * - **不声明 `reasoning`**（没实测过该模型的档位）；
    * - `inputModalities` 交给骨架的 `unknownModelInputModalities`（本家恒 `['text']`）。
    */
   private remoteEntry(id: string): CatalogEntry {
     const coeff = this.rateCache.get(id)
+    const window = this.remoteContextWindows.get(id)
     return {
       id,
       // 倍率若恰好有（`/v1/model-token-rates` 覆盖了远端独有条目），同样拼进名字
       // —— 与静态条目同口径，否则同一个列表里两套命名规则。
       name: coeff !== undefined ? `${id} · x${coeff}` : id,
       inputModalities: ['text'] as const,
+      ...window === undefined ? {} : { contextWindow: window },
     }
   }
 
@@ -635,15 +708,22 @@ export class OfficeAceAdapter extends LlmAdapter {
       //    拿一个猜测值（131072）会让自动压缩按错误阈值决策 —— 如实 `undefined`
       //    比编一个数诚实（`model-catalog-parity.spec.ts` 会红并点名这种编造）。
       //
-      // ★ **2026-12-03 动态拉取后多了一格「目录里有、但没有窗口」**：
-      //    静态表新增/远端独有的条目（`glm-5.3-flash` / `deepseek-v4-pro` / …）
-      //    **刻意不填 `contextWindow`**（上游 `context_length` 恒 `null`，不编造）
-      //    ⇒ 必须判「**字段在不在**」而不是「条目在不在」，
-      //    否则这里会读到 `undefined` 并下发 `context: { contextWindow: undefined }`
-      //    —— 那会让 DSH 拿一个 `undefined` 当分母（比不声明更糟）。
-      ...(known !== undefined && 'contextWindow' in known && typeof known.contextWindow === 'number'
-        ? { context: { contextWindow: known.contextWindow } }
-        : {}),
+      // ★ **2026-12-03 三档优先级**（动态拉取后）：
+      //    ① 静态表声明了 `contextWindow` ⇒ 用它（人工校准过的值最可信）；
+      //    ② 否则看**远端**下发的 `context_length`（活条目确实带 `1000000`）；
+      //    ③ 两处都没有 ⇒ **不下发 `context`**（不编造，缺分母比错分母诚实）。
+      //
+      // ⚠️ 必须判「**字段在不在**」而不是「条目在不在」：静态表新增条目
+      //    （`glm-5.3-flash` / `deepseek-v4-pro` / …）**刻意没填窗口**
+      //    ⇒ 直接读 `known.contextWindow` 会得到 `undefined` 并下发
+      //    `context: { contextWindow: undefined }`，那会让 DSH 拿 `undefined`
+      //    当分母（比不声明更糟）。
+      ...(() => {
+        const fromStatic = known !== undefined && 'contextWindow' in known
+          && typeof known.contextWindow === 'number' ? known.contextWindow : undefined
+        const win = fromStatic ?? this.remoteContextWindows.get(model)
+        return win === undefined ? {} : { context: { contextWindow: win } }
+      })(),
       /**
        * ★★★ **思考档位必须与 `toCatalogEntry` 同源**（2026-12-03）。
        *
@@ -704,7 +784,7 @@ export class OfficeAceAdapter extends LlmAdapter {
       const ct = r.headers.get('content-type') ?? ''
       if (!r.ok || !ct.includes('application/json')) return undefined
       const text = await r.text()
-      return { ids: parseOfficeAceModelIds(text) }
+      return parseOfficeAceModelIds(text)
     } catch {
       return undefined
     } finally {

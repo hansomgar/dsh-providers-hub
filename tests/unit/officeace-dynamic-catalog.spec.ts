@@ -96,9 +96,13 @@ function modelsFetch(ids: readonly string[]): { fetchImpl: typeof fetch; calls: 
 }
 
 describe('★★★ parseOfficeAceModelIds（远端目录解析）', () => {
+  /**
+   * ⚠️ 返回结构是 `{ ids, contextWindows }`（2026-12-03 改：顺带收上游真窗口）。
+   *   第一版返回裸数组，改结构后这几条断言必须跟着改。
+   */
   it('★★★ 解析正常响应并去重', () => {
     const text = modelsResponse(['a', 'b', 'a'])
-    expect(parseOfficeAceModelIds(text)).toEqual(['a', 'b'])
+    expect(parseOfficeAceModelIds(text).ids).toEqual(['a', 'b'])
   })
 
   it('★★ 剔除 status 非 active 的条目（省略 status 仍收）', () => {
@@ -106,27 +110,90 @@ describe('★★★ parseOfficeAceModelIds（远端目录解析）', () => {
       data: [
         { id: 'active-1', status: 'active' },
         { id: 'dead', status: 'inactive' },
+        { id: 'disabled-1', status: 'disabled' },
         { id: 'no-status' },
         { id: 'blank-status', status: '  ' },
       ],
     })
-    const ids = parseOfficeAceModelIds(text)
+    const ids = parseOfficeAceModelIds(text).ids
     expect(ids, '★ inactive 必须剔除').not.toContain('dead')
+    /**
+     * ★★★ **`status: "disabled"` 必须剔除**（2026-12-03 真机验证）：
+     *   上游这 3 条 `disabled` 恰好就是实测回 `403 ModelArts.81004`
+     *   （「服务未开通」）的那 3 个盘古/arkts 模型 —— `status` 是**唯一可靠的**
+     *   上游权威信号（对比「元数据三连 null」那套已被证伪的启发式）。
+     */
+    expect(ids, '★★★ disabled 必须剔除（实测 403 的那三个）').not.toContain('disabled-1')
     expect(ids, '★ 省略 status 视为 active').toContain('no-status')
     expect(ids, '★ 空白 status 视为省略').toContain('blank-status')
   })
 
   it('★★ 去空白 + 剔除空 id', () => {
     const text = JSON.stringify({ data: [{ id: '  padded  ' }, { id: '   ' }, { noId: 1 }] })
-    expect(parseOfficeAceModelIds(text)).toEqual(['padded'])
+    expect(parseOfficeAceModelIds(text).ids).toEqual(['padded'])
   })
 
-  it('★★★ 畸形输入一律回 []（不抛）', () => {
+  it('★★★ 畸形输入一律回空目录（不抛）', () => {
     for (const bad of ['', 'not json', '{}', '{"data":null}', '{"data":{}}', 'null', '[]']) {
+      const parsed = parseOfficeAceModelIds(bad)
+      expect(parsed.ids, `★★★ ${JSON.stringify(bad)} 不得抛错`).toEqual([])
+      expect(parsed.contextWindows.size, '★ 畸形输入不得产出窗口').toBe(0)
+    }
+  })
+
+  /**
+   * ★★★ **不得按「元数据三连 null」过滤**（2026-12-03 实测证伪，别再加回来）。
+   *
+   * | | 数量 |
+   * |---|---|
+   * | 真实可调通 | **10** |
+   * | 真 404（`81009`）| 14 |
+   * | 真 403（`81004`，`status: disabled`）| 3 |
+   *
+   * 「`ctx===null` ∧ `version===id`」这套判据会**误杀 5 个能用的**
+   *（`kimi-k3` / `glm-5.2` / `glm-5.3` / `-0930` / `glm-5.3-flash` 实测 200）
+   * 同时**放行 5 个真 404 的**（`qwen3-32b` 等）。
+   *
+   * ⚠️⚠️ **总数恰好都是 17**，只比数量会以为判据有效 —— 必须逐条比集合。
+   */
+  it('★★★ 元数据全 null 的模型必须保留（不得当下线）', () => {
+    const text = JSON.stringify({
+      data: [
+        /** 实测 200，但元数据全 null —— 不许被过滤。 */
+        { id: 'kimi-k3', status: 'active', version: 'kimi-k3', context_length: null, max_input_tokens: null, max_output_tokens: null },
+        { id: 'glm-5.2', status: 'active', version: 'glm-5.2', context_length: null, max_input_tokens: null, max_output_tokens: null },
+        { id: 'deepseek-v4.1-flash-0930', status: 'active', version: 'deepseek-v4.1-flash-0930', context_length: null, max_input_tokens: null, max_output_tokens: null },
+        /** 实测 200，且带真窗口。 */
+        { id: 'deepseek-v4.1-flash', status: 'active', version: '20260910', context_length: 1000000, max_input_tokens: 1000000, max_output_tokens: 393216 },
+      ],
+    })
+    const ids = parseOfficeAceModelIds(text).ids
+    for (const mustKeep of ['kimi-k3', 'glm-5.2', 'deepseek-v4.1-flash-0930', 'deepseek-v4.1-flash']) {
       expect(
-        parseOfficeAceModelIds(bad),
-        `★★★ ${JSON.stringify(bad)} 不得抛错`,
-      ).toEqual([])
+        ids,
+        `★★★ ${mustKeep} 实测 200 可用 —— 元数据为 null 不代表下线，不得过滤`,
+      ).toContain(mustKeep)
+    }
+  })
+
+  it('★★ 收上游真窗口（只认正有限数）', () => {
+    const text = JSON.stringify({
+      data: [
+        { id: 'with-window', status: 'active', context_length: 1000000 },
+        { id: 'null-window', status: 'active', context_length: null },
+        { id: 'zero-window', status: 'active', context_length: 0 },
+        { id: 'neg-window', status: 'active', context_length: -5 },
+        { id: 'str-window', status: 'active', context_length: '1048576' },
+        { id: 'inf-window', status: 'active', context_length: null },
+      ],
+    })
+    const { contextWindows } = parseOfficeAceModelIds(text)
+    expect(contextWindows.get('with-window'), '★ 真窗口要收').toBe(1000000)
+    for (const bad of ['null-window', 'zero-window', 'neg-window', 'str-window', 'inf-window']) {
+      expect(
+        contextWindows.has(bad),
+        `★★ ${bad} 不得产出窗口（不编造：null / 0 / 负数 / 字符串一律不填）`,
+      ).toBe(false)
     }
   })
 })
