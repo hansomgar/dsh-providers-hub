@@ -3970,14 +3970,81 @@ function installScrollTipDelegation() {
   /** 全局唯一的浮层节点（懒创建，首次悬停时才插进 body）。 */
   let panel = null
   let hideTimer = null
+  /**
+   * ★★★ **显示延时计时器**（2026-12-02 用户要求）。
+   *
+   * ## 用户原话
+   *
+   * > 「浮层现在出现得太快了，把它改成跟原生的tooltip一样停留多少毫秒才出现」
+   *
+   * ## 缺陷
+   *
+   * 原实现 「onOver「 命中触发元素就**立即** 「show(el)「 ——
+   * 鼠标扫过面板时一路弹出浮层，非常吵。
+   *
+   * ## 原生 「title「 的行为
+   *
+   * Chromium 的 「title「 tooltip 默认 **约 500ms** 后出现
+   *（「kTooltipTimeoutMs「，实际 500~700ms 之间）。
+   *
+   * ## 修法
+   *
+   * 悬停命中后**等 500ms** 再 「show「；期间鼠标离开（或移到别的 tip）
+   * 就取消计时 ⇒ 快速扫过不会弹任何东西。
+   *
+   * | 常量 | 值 | 含义 |
+   * |---|---|---|
+   * | 「SHOW_DELAY_MS「 | **500** | 悬停多久才显示（对齐原生）|
+   * | 「HIDE_DELAY_MS「 | **300** | 离开后多久消失（上一轮用户定）|
+   *
+   * ⚠️ 这两个值是**独立**的，别合并成同一个常量：显示要「慢」（防误触），
+   *   隐藏要「快」（不挡视线）。原生 tooltip 也是这个组合。
+   */
+  const SHOW_DELAY_MS = 500
+  /**
+   * 离开后多久消失（毫秒）。
+   *
+   * 演进：
+   *
+   * | 版本 | 延时 | 报障 / 要求 |
+   * |---|---|---|
+   * | 初版 | 180ms | ⚠️「鼠标还没放过去，它就消失了」|
+   * | 2026-12-02 | 500ms | ✅ 能移进浮层了 |
+   * | **2026-12-02 晚** | **300ms** | 用户要求「改成300ms」（觉得 500 太黏）|
+   *
+   * ⚠️ 与 「SHOW_DELAY_MS「 **刻意不同**：显示要慢（防误触），隐藏要快（不挡视线）。
+   */
+  const HIDE_DELAY_MS = 300
   /** 当前触发元素（用于比对「鼠标是否还在同一个 tip 上」）。 */
   let currentEl = null
+  /**
+   * 待显示的元素 + 它的计时器。
+   *
+   * ⚠️ 必须单独存「待显示的是谁」：计时器触发时要再确认一次
+   *   「鼠标仍在它上面」，否则会出现「已移到别处但浮层照弹」。
+   */
+  let showTimer = null
+  let pendingEl = null
 
   const cancelHide = () => {
     if (hideTimer !== null) {
       clearTimeout(hideTimer)
       hideTimer = null
     }
+  }
+
+  /**
+   * 取消**待显示**的计时（尚未 「show「 的那一次）。
+   *
+   * ⚠️ 与 「cancelHide「 **不能合并**：一个是「取消即将出现」，
+   *   一个是「取消即将消失」，语义相反。
+   */
+  const cancelShow = () => {
+    if (showTimer !== null) {
+      clearTimeout(showTimer)
+      showTimer = null
+    }
+    pendingEl = null
   }
 
   const ensurePanel = () => {
@@ -3998,6 +4065,14 @@ function installScrollTipDelegation() {
 
   const hide = () => {
     cancelHide()
+    /**
+     * ★ **也要取消「待显示」的计时**（2026-12-02）。
+     *
+     * 否则：悬停 → 计时启动 → 用户滚页面（「onScroll「 调 「hide()「）→
+     * 500ms 到点 → **浮层在已隐藏的状态下又被弹出来**。
+     * ⇒ 「hide「 的语义必须是「现在和将来都不显示」。
+     */
+    cancelShow()
     currentEl = null
     if (panel !== null) {
       panel.style.display = 'none'
@@ -4033,7 +4108,52 @@ function installScrollTipDelegation() {
     hideTimer = setTimeout(() => {
       hideTimer = null
       hide()
-    }, 300)
+    }, HIDE_DELAY_MS)
+  }
+
+  /**
+   * ★★★ **延时显示**（2026-12-02 用户要求）。
+   *
+   * > 「浮层现在出现得太快了，把它改成跟原生的tooltip一样停留多少毫秒才出现」
+   *
+   * ## 行为
+   *
+   * | 事件 | 结果 |
+   * |---|---|
+   * | 悬停进入 tip | 启动 500ms 计时，**到点才 「show「** |
+   * | 计时期间移到**别的** tip | 取消旧的、为新元素重新计时 |
+   * | 计时期间离开（无 tip） | 取消（「cancelShow「）—— 什么都不弹 |
+   * | 计时期间移进**已显示的浮层** | 取消（不该再弹一次） |
+   * | 已经显示着 → 移到同一元素 | 「cancelShow「 + 「cancelHide「（保持显示） |
+   *
+   * ## ⚠️ 两个必须的细节
+   *
+   * 1. **计时器回调里要再确认一次 「pendingEl「**：500ms 内鼠标可能已经
+   *    移到别处，靠 「cancelShow()「 清 「pendingEl = null「 兜住。
+   * 2. **「show()「 里要清 「showTimer「**：它可能被直接调用（不是经本函数），
+   *    留着旧 handle 会让下一次 「cancelShow「 清错计时器。
+   */
+  function scheduleShow(el) {
+    /** 已经是它了 ⇒ 不重复计时（也避免「先取消再重启」造成闪烁）。 */
+    if (el === currentEl) {
+      cancelShow()
+      cancelHide()
+      return
+    }
+    /** 排在别的元素后面 ⇒ 取消旧的，为新元素重新计时。 */
+    cancelShow()
+    pendingEl = el
+    showTimer = setTimeout(() => {
+      showTimer = null
+      const target = pendingEl
+      pendingEl = null
+      /**
+       * ⚠️ 回调里**再确认一次**：若 「pendingEl「 已被清（鼠标移走了），
+       *   就不要弹 —— 这是「快速扫过不弹」的关键。
+       */
+      if (target === null || target !== el) return
+      show(el)
+    }, SHOW_DELAY_MS)
   }
 
   /**
@@ -4183,6 +4303,14 @@ function installScrollTipDelegation() {
     const text = el.getAttribute(ATTR)
     if (typeof text !== 'string' || text.length === 0) return
     cancelHide()
+    /**
+     * ★ **清掉待显示计时**（2026-12-02）。
+     *
+     * 「show「 可能被直接调用（不经 「scheduleShow「）⇒ 留着旧 handle 会让
+     * 下一次 「cancelShow「 去清一个已经触发过的计时器（无害但语义脏），
+     * 更糟的是「计时到点后又弹一次」。
+     */
+    cancelShow()
     currentEl = el
     const p = ensurePanel()
     /**
@@ -4251,19 +4379,39 @@ function installScrollTipDelegation() {
     /** ⚠️ 鼠标移到浮层自身不算「换了 tip」，否则会被当成 target 找不到属性而隐藏。 */
     if (panel !== null && panel.contains(target)) {
       cancelHide()
+      /**
+       * ⚠️ **也要取消待显示的计时**（2026-12-02）：鼠标已经移进浮层了，
+       * 那个「500ms 后再弹一次」的计时器已经没有意义。
+       */
+      cancelShow()
       return
     }
     const el = target.closest('[' + ATTR + ']')
     if (el === null) {
+      /**
+       * ★★ **移到没有 tip 的地方 ⇒ 取消待显示 + 安排隐藏**（2026-12-02）。
+       *
+       * 「cancelShow「 是「快速扫过不弹」的关键：悬停 200ms 就移走 ⇒
+       * 500ms 到点时 「pendingEl「 已被清 ⇒ 什么都不弹。
+       */
+      cancelShow()
       /** 移到了没有 tip 的地方 ⇒ 稍后隐藏（留时间给「移进浮层」）。 */
       if (currentEl !== null) scheduleHide()
       return
     }
     if (el === currentEl) {
       cancelHide()
+      cancelShow()
       return
     }
-    show(el)
+    /**
+     * ★★★ **改为延时显示**（2026-12-02 用户要求）。
+     *
+     * > 「浮层现在出现得太快了，把它改成跟原生的tooltip一样停留多少毫秒才出现」
+     *
+     * ⚠️ 这里**不能**再直接 「show(el)「 —— 那会让浮层在鼠标扫过的瞬间弹出。
+     */
+    scheduleShow(el)
   }
 
   /**
