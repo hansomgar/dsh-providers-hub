@@ -120,6 +120,14 @@ describe('★★★ 选号与面板必须吃同一份余额读数', () => {
   it('★★ 缺 accountId 时不得发起查询（否则 readOne 拿不到 entry）', () => {
     const body = buddyBalanceFetchBody()
     expect(body, 'buddyBalanceFetch 没找到').not.toBe('')
-    expect(body, '★★ 必须挡掉空 accountId').toMatch(/typeof accountId !== 'string'[\s\S]{0,60}return null/)
+    /**
+     * ⚠️ 窗口从 60 放宽到 1200：`buddyBalanceFetch` 入口在 2026-12-02 加了一段
+     * **临时诊断**（`diag('ENTER …')`），把 `accountId` 判断与它之间隔开了
+     * 好几百字符。断言的**意图**是「必须挡掉空 accountId」，不是「两行必须相邻」。
+     *
+     * ⚠️ 定位完删掉诊断代码时，这条窗口可以缩回 60（但没必要 —— 宽窗口不会假绿，
+     * 因为 `return null` 必须真的出现在 `accountId` 判断之后）。
+     */
+    expect(body, '★★ 必须挡掉空 accountId').toMatch(/typeof accountId !== 'string'[\s\S]{0,1200}?return null/)
   })
 })

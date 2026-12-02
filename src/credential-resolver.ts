@@ -1058,7 +1058,101 @@ export function createCredentialResolver<TCredential>(
           if (freeDecision.startId !== undefined) freeStartId = freeDecision.startId
         }
         const freeCandidates = rotateFreeCandidates(candidates, freeStartId)
-        for (const candidate of freeCandidates) {
+        /**
+         * ★★★★ **免费模型也必须走余额分档排序**（2026-12-02 用户报障，阻断级）。
+         *
+         * ## 用户报障（原话）
+         *
+         * > 「这个积分弹窗的排序还是有问题，像图中，实际上在用的是位次15，
+         * >   但是为什么位次15没有排到最前面」
+         *
+         * > 「还是不对呀，你能不能好好排查好好修复好好验证之后再交付」
+         *
+         * ## 真根因（用诊断日志实测确认）
+         *
+         * 用户用的模型 `deepseek-v4.1-flash` 是**免费模型**
+         * （上游目录 `creditsRate = x0`）⇒ 走本分支。
+         *
+         * 而本分支此前是：
+         *
+         * ```js
+         * for (const candidate of freeCandidates) {
+         *   if (await readCredential(candidate.credentialRef) !== undefined) return credential
+         * }
+         * ```
+         *
+         * ⇒ **完全不查余额、不看档位、不调 `select()`**，直接按 `candidates`
+         * 的**池位次**取第一个凭据可读的号。
+         *
+         * 实测（29 个 workbuddy 账号）：池位次 1~5 全部 `policyBlocked`（封禁）
+         * ⇒ 第一个可用的是**位次 6 = `y17 awb`**（长期档，面板排第 6）
+         * ⇒ 用户看到「一直用 y17，而面板第一行是 hansupgar」。
+         *
+         * ⚠️ 诊断证据：`buddyBalanceFetch` 的 `ENTER` 日志**一条都没有**
+         *   —— 因为 `select()` 压根没被调用。
+         *
+         * ## 为什么原设计「免费不查余额」在这个需求下是错的
+         *
+         * 原注释的理由是「免费模型没有『该烧哪个包』的选择问题，余额查询不必要」。
+         * **那句话本身成立，但它只回答了「烧哪个包」，没回答「用哪个号」。**
+         *
+         * 用户的需求是「**面板第一行 = 实际会用谁**」—— 那要求选号顺序
+         * 与面板顺序**同源**。免费模型若走另一条顺序，面板就永远对不上。
+         *
+         * ## 修法
+         *
+         * 免费分支也调 `selector.select()`，与付费路径**同一套排序**。
+         *
+         * ⚠️ 代价可控：`balanceCache` 的 `ttlMs = 120_000`，同一批账号
+         *   2 分钟内只查一次；且宿主与面板**共用同一实例**，面板打开时
+         *   本来就要查。
+         *
+         * ⚠️ **失败必须回落到原逻辑**：余额查不到时不能把整条免费路径打死
+         *   （免费模型本来就该能免费用）。⇒ `select()` 不 ok 时走原来的
+         *   「第一个凭据可读」循环。
+         */
+        let freeRanked: readonly { id: string; credentialRef: string }[] = freeCandidates
+        /**
+         * ★ 起点的**池位次基准**（与付费路径 `enabledAccountIds` 同一口径）：
+         * `rotateFromPreferred` 要用它算「起点在池里的位次」。
+         * ⚠️ 与付费路径**同一份来源**（`listAccountsByProvider().filter(enabled)`）。
+         */
+        const enabledAccountIdsFree = deps.pool
+          .listAccountsByProvider(providerId)
+          .filter((a) => a.enabled)
+          .map((a) => a.id)
+        /**
+         * ⚠️ **候选为空必须跳过 `select()`**：`freeCandidates[0]` 会是 `undefined`
+         * ⇒ `freeRanked` 里塞进 `undefined` ⇒ 下面的循环读 `.credentialRef` 抛
+         * `TypeError`（实测：`Cannot read properties of undefined (reading 'credentialRef')`）。
+         *
+         * 空候选的正确行为是**直接落到常规路径**（复用既有错误语义），不是排序。
+         */
+        if (plan.selector !== undefined && freeCandidates.length > 0) {
+          try {
+            const freePicked = await plan.selector.select(freeCandidates, {
+              // 免费模型不受永久积分锁定约束（不消耗积分）。
+              allowPermanent: true,
+              ...(deps.pool.strictManualOrder?.(providerId) === true ? { strictManualOrder: true } : {}),
+              ...(freeStartId === undefined ? {} : { rotationStartId: freeStartId }),
+              ...(enabledAccountIdsFree === undefined ? {} : { enabledAccountIds: enabledAccountIdsFree }),
+            })
+            if (freePicked.ok) {
+              /**
+               * ⚠️ 把选中的号**提到最前**，其余保持 `freeCandidates` 原序：
+               * 后面的循环仍然逐个尝试凭据（选中号凭据坏了要能继续往下走），
+               * 但**第一个就是排序第一**。
+               */
+              freeRanked = [
+                freeCandidates.find((c) => c.id === freePicked.account.id) ?? freeCandidates[0]!,
+                ...freeCandidates.filter((c) => c.id !== freePicked.account.id),
+              ]
+            }
+          } catch {
+            // 余额分档失败不影响免费路径（回落到原顺序）。
+          }
+        }
+        for (const candidate of freeRanked) {
           const credential = await config.readCredential(candidate.credentialRef)
           if (credential !== undefined) {
             if (plan.reportPickedAccount !== false) report(candidate.id)
@@ -1264,34 +1358,6 @@ export function createCredentialResolver<TCredential>(
         ...(enabledAccountIds === undefined ? {} : { enabledAccountIds }),
       })
       if (picked.kind === 'account') {
-        /**
-         * ⚠️ **临时诊断日志**（2026-12-02，定位「选号仍用 y17」用）。
-         *
-         * 打出**最终选中的账号 + 它的余额形状**，用来判断：
-         * ① 选中它是因为它档位最好，还是因为**所有账号都同档**退化按位次；
-         * ② `picked.balance` 里到底是「临期有值」还是「全 0」（= 查不到）。
-         *
-         * ⚠️ 定位完必须删掉。
-         */
-        /**
-         * ⚠️ **临时诊断：写文件**（2026-12-02）。定位完必须删掉。
-         */
-        try {
-          const { appendFileSync } = await import('node:fs');
-          const { homedir } = await import('node:os');
-          const { join } = await import('node:path');
-          appendFileSync(
-            join(homedir(), '.dsh', 'jet-hub', 'buddy-diag.log'),
-            `${new Date().toISOString()} PICK provider=${providerId} picked=${picked.account.id} `
-            + `imminent=${(picked.balance as { imminentBalance?: number } | undefined)?.imminentBalance ?? '-'} `
-            + `longTerm=${(picked.balance as { longTermBalance?: number } | undefined)?.longTermBalance ?? '-'} `
-            + `tier=${(picked.balance as { tier?: number } | undefined)?.tier ?? '-'} `
-            + `cands=${candidates.length}\n`,
-            'utf8',
-          );
-        } catch {
-          // 诊断失败不影响选号
-        }
         if (plan.reportPickedAccount !== false) report(picked.account.id)
         /**
          * ★ **钉住本次真正选中的账号**（2026-11-24 用户要求：拉起时定死）。

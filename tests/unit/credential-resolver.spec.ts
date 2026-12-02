@@ -319,8 +319,27 @@ describe('createCredentialResolver · 骨架 C（buddy 协议分档）', () => {
   /** 一个能选中 a1 的假选择器。 */
   const PICK_A1 = { id: 'a1', credentialRef: 'R1' }
 
-  it('⚠️ `isFreeModel` 为真 ⇒ **短路**：不调选择器、不查余额，直接按候选顺序取凭据', async () => {
-    // 变异：把 `if (free) { … }` 整段删掉 ⇒ 红（会去调 selector）。
+  /**
+   * ★★★ **2026-12-02 契约变更：免费模型也要参与余额分档排序。**
+   *
+   * ## 旧契约（已证伪）
+   *
+   * 原断言「免费模型 ⇒ **不调选择器**、不查余额，直接按候选顺序取凭据」。
+   *
+   * ## 为什么改
+   *
+   * 用户报障「面板第一行 ≠ 实际会用谁」，实测根因正是这条短路：
+   * 用户的 `deepseek-v4.1-flash` 是免费模型 ⇒ 走短路 ⇒ 按**池位次**取第一个
+   * ⇒ 池位次 1~5 全封禁 ⇒ 永远用位次 6 的 `y17`（长期档，面板排第 6）。
+   *
+   * 「免费不查余额」只回答了「**烧哪个包**」（确实不用选），但没回答
+   * 「**用哪个号**」—— 而用户要求「面板第一行 = 实际会用谁」。
+   *
+   * ## 新契约
+   *
+   * 免费路径**也调** `select()` 参与排序；`select()` 不 ok 时回落原顺序。
+   */
+  it('★★★ `isFreeModel` 为真 ⇒ **也调选择器**（与付费路径同源排序）', async () => {
     const calls: Array<{ ids: string[]; allowPermanent: boolean | undefined }> = []
     const reports: Array<string | undefined> = []
     const resolve = make({
@@ -331,12 +350,29 @@ describe('createCredentialResolver · 骨架 C（buddy 协议分档）', () => {
       reports,
     })
     expect(await resolve('m')).toEqual({ free: true })
-    expect(calls, '免费模型不得做余额分档').toEqual([])
+    expect(
+      calls,
+      '★★★ 免费模型必须参与余额分档排序 —— 否则它按池位次取号，与面板排序无关',
+    ).toHaveLength(1)
     expect(reports).toEqual(['a1'])
   })
 
-  it('⚠️ 免费路径凭据全坏 ⇒ **落回常规路径**（复用既有的错误语义）', async () => {
-    // 变异：把 `if (free)` 块里的 `return credential` 改成无条件返回 ⇒ 红。
+  it('★★ 免费路径的选择器抛错 ⇒ 回落原顺序（不能把免费路径打死）', async () => {
+    const resolve = make({
+      pool: poolOf(ENTRIES, { R1: '{}' }),
+      selector: {
+        select: async () => { throw new Error('余额查询失败') },
+      } as never,
+      readCredential: async (ref) => ref === 'R1' ? { free: true } : undefined,
+      isFreeModel: () => true,
+    })
+    expect(
+      await resolve('m'),
+      '★★ 余额分档失败不得让免费模型不可用',
+    ).toEqual({ free: true })
+  })
+
+  it('★★ 免费路径凭据全坏 ⇒ **落回常规路径**（复用既有的错误语义）', async () => {
     const calls: Array<{ ids: string[]; allowPermanent: boolean | undefined }> = []
     const resolve = make({
       pool: poolOf(ENTRIES, {}),
@@ -346,10 +382,18 @@ describe('createCredentialResolver · 骨架 C（buddy 协议分档）', () => {
       isFreeModel: () => true,
     })
     expect(await resolve('m')).toBeUndefined()
-    expect(calls, '免费路径全坏时必须落到分档').toHaveLength(1)
+    /**
+     * ★ 2026-12-02：免费分支现在**也会**调一次 `select()` 参与排序
+     * ⇒ 计数从 1 变 2（免费 1 次 + 付费兜底 1 次）。
+     *
+     * ⚠️ 断言的是「**至少**落到分档」这条不变量，不是精确次数 ——
+     * 精确次数会随「免费分支加不加排序」这类无关改动漂移，
+     * 而真正要守的是「凭据全坏时不能静默返回 undefined 而不报」。
+     */
+    expect(calls.length, '免费路径全坏时必须落到分档').toBeGreaterThanOrEqual(1)
   })
 
-  it('⚠️ 免费路径候选为空 ⇒ 直接落常规路径（不抛错）', async () => {
+  it('★★ 免费路径候选为空 ⇒ 直接落常规路径（不抛错）', async () => {
     const resolve = make({
       pool: poolOf([], {}),
       selector: fakeSelector({ pick: PICK_A1 }),

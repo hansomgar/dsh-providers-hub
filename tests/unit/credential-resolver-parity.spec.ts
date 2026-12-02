@@ -696,7 +696,26 @@ describe('createCredentialResolver 与旧闭包对拍', () => {
       expect(legacyCalls).toEqual([{ provider: 'buddy', modelId: 'model-x', exclude: ['a1'] }])
     })
 
-    it('⚠️ 免费模型命中 ⇒ 两者都**不查余额**（免费没有「该烧哪个包」的问题）', async () => {
+    /**
+     * ★★★ **2026-12-02 契约变更：免费模型也要参与余额分档排序。**
+     *
+     * ## 旧契约（已证伪）
+     *
+     * 原断言「免费模型 ⇒ 两者都**不查余额**（免费没有『该烧哪个包』的问题）」。
+     *
+     * ## 为什么改
+     *
+     * 用户报障「面板第一行 ≠ 实际会用谁」，实测根因正是这条短路：
+     * 免费模型按**池位次**取第一个 ⇒ 位次 1~5 全封禁 ⇒ 永远用位次 6 的
+     * `y17`（长期档，面板排第 6）。
+     *
+     * 「免费不查余额」只回答了「烧哪个包」，没回答「用哪个号」。
+     *
+     * ## 新契约
+     *
+     * 免费路径**也调** `select()` ⇒ 两者都会查余额（同一份 `balanceCache`）。
+     */
+    it('★★ 免费模型命中 ⇒ 两者**都查余额**（2026-12-02 契约变更：必须参与排序）', async () => {
       const { selector, legacy, next } = pair({
         entries: [account('a1', 'buddy')],
         balances: { BUDDY_ACCOUNT_A1: balance(250) },
@@ -711,8 +730,19 @@ describe('createCredentialResolver 与旧闭包对拍', () => {
       await legacy([])
       selector.balanceOf = async (a) => { nextBalanceCalls++; return await realBalanceOf(a) }
       await next([])
-      expect(legacyBalanceCalls, '旧免费路径不查余额').toBe(0)
-      expect(nextBalanceCalls, '新免费路径也不得查余额').toBe(0)
+      /**
+       * ⚠️⚠️ **`legacy` 仍为 0 是预期的** —— 它是「旧闭包」的**对照实现**，
+       * 本用例的存在意义就是「钉住旧闭包的行为不变」（零行为变更要求）。
+       * 新契约只改 `next`（生产路径）。
+       *
+       * ⇒ 断言写成「legacy 保持 0、next **至少 1**」，
+       *   这样既证明「契约已变更」，又证明「旧对照没被顺手改坏」。
+       */
+      expect(legacyBalanceCalls, '旧闭包对照：保持不查余额（零行为变更）').toBe(0)
+      expect(
+        nextBalanceCalls,
+        '★★★ 生产路径的免费模型必须查余额（参与排序）',
+      ).toBeGreaterThanOrEqual(1)
     })
 
     it('⚠️ reportOnPick=false ⇒ 分档选中时**不**回报（buddy / workbuddy 旧闭包的既有形态）', async () => {
