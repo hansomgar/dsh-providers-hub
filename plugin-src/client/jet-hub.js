@@ -1968,10 +1968,35 @@ function CreditBalanceRow({ balance, error, loading, windowDays, imminentDays, f
    */
   const detailRows = [
     all.length > 1 ? { text: `共 ${all.length} 个资源包，${activeCount} 个有效`, tone: null } : null,
-    ...all.map((pkg) => ({
-      text: formatPackageLine(pkg, windowDays, now, imminentDays),
-      tone: expiryTierTone(expiryTierOf(pkg, windowDays, now, imminentDays)),
-    })),
+    ...all.map((pkg) => {
+      const tier = expiryTierOf(pkg, windowDays, now, imminentDays);
+      return {
+        text: formatPackageLine(pkg, windowDays, now, imminentDays),
+        tone: expiryTierTone(tier),
+        /**
+         * ★★★ **已失效 / 已过期加删除线**（2026-12-02 用户定稿方案 D）。
+         *
+         * 用户报障：「已失效的积分显示为白色，而不是红色」，
+         * 追问后明确：「临期的用红色，已失效的也是红色，我不想要这样」。
+         *
+         * ## 为什么不是换颜色，而是加删除线
+         *
+         * 「临期」与「已失效」在**颜色语义**上没法共存：临期要红（催促），
+         * 已失效也要醒目（不能让人以为还能用）。两个都红就分不开。
+         *
+         * ⇒ 用**视觉重量**区分：
+         *
+         * | 语义 | 颜色 | 删除线 |
+         * |---|---|---|
+         * | 临期（< 3 天）| 红 | 无 —— 还能用，别划掉 |
+         * | 已失效 / 已过期 | 灰 | **有** —— 一眼看出「已经没了」|
+         *
+         * ⚠️ 删除线只给 `expired` 档。**不能**给「临期」—— 那会让人以为
+         * 那笔积分已经作废，反而更糟。
+         */
+        struck: tier === 'expired',
+      };
+    }),
   ].filter(Boolean);
   /**
    * 配额窗口的明细与主行**都换成百分比口径**。

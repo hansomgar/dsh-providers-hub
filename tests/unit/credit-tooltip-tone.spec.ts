@@ -152,10 +152,76 @@ describe('expiryTierOf · 逐包分档', () => {
    *
    * AStudio 的星火积分不能当通用积分用，给它上「临期红」会让人以为
    * 通用积分快没了。
+   *
+   * ⚠️ **但已失效的独立池必须标出来**（2026-12-02 用户报障）：
+   * 用户原话「已失效的积分显示为白色」—— 那 6 个 `active: false` 的
+   * 星火积分原先返回 `null` ⇒ 白色 ⇒ 用户看不出它们已经没了。
    */
   it('★★ 独立池返回 null（不着色）', () => {
     expect(expiryTierOf(pkg({ name: '星火积分（独立池）', deductionEndTime: NOW + DAY }), WINDOW, NOW, IMMINENT))
       .toBeNull()
+  })
+
+  it('★★★ 已失效的独立池仍判 expired（不是 null）', () => {
+    expect(expiryTierOf(
+      pkg({ name: '星火积分（独立池）', active: false, remaining: 0 }),
+      WINDOW, NOW, IMMINENT,
+    ), '已失效的独立池必须标出来，不能退回白色').toBe('expired')
+  })
+
+  /**
+   * ★★★ **`active === false` 必须最先判**（2026-12-02 用户报障的根因）。
+   *
+   * 原实现完全不看 `active` ⇒ 一个 `active: false`、`remaining: 0`、
+   * 但 `deductionEndTime` 恰好在**未来**的包，会被判成 `imminent`（临期）
+   * ⇒ **红色**，与真正「快过期了」的混在一起。
+   *
+   * 实测真实数据里就有 4 个这种包（CodeBuddy 运营裂变包）。
+   */
+  it('★★★ active=false 即使到期时间在未来也必须判 expired', () => {
+    expect(expiryTierOf(
+      pkg({ active: false, remaining: 0, deductionEndTime: NOW + 1 * DAY }),
+      WINDOW, NOW, IMMINENT,
+    ), '失效包不该显示成临期红').toBe('expired')
+    expect(expiryTierOf(
+      pkg({ active: false, remaining: 0, deductionEndTime: NOW + 100 * DAY }),
+      WINDOW, NOW, IMMINENT,
+    ), '失效包不该显示成长期绿').toBe('expired')
+  })
+
+  /**
+   * ★★★ **`active === false` 但 `remaining > 0` 也必须判 expired**
+   * （2026-12-02 变异实测补的用例）。
+   *
+   * ⚠️ 上面那条用例同时设了 `remaining: 0` ⇒ 把 `active === false` 那条判据
+   * **整个删掉，测试仍然全绿**（实测 M1 无牙）—— 因为 `remaining <= 0`
+   * 那条把同样的用例挡住了。
+   *
+   * ⇒ 必须有「`active: false` 但余额仍 > 0」的形态：上游确实会这样
+   *（包被标记失效但余额还没清），此时只有 `active` 判据能抓住。
+   */
+  it('★★★ active=false 但 remaining>0 仍判 expired（钉住 active 判据）', () => {
+    expect(expiryTierOf(
+      pkg({ active: false, remaining: 50, deductionEndTime: NOW + 1 * DAY }),
+      WINDOW, NOW, IMMINENT,
+    ), 'active 判据必须独立于 remaining 生效').toBe('expired')
+    expect(expiryTierOf(
+      pkg({ active: false, remaining: 50 }),
+      WINDOW, NOW, IMMINENT,
+    ), '失效包即使无到期时间也不能判永久').toBe('expired')
+  })
+
+  /**
+   * ★★ **`remaining <= 0` 同样算失效**。
+   *
+   * 上游有时 `active` 仍为 true 但余额已归零 —— 那种包同样「没用了」，
+   * 不该显示成临期红。
+   */
+  it('★★ remaining<=0 即使 active 仍为 true 也判 expired', () => {
+    expect(expiryTierOf(
+      pkg({ active: true, remaining: 0, deductionEndTime: NOW + 1 * DAY }),
+      WINDOW, NOW, IMMINENT,
+    )).toBe('expired')
   })
 
   /**

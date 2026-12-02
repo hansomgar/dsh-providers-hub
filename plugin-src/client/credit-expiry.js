@@ -1812,8 +1812,41 @@ export function expiryTierOf(pkg, windowDays, now, imminentDays) {
   const at = typeof now === 'number' && Number.isFinite(now) ? now : Date.now();
   const days = normalizeWindowDays(windowDays);
   /**
+   * ## ★★★ 已失效必须**最先**判（2026-12-02 用户报障后修）
+   *
+   * 用户原话：
+   *
+   * > 「已失效的积分显示为白色，而不是红色」
+   * > 「现在临期的用红色，已失效的也是红色，我不想要这样」
+   *
+   * ## 原缺陷
+   *
+   * 本函数**完全没看 `active`** ⇒ 一个 `active: false`、`remaining: 0`、
+   * 但 `deductionEndTime` 恰好在未来的包，会被判成 `imminent`（临期）⇒
+   * **红色**，与真正的「快过期了」混在一起。实测真实数据里就有 4 个：
+   *
+   * ```
+   * CodeBuddy个人版国内运营裂变包  remaining=0/300  active=false
+   *   expiredTime="2026-12-01 01:41:02"  →  tier=imminent  tone=error  ← 错
+   * ```
+   *
+   * ⇒ `active === false` 或 `remaining <= 0` 一律先判 `expired`。
+   *
+   * ⚠️ **`remaining <= 0` 也要判**：上游有时 `active` 仍为 true 但余额已归零，
+   * 那种包同样「没用了」，不该显示成临期红。
+   *
+   * ⚠️ 判据顺序必须在「到期时间」**之前** —— 失效包的到期时间可能在未来，
+   * 放后面就永远轮不到。
+   */
+  if (pkg.active === false) return 'expired';
+  const remaining = Number(pkg.remaining);
+  if (Number.isFinite(remaining) && remaining <= 0) return 'expired';
+  /**
    * ⚠️ 独立池（如 AStudio 星火积分）**不参与三档** —— 与 `splitCreditsByExpiry`
    * 里「先摘出再分桶」一致。这里返回 `null` 让调用方不着色。
+   *
+   * ⚠️ 但**已失效的独立池仍要标出来**（上面的判据先跑）—— 否则它会退回
+   * 纯文本白色，正是用户这次报障的形态之一。
    */
   if (isExclusivePool(pkg)) return null;
   const end = packageExpiryMs(pkg);

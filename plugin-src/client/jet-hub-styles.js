@@ -438,6 +438,39 @@ const STYLES = `
 .dim-jh-scrollTipLine[data-tone="warn"] { color: var(--dsw-alias-state-warn-primary, #b45309); }
 .dim-jh-scrollTipLine[data-tone="error"] { color: var(--dsw-alias-state-error-primary, #d93025); }
 .dim-jh-scrollTipLine[data-tone="muted"] { color: var(--dsw-alias-label-tertiary, #8f959e); }
+/**
+ * ★★★ **已失效 / 已过期加删除线**（2026-12-02 用户定稿方案 D）。
+ *
+ * ## 用户报障
+ *
+ * > 「已失效的积分显示为白色，而不是红色」
+ * > 「现在临期的用红色，已失效的也是红色，我不想要这样」
+ *
+ * ## 为什么是删除线而不是换颜色
+ *
+ * 「临期」和「已失效」在**颜色**上没法共存：临期要红（催促），
+ * 已失效也要醒目（不能让人以为还能用）。两个都红就分不开。
+ *
+ * ⇒ 用**视觉重量**区分：
+ *
+ * | 语义 | 颜色 | 删除线 |
+ * |---|---|---|
+ * | 临期（< 3 天）| 红 | 无 —— 还能用，别划掉 |
+ * | 已失效 / 已过期 | 灰 | **有** —— 一眼看出「已经没了」|
+ *
+ * ⚠️ 删除线**只给 「expired」 档**，绝不给「临期」——
+ * 给临期划掉会让人以为那笔积分已经作废，反而更糟。
+ */
+.dim-jh-scrollTipLine[data-struck="true"] {
+  text-decoration: line-through;
+  /**
+   * ⚠️ 删除线颜色跟随文字色（「currentColor」 是默认值），
+   * 但要**显式调淡**：默认的线太实，会让整行读不清。
+   * 「text-decoration-color」 用半透明灰，线在、字还看得清。
+   */
+  text-decoration-color: color-mix(in srgb, currentColor 55%, transparent);
+  text-decoration-thickness: 1px;
+}
 .dim-jh-creditPoolSep { font-size: 11px; color: var(--dsw-alias-label-tertiary, #8f959e); }
 /* 已失效额度：弱化的橙色提示，与主数值的蓝色明确区分 */
 .dim-jh-creditExpired { font-size: 11px; color: #b45309; }
@@ -4015,7 +4048,12 @@ function installScrollTipDelegation() {
       if (!Array.isArray(parsed) || parsed.length === 0) return null
       const rows = parsed
         .filter((r) => r !== null && typeof r === 'object' && typeof r.text === 'string')
-        .map((r) => ({ text: r.text, tone: typeof r.tone === 'string' ? r.tone : null }))
+        .map((r) => ({
+          text: r.text,
+          tone: typeof r.tone === 'string' ? r.tone : null,
+          /** ★ 已失效 / 已过期 ⇒ 加删除线（方案 D）。缺省 false。 */
+          struck: r.struck === true,
+        }))
       return rows.length > 0 ? rows : null
     } catch (err) {
       return null
@@ -4038,6 +4076,18 @@ function installScrollTipDelegation() {
       const line = document.createElement('div')
       line.className = 'dim-jh-scrollTipLine'
       if (row.tone !== null) line.setAttribute('data-tone', row.tone)
+      /**
+       * ★★★ 已失效 / 已过期加删除线（2026-12-02 用户定稿方案 D）。
+       *
+       * 用户报障：「已失效的积分显示为白色，而不是红色」，追问后明确
+       * 「临期的用红色，已失效的也是红色，我不想要这样」。
+       *
+       * ⇒ 用**视觉重量**而不是颜色区分：临期红字（还能用），
+       *   已失效灰字 + 删除线（已经没了）。
+       *
+       * ⚠️ 用**属性**而不是内联样式：样式集中在 CSS，且属性更好断言。
+       */
+      if (row.struck === true) line.setAttribute('data-struck', 'true')
       line.textContent = row.text
       panelEl.appendChild(line)
     }
