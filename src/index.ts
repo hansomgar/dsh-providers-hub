@@ -2013,15 +2013,107 @@ export function apply(ctx: Context): void {
    * 判据出处见 `buddy-balance-rank.ts`（为什么是 15 天、为什么用 DeductionEndTime
    * 而不是 CycleEndTime / ExpiredTime，都有实测对照）。
    */
+  /**
+   * ★★★★ **选号必须走共享余额缓存**（2026-12-02 用户报障，阻断级）。
+   *
+   * ## 用户报障（原话）
+   *
+   * > 「你自己看积分列表和token统计记录，现在证明用的就是y16，这个不要不认，
+   * >   我说的是真的，你仔细排查源码，找出原因」
+   *
+   * ## 真根因
+   *
+   * 这两个 selector 构造时**没有注入 `fetchBalance`** ⇒ `fetchSource` 走
+   * `buddy-balance-selector.ts:825` 的 `injected ?? fetchCreditBalance(...)`
+   * 的**兜底分支** ⇒ **每次选号都直接打上游**，且**从不写回缓存**。
+   *
+   * 而面板的 `credits.balances` 端点走 `balanceCache`（磁盘
+   * `balance-readings.json`，`ttlMs = 120_000`）。
+   *
+   * ⇒ **两条完全独立的数据路径**：
+   *
+   * | | 数据源 | 后果 |
+   * |---|---|---|
+   * | 面板（积分弹窗）| `balanceCache` 磁盘快照 | 实测停在 **139 分钟前** |
+   * | 宿主（选号）| 直连上游实时查询 | 每次都是新值 |
+   *
+   * 实测（29 个 workbuddy 账号）：面板把 `y16 awb` 算成「长期档 `[2,0]`」
+   * （缓存里最早的包还有 4.3 天，在 3 天窗口外）⇒ 排第 10；而宿主实时查到它有
+   * 临期积分 ⇒ 算成「临期一档 `[0,0]`」⇒ **排第 1**。
+   * 于是「面板第一行」与「实际会用谁」**永远对不上**，且用户会以为 y16 被
+   * 无故优先使用。
+   *
+   * ## 修法
+   *
+   * 注入 `fetchBalance`，让选号与面板**共用同一个 `balanceCache` 实例**。
+   * 这正是本文件 L7766 那段注释早就写明的设计意图：
+   *
+   * > 「这里注入的是**同一个** `balanceCache` 实例（`credits.balances` 端点用的是它）
+   * >   —— 于是 buddy 系四家的折算**吃同一份读数**，而不是各自再打一次上游。」
+   *
+   * 那句话此前只兑现了聚合折算那条腿，**选号这条腿漏了**。
+   *
+   * ## 三条不变量
+   *
+   * 1. **同一实例**：必须是上面那个 `balanceCache`，不得再 `createBalanceCache`；
+   * 2. **写回**：`readOne` 内部命中即返回、过期即回源**并落盘**
+   *    （`balance-cache.ts` 的 `noteDiskReading`），⇒ 选号查到的新值面板立刻可见；
+   * 3. **失败必须回 `null`**（不是 `undefined`）：`fetchSource` 对 `null` 判
+   *    「余额查询失败」，对 `undefined` 会当成「没返回」继续往下走。
+   *
+   * ⚠️ `readOne` 的第三参要带 `credential`：`balanceCache.fetch` 走
+   *   `fetchBalanceReading(pool, provider, entry)`，后者在 `entry.credential`
+   *   缺失时**直接抛**「凭据未提供」（`index.ts:1496` 的注释记着这个坑）。
+   */
+  const buddyBalanceFetch = (providerId: string) =>
+    async (credential: unknown, _product: unknown, options?: { accountId?: string }) => {
+      const accountId = options?.accountId;
+      if (typeof accountId !== 'string' || accountId.length === 0) return null;
+      const reading = await balanceCache.readOne(providerId, accountId, { credential });
+      if (reading.error !== undefined) return null;
+      /**
+       * ★★★ **陈旧读数照用，不回 `null`**（2026-12-02 实测修正，别改回去）。
+       *
+       * ## 我第一版写错了
+       *
+       * 我照着 `index.ts:7788` 那条折算侧的纪律（「陈旧读数不得参与折算」）
+       * 在这里也判了 `reading.stale === true ⇒ return null`。**那是错的** ——
+       * 两条链的代价方向完全相反：
+       *
+       * | 链 | 陈旧时回 null 的后果 |
+       * |---|---|
+       * | 聚合折算 | 少一个候选渠道（用户看不到失败）|
+       * | **选号** | **所有账号都「查不到」⇒ 全部落 `[3,0]` 同档 ⇒ 退化按池位次排** |
+       *
+       * 实测（29 个 workbuddy 账号，磁盘缓存 139 分钟前）：
+       * `readOne` 对**每一个**账号都返回 `stale: true`（超出 `staleTtlMs` 上界）
+       * ⇒ 全部 `null` ⇒ `buddyTierRank` 收到全 `undefined` ⇒ `positiveOrZero` 归 0
+       * ⇒ **29 个账号全是 `[3,0]`** ⇒ tiebreak 按池位次 ⇒ **池位次 1 的号永远第一**
+       * ⇒ 那正是本次报障的形态，只是换了个触发条件。
+       *
+       * ## 为什么「用旧值」比「当查不到」正确
+       *
+       * 旧值仍然携带**真实的到期分布**（哪个号有临期、哪个只剩长期）—— 那正是
+       * 排序唯一需要的信号。而「查不到」把这个信号整个抹成 0，让所有号退化成同档。
+       * ⇒ 排序用旧值，**远优于**退化成池位次。
+       *
+       * ⚠️ 这不是「拿旧值冒充新值」给用户看：`stale` 的可见性由面板自己负责
+       *   （`jet-hub-rpc` 的 `error` 文案 + 「数据来自 HH:MM」），选号只需要相对顺序。
+       */
+      return reading.value ?? null;
+    };
+
   const buddyBalanceSelector = new BuddyBalanceSelector({
     product: CODEBUDDY,
     readCreditWindow: safeCreditWindowReader(pool),
     resolveCredential: resolveBuddyCredentialByRef,
+    fetchBalance: buddyBalanceFetch(CODEBUDDY.id) as never,
   })
   const workbuddyBalanceSelector = new BuddyBalanceSelector({
     product: WORKBUDDY,
     readCreditWindow: safeCreditWindowReader(pool),
     resolveCredential: resolveBuddyCredentialByRef,
+    fetchBalance: buddyBalanceFetch(WORKBUDDY.id) as never,
   })
   /**
    * ★★★ **raccoon 的余额分档选择器**（2026-12-01 用户报障）。
