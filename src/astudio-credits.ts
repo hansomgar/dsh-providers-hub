@@ -245,14 +245,36 @@ export function parseAstudioPointsDetails(body: unknown): AstudioPointsDetail[] 
  * 这是最容易被误读的一格。实测：9 笔获得合计 1900，而余额只有 1405
  * ⇒ 差额是消耗掉的。**上游不下发「逐笔剩余」**。
  *
- * ⇒ 本函数**按到期日从早到晚**分配剩余额度（`remainingBudget`）：
- * 先到期的先扣满，扣不完的留给后面的。这是**与真实扣减顺序一致的假设**
- * （积分系统普遍「先到期先消耗」），且本仓已在 `astudio-credits.ts` 的
- * 模块头记录过「上游不轮换/不透出逐笔剩余」这一限制。
+ * ## ⚠️⚠️ 分配方向：**FEFO —— 从最晚到期往最早到期分配**（2026-12-02 修正）
  *
- * ⚠️ 若上游实际不是「先到期先扣」，本函数的 `remaining` 分配会偏保守
- * （把更多额度算进「快到期的」那一档）—— 方向是**安全**的：用户会更早被提醒，
- * 而不是以为额度还很充裕。**绝不反过来**（那会让用户错过抢救窗口）。
+ * ### 我第一版写反了
+ *
+ * 第一版按「从早到晚」逐笔扣满（`budget` 递减），即把缺口留在**最晚到期**那笔。
+ * 那是**反的**，与 `raccoon-credits.ts` 的 `dailyPackagesOf` 记过的同一个错误同型
+ * （该文件 2026-12-01 的注释逐字写着「我第一版：12-07 那批 236，其余各 300 ❌ 缺口落在最晚」）。
+ *
+ * ### 为什么 FEFO 必须是「从晚往早分」
+ *
+ * FEFO 的含义是「**最早到期的先被消耗**」⇒ 消耗过的额度**集中在最早那几笔**，
+ * 而剩余额度**集中在最晚那几笔**。
+ *
+ * 所以正确的做法是：**先把剩余额度从最晚那笔开始往回填满**，
+ * 填到哪笔预算不够了，**缺口就落在那一笔**（也就是最早到期的那几笔之一）。
+ *
+ * ```
+ * 3 批各 100、剩余 250（缺口 50）
+ *   正确（FEFO）：最早那批 50，中间 100，最晚 100   ← 缺口落在最早
+ *   第一版：      最早 100，中间 100，最晚 50       ← ❌ 缺口落在最晚
+ * ```
+ *
+ * ### ⚠️ 方向写反的后果不是「数字小 50」，而是**紧急度信号被倒置**
+ *
+ * 最该抢救的那批（最早到期）显示满额，最不急的反而显示不足
+ * ⇒ 用户会优先去用**错的**批次。这是本仓最恨的「显示与真实相反」形态。
+ *
+ * 实测佐证（本渠道自己的数据）：`balanceAfter` 链在
+ * `2026-11-27T00:02` 那笔之后从 `1022` 掉到 `965`（少了 57 分），
+ * 而它**正是最早到期的批次之一** ⇒ 早期批次确实先被消耗。
  *
  * @param details - `/points/details` 的 items（两个方向都要传，消耗用于算总预算）
  * @param totalRemaining - `/points/balance` 的 `totalBalance`（**权威**剩余总额）
@@ -287,16 +309,35 @@ export function buildAstudioPackagesFromDetails(
    * ⚠️ 已过期的笔**不计入**：它们的 `expireTime` 早于 `now`，
    * 上游却仍留在明细里（实测窗口是 365 天）⇒ 直接计入会虚增总额。
    */
-  let budget = Math.max(0, Math.trunc(totalRemaining))
-  const out: CreditPackage[] = []
-  for (const grant of ordered) {
-    if (budget <= 0) break
+  const live = ordered.filter((grant) => {
     const endMs = astudioDetailTimeMs(grant.expireTime)
-    if (endMs !== undefined && endMs <= now) continue
-    /** 这笔最多贡献 `amount`，但受剩余预算约束。 */
+    return endMs === undefined || endMs > now
+  })
+
+  /**
+   * ★★★ **FEFO 分配：从「最晚到期」往「最早到期」填满**（见上方函数注释）。
+   *
+   * `taken[i]` = 第 `i` 笔（升序下标）分到的剩余额度。
+   *
+   * ⚠️ 用**下标**记账而不是用 `expireTime` 当键：同一秒发放的多笔可能
+   * 到期时刻完全相同（实测 11-26 那批有三笔），拿时刻当键会互相覆盖。
+   */
+  let budget = Math.max(0, Math.trunc(totalRemaining))
+  const taken = new Array<number>(live.length).fill(0)
+  for (let i = live.length - 1; i >= 0; i -= 1) {
+    if (budget <= 0) break
+    const grant = live[i]!
     const take = Math.min(grant.amount, budget)
     budget -= take
+    taken[i] = take
+  }
+
+  const out: CreditPackage[] = []
+  for (let i = 0; i < live.length; i += 1) {
+    const grant = live[i]!
+    const take = taken[i]!
     if (take <= 0) continue
+    const endMs = astudioDetailTimeMs(grant.expireTime)
     const expiredTime = grant.expireTime
     const label = grant.reason.length > 0 ? grant.reason : '积分'
     out.push({

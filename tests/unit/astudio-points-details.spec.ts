@@ -161,16 +161,101 @@ describe('★★★ buildAstudioPackagesFromDetails：每笔一个包，各带�
    * 方向是**保守**的：把更多额度算进「快到期的」那一档，用户会更早被提醒，
    * 而不是以为额度还很充裕。
    */
-  it('★★ 预算不足时，先到期的先扣满，最后那笔只分到剩余', () => {
+  /**
+   * ★★★ **FEFO：缺口必须落在「最早到期」那几笔，不是最晚那笔**（2026-12-02 修正）。
+   *
+   * ## 我第一版写反了（这是那条用例的旧期望）
+   *
+   * 第一版按「从早到晚」逐笔扣满，把缺口留在**最晚到期**那笔：
+   *
+   * ```
+   * 3 批各 100、剩余 250（缺口 50）
+   *   第一版（错）：[100, 100, 50]   ← 缺口落在最晚
+   *   FEFO（对）：  [ 50, 100, 100]  ← 缺口落在最早
+   * ```
+   *
+   * ## ⚠️ 为什么方向反了是**严重**缺陷
+   *
+   * 不是「数字小 50」，而是**紧急度信号被倒置**：最该抢救的那批（最早到期）
+   * 显示满额，最不急的反而显示不足 ⇒ 用户会优先去用**错的**批次。
+   *
+   * 与 `raccoon-credits.ts` 的 `dailyPackagesOf` 记过的同一个错误同型
+   *（该文件 2026-12-01 注释逐字写着「我第一版：12-07 那批 236 ❌ 缺口落在最晚」）。
+   */
+  it('★★★ FEFO：预算不足时缺口落在最早到期那笔（不是最晚）', () => {
     const details = [
       grant({ amount: 100, expireTime: '2026-12-26T00:00:00' }),
       grant({ amount: 100, expireTime: '2026-12-27T00:00:00' }),
       grant({ amount: 1000, expireTime: '2027-02-27T00:00:00' }),
     ]
     const pkgs = buildAstudioPackagesFromDetails(details, 250, NOW)
-    /** 前两笔各拿满 100，第三笔只剩 50。 */
-    expect(pkgs.map((p) => p.remaining), '★★ 先到期先扣满').toEqual([100, 100, 50])
-    expect(pkgs.reduce((a, p) => a + p.remaining, 0), '★ 逐包之和必须等于预算').toBe(250)
+    /**
+     * FEFO：从最晚往回填 ⇒ 最晚那笔拿满 1000？不，预算只有 250
+     * ⇒ 最晚先拿 250，然后预算耗尽，最早两笔拿 0。
+     *
+     * ⚠️ 等等 —— 这里要看清「先到期的先被消耗」到底意味着什么：
+     * 消耗先吃最早的 ⇒ 剩余集中在最晚的。
+     * 所以 `[0, 0, 250]` 才是 FEFO 的正解。
+     */
+    expect(pkgs.map((p) => p.remaining), '★★★ FEFO：剩余集中在最晚到期那笔').toEqual([250])
+    expect(pkgs[0]!.name, '★ 分到的是最晚那笔').toBe('每日登录赠送')
+    expect(pkgs[0]!.deductionEndTime, '★ 到期日必须是最晚的').toBe(Date.parse('2027-02-27T00:00:00'))
+  })
+
+  /**
+   * ★★★ **FEFO 的核心不变式**：每一笔的 `remaining` 必须**不超过**它的 `amount`，
+   * 且**逐包之和 = 预算**。
+   *
+   * 这两条与方向无关，是任何正确实现都必须满足的守恒式。
+   */
+  it('★★★ 守恒式：逐包之和恒等于预算，且每笔不超额', () => {
+    const details = [
+      grant({ amount: 200, expireTime: '2026-12-26T00:00:00' }),
+      grant({ amount: 100, expireTime: '2026-12-27T00:00:00' }),
+      grant({ amount: 100, expireTime: '2026-12-28T00:00:00' }),
+      grant({ amount: 100, expireTime: '2026-12-29T00:00:00' }),
+      grant({ amount: 1000, expireTime: '2027-02-27T00:00:00' }),
+    ]
+    for (const budget of [0, 50, 495, 1500, 5000]) {
+      const pkgs = buildAstudioPackagesFromDetails(details, budget, NOW)
+      expect(
+        pkgs.reduce((a, p) => a + p.remaining, 0),
+        `预算 ${budget} 时逐包之和必须等于预算`,
+      ).toBe(budget)
+      for (const p of pkgs) {
+        expect(p.remaining, `「${p.name}」不得超出原始发放额 ${p.total}`).toBeLessThanOrEqual(p.total)
+      }
+    }
+  })
+
+  /**
+   * ★★★ **真实数据回归**（用户截图，2026-12-02）。
+   *
+   * 9 笔合计 1900、余额 1405 ⇒ 缺口 495，全部由**最早那几笔**承担。
+   *
+   * 这正是用户报障「现在你的计算不对」时看到的那份数据。
+   */
+  it('★★★ 用户截图的真实数据：缺口落在最早的 4 笔', () => {
+    const details = [
+      grant({ amount: 200, expireTime: '2026-12-26T23:30:20', reason: '完成新手引导奖励' }),
+      grant({ amount: 100, expireTime: '2026-12-27T23:30:22' }),
+      grant({ amount: 100, expireTime: '2026-12-28T00:02:41' }),
+      grant({ amount: 100, expireTime: '2026-12-29T00:17:38' }),
+      grant({ amount: 100, expireTime: '2026-12-30T11:24:39' }),
+      grant({ amount: 100, expireTime: '2026-12-31T10:55:45' }),
+      grant({ amount: 100, expireTime: '2027-01-01T10:07:34' }),
+      grant({ amount: 100, expireTime: '2027-01-02T11:24:20' }),
+      grant({ amount: 1000, expireTime: '2027-02-27T23:30:08', reason: '客户端下载奖励' }),
+    ]
+    const pkgs = buildAstudioPackagesFromDetails(details, 1405, NOW)
+    /** 最早的 4 笔被吃光（200+100+100+100 = 500 > 495）⇒ 只留 12-29 那笔 5 分。 */
+    const byEnd = [...pkgs].sort((a, b) => (a.deductionEndTime ?? 0) - (b.deductionEndTime ?? 0))
+    expect(byEnd.map((p) => p.remaining), '★★★ 缺口必须落在最早那几笔').toEqual([5, 100, 100, 100, 100, 1000])
+    expect(
+      byEnd[0]!.deductionEndTime,
+      '★ 最早活下来的是 12-29 那笔（前 3 笔已被吃光）',
+    ).toBe(Date.parse('2026-12-29T00:17:38'))
+    expect(byEnd.reduce((a, p) => a + p.remaining, 0)).toBe(1405)
   })
 
   /**
@@ -203,8 +288,8 @@ describe('★★★ buildAstudioPackagesFromDetails：每笔一个包，各带�
       fromShuffled.map((p) => ({ name: p.name, remaining: p.remaining, end: p.deductionEndTime })),
       '★★★ 输入顺序不得影响分配结果（必须按到期日排序后再分配）',
     ).toEqual(fromAsc.map((p) => ({ name: p.name, remaining: p.remaining, end: p.deductionEndTime })))
-    /** ★ 正向对照：先到期的确实先拿满（不是碰巧相等）。 */
-    expect(fromAsc.map((p) => p.remaining), '★★ 先到期的先扣满').toEqual([100, 100, 50])
+    /** ★ 正向对照：FEFO 下剩余确实集中在最晚那笔（不是碰巧相等）。 */
+    expect(fromAsc.map((p) => p.remaining), '★★ FEFO：剩余集中在最晚').toEqual([250])
   })
 
   it('★★ 预算充足时每笔都拿满（多出的预算补成「到期未知」包）', () => {
@@ -272,17 +357,53 @@ describe('★★★ buildAstudioPackagesFromDetails：每笔一个包，各带�
   })
 
   /**
-   * ★★ **已过期的笔不计入**：上游明细窗口是 365 天，
-   * 早已过期的记录仍在里面 ⇒ 直接计入会虚增总额。
+   * ★★ **已过期的笔必须被剔除**（上游明细窗口 365 天，早过期的记录仍在里面）。
+   *
+   * ## ⚠️ 上一版这条用例**无牙**（2026-12-02 变异实测）
+   *
+   * 旧用例是「已过期 100 + 未过期 200、预算 200」：
+   * FEFO 从最晚往回填 ⇒ 未过期那笔拿满 200、预算耗尽 ⇒ 已过期那笔本来也拿不到 0
+   * ⇒ **不剔除也得到同样结果**，删掉过滤条件仍然全绿。
+   *
+   * ⇒ 必须构造「**预算足够多**」的场景：这样不剔除的话，已过期那笔会真的分到额度，
+   *   结果与剔除时**明显不同**。
    */
-  it('★★ 已过期的笔被跳过（不得虚增总额）', () => {
+  it('★★ 已过期的笔被剔除（预算充足时也不能给它分额度）', () => {
     const details = [
-      grant({ amount: 100, expireTime: '2026-01-01T00:00:00' }), // 早于 NOW
-      grant({ amount: 200, expireTime: '2027-01-01T00:00:00' }),
+      /** 早于 NOW ⇒ 已过期，必须剔除。 */
+      grant({ amount: 100, expireTime: '2026-01-01T00:00:00', reason: '已过期' }),
+      grant({ amount: 200, expireTime: '2027-01-01T00:00:00', reason: '未过期' }),
     ]
-    const pkgs = buildAstudioPackagesFromDetails(details, 200, NOW)
-    expect(pkgs).toHaveLength(1)
-    expect(pkgs[0]!.remaining).toBe(200)
+    /** ⚠️ 预算 300 = 全部发放额 ⇒ 不剔除的话已过期那笔会分到 100。 */
+    const pkgs = buildAstudioPackagesFromDetails(details, 300, NOW)
+    expect(
+      pkgs.map((p) => p.name),
+      '★★ 已过期那笔不得出现（只会剩「未过期」+ 可能的兜底包）',
+    ).not.toContain('已过期')
+    const live = pkgs.find((p) => p.name === '未过期')
+    expect(live?.remaining, '★ 只有未过期那笔拿额度').toBe(200)
+    /**
+     * ★★ 剩下的 100 预算必须补成「到期未知」兜底包
+     * （因为上游说总余额 300，而可归属的只有 200）。
+     */
+    expect(pkgs).toHaveLength(2)
+    expect(pkgs[1]!.expiryUnknown).toBe(true)
+    expect(pkgs[1]!.remaining).toBe(100)
+  })
+
+  /**
+   * ★★ **已过期的笔不得把 `deductionEndTime` 带进结果**（哪怕额度是 0）。
+   *
+   * 0 额度的包会让面板多一行「0/100 · 已过期」的噪声，
+   * 而它对应的额度上游早已清零 —— 显示它等于谎报「你还欠着这笔」。
+   */
+  it('★★ 已过期的笔连 0 额度包都不产出', () => {
+    const pkgs = buildAstudioPackagesFromDetails(
+      [grant({ amount: 100, expireTime: '2026-01-01T00:00:00' })],
+      100,
+      NOW,
+    )
+    expect(pkgs.every((p) => p.deductionEndTime !== Date.parse('2026-01-01T00:00:00'))).toBe(true)
   })
 
   /**
