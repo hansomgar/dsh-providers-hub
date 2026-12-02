@@ -3984,23 +3984,24 @@ function installScrollTipDelegation() {
    *
    * ## 原生 「title「 的行为
    *
-   * Chromium 的 「title「 tooltip 默认 **约 500ms** 后出现
+   * Chromium 的 「title「 tooltip 默认 **约 500ms** 后出现，
+   * 而用户 2026-12-02 定为 **300ms**（觉得 500 仍偏慢）
    *（「kTooltipTimeoutMs「，实际 500~700ms 之间）。
    *
    * ## 修法
    *
-   * 悬停命中后**等 500ms** 再 「show「；期间鼠标离开（或移到别的 tip）
+   * 悬停命中后**等 300ms** 再 「show「；期间鼠标离开（或移到别的 tip）
    * 就取消计时 ⇒ 快速扫过不会弹任何东西。
    *
    * | 常量 | 值 | 含义 |
    * |---|---|---|
-   * | 「SHOW_DELAY_MS「 | **500** | 悬停多久才显示（对齐原生）|
+   * | 「SHOW_DELAY_MS「 | **300** | 悬停多久才显示 |
    * | 「HIDE_DELAY_MS「 | **300** | 离开后多久消失（上一轮用户定）|
    *
    * ⚠️ 这两个值是**独立**的，别合并成同一个常量：显示要「慢」（防误触），
    *   隐藏要「快」（不挡视线）。原生 tooltip 也是这个组合。
    */
-  const SHOW_DELAY_MS = 500
+  const SHOW_DELAY_MS = 300
   /**
    * 离开后多久消失（毫秒）。
    *
@@ -4012,7 +4013,9 @@ function installScrollTipDelegation() {
    * | 2026-12-02 | 500ms | ✅ 能移进浮层了 |
    * | **2026-12-02 晚** | **300ms** | 用户要求「改成300ms」（觉得 500 太黏）|
    *
-   * ⚠️ 与 「SHOW_DELAY_MS「 **刻意不同**：显示要慢（防误触），隐藏要快（不挡视线）。
+   * ⚠️ **与 SHOW_DELAY_MS 是两个独立常量，但当前数值恰好相同（都是 300ms）。**
+   *  语义仍不同：一个管「多久后出现」、一个管「多久后消失」，
+   *  将来任一方向要调都只改自己的常量 —— 别为了「去重」合并成一个。
    */
   const HIDE_DELAY_MS = 300
   /** 当前触发元素（用于比对「鼠标是否还在同一个 tip 上」）。 */
@@ -4069,7 +4072,7 @@ function installScrollTipDelegation() {
      * ★ **也要取消「待显示」的计时**（2026-12-02）。
      *
      * 否则：悬停 → 计时启动 → 用户滚页面（「onScroll「 调 「hide()「）→
-     * 500ms 到点 → **浮层在已隐藏的状态下又被弹出来**。
+     * 300ms 到点 → **浮层在已隐藏的状态下又被弹出来**。
      * ⇒ 「hide「 的语义必须是「现在和将来都不显示」。
      */
     cancelShow()
@@ -4120,7 +4123,7 @@ function installScrollTipDelegation() {
    *
    * | 事件 | 结果 |
    * |---|---|
-   * | 悬停进入 tip | 启动 500ms 计时，**到点才 「show「** |
+   * | 悬停进入 tip | 启动 300ms 计时，**到点才 「show「** |
    * | 计时期间移到**别的** tip | 取消旧的、为新元素重新计时 |
    * | 计时期间离开（无 tip） | 取消（「cancelShow「）—— 什么都不弹 |
    * | 计时期间移进**已显示的浮层** | 取消（不该再弹一次） |
@@ -4128,7 +4131,7 @@ function installScrollTipDelegation() {
    *
    * ## ⚠️ 两个必须的细节
    *
-   * 1. **计时器回调里要再确认一次 「pendingEl「**：500ms 内鼠标可能已经
+   * 1. **计时器回调里要再确认一次 「pendingEl「**：300ms 内鼠标可能已经
    *    移到别处，靠 「cancelShow()「 清 「pendingEl = null「 兜住。
    * 2. **「show()「 里要清 「showTimer「**：它可能被直接调用（不是经本函数），
    *    留着旧 handle 会让下一次 「cancelShow「 清错计时器。
@@ -4381,7 +4384,7 @@ function installScrollTipDelegation() {
       cancelHide()
       /**
        * ⚠️ **也要取消待显示的计时**（2026-12-02）：鼠标已经移进浮层了，
-       * 那个「500ms 后再弹一次」的计时器已经没有意义。
+       * 那个「300ms 后再弹一次」的计时器已经没有意义。
        */
       cancelShow()
       return
@@ -4392,7 +4395,7 @@ function installScrollTipDelegation() {
        * ★★ **移到没有 tip 的地方 ⇒ 取消待显示 + 安排隐藏**（2026-12-02）。
        *
        * 「cancelShow「 是「快速扫过不弹」的关键：悬停 200ms 就移走 ⇒
-       * 500ms 到点时 「pendingEl「 已被清 ⇒ 什么都不弹。
+       * 300ms 到点时 「pendingEl「 已被清 ⇒ 什么都不弹。
        */
       cancelShow()
       /** 移到了没有 tip 的地方 ⇒ 稍后隐藏（留时间给「移进浮层」）。 */

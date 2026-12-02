@@ -9,25 +9,29 @@ import { resolve } from 'node:path'
  *
  * > 「浮层现在出现得太快了，把它改成跟原生的tooltip一样停留多少毫秒才出现」
  *
+ * > 「改成停留300ms出现就行」（2026-12-02 晚定稿）
+ *
  * ## 缺陷（改之前）
  *
  * `onOver` 命中触发元素就**立即** `show(el)` —— 鼠标扫过面板时一路弹出浮层。
  *
  * ## 原生 `title` 的行为
  *
- * Chromium 的 `title` tooltip 默认 **约 500ms** 后出现。
+ * Chromium 的 `title` tooltip 默认 **约 500ms** 后出现；
+ * 用户 2026-12-02 定为 **300ms**（觉得 500 仍偏慢）。
  *
  * ## 新契约
  *
  * | 事件 | 结果 |
  * |---|---|
- * | 悬停进入 tip | 启动 500ms 计时，**到点才 show** |
+ * | 悬停进入 tip | 启动 300ms 计时，**到点才 show** |
  * | 计时期间移到**别的** tip | 取消旧的、为新元素重新计时 |
  * | 计时期间离开（无 tip） | 取消 —— **什么都不弹**（快速扫过不弹）|
  * | 计时期间移进已显示的浮层 | 取消 |
  *
- * ⚠️ 显示延时（500）与隐藏延时（300）**刻意不同**：
- *   显示要慢（防误触），隐藏要快（不挡视线）。
+ * ⚠️ 显示延时与隐藏延时是**两个独立常量**，当前数值恰好都是 300ms。
+ *   语义仍不同（一个管「多久后出现」、一个管「多久后消失」），
+ *   别为了「去重」合并成一个。
  */
 
 const STYLES = readFileSync(resolve(process.cwd(), 'plugin-src/client/jet-hub-styles.js'), 'utf8')
@@ -56,8 +60,8 @@ function onOverBody(): string {
 }
 
 describe('★★★ 浮层延时显示（对齐原生 title）', () => {
-  it('★★★ 必须有 SHOW_DELAY_MS 且为 500ms（对齐 Chromium 原生）', () => {
-    expect(STYLES, '★★★ 缺少 SHOW_DELAY_MS 常量').toMatch(/SHOW_DELAY_MS\s*=\s*500/)
+  it('★★★ 必须有 SHOW_DELAY_MS 且为 300ms', () => {
+    expect(STYLES, '★★★ 缺少 SHOW_DELAY_MS 常量').toMatch(/SHOW_DELAY_MS\s*=\s*300/)
   })
 
   it('★★★ 显示延时与隐藏延时必须是两个独立常量', () => {
@@ -66,7 +70,11 @@ describe('★★★ 浮层延时显示（对齐原生 title）', () => {
      * ⚠️⚠️ **必须验证「各自用在哪」**（变异 M3 第一版无牙）。
      *
      * 上一版只断言「两个常量都存在」⇒ 把 `scheduleHide` 改成用
-     * `SHOW_DELAY_MS`（隐藏变慢到 500ms）**照样全绿**。
+     * `SHOW_DELAY_MS` **照样全绿**。
+ *
+ * ⚠️ **当前两值都是 300ms ⇒ 这不是行为变异，是「语义挪用」**：
+ *   换用另一个常量后数值不变、行为完全一样，只有将来把两者调成
+ *   不同值时才暴露。所以本用例守的是**语义归属**，不是可观测时序。
      *
      * ⇒ 用函数体限定作用域：`scheduleShow` 只能用 `SHOW_DELAY_MS`、
      *   `scheduleHide` 只能用 `HIDE_DELAY_MS`。
@@ -85,7 +93,7 @@ describe('★★★ 浮层延时显示（对齐原生 title）', () => {
     expect(hideBody, '★★ scheduleHide 必须用 HIDE_DELAY_MS').toContain('HIDE_DELAY_MS')
     expect(
       hideBody,
-      '★★★ scheduleHide 不得用 SHOW_DELAY_MS（那会让隐藏变成 500ms，浮层赖着不走）',
+      '★★★ scheduleHide 必须用自己的 HIDE_DELAY_MS（语义归属；两值当前同为 300ms，换用不会立刻改变行为，但将来调值就会串味）',
     ).not.toContain('SHOW_DELAY_MS')
   })
 
@@ -110,7 +118,7 @@ describe('★★★ 浮层延时显示（对齐原生 title）', () => {
    * ★★★ **快速扫过不得弹任何东西**。
    *
    * 判据：`onOver` 在「移到没有 tip 的地方」时**必须** `cancelShow()`。
-   * 少了它，悬停 200ms 就移走 ⇒ 500ms 到点仍会弹出。
+   * 少了它，悬停 200ms 就移走 ⇒ 300ms 到点仍会弹出。
    */
   it('★★★ 移到无 tip 处必须 cancelShow（快速扫过不弹）', () => {
     const body = onOverBody()
@@ -131,7 +139,7 @@ describe('★★★ 浮层延时显示（对齐原生 title）', () => {
   /**
    * ★★★ **`hide()` 必须也取消待显示计时**。
    *
-   * 否则：悬停 → 计时启动 → 滚页面（`onScroll` 调 `hide()`）→ 500ms 到点
+   * 否则：悬停 → 计时启动 → 滚页面（`onScroll` 调 `hide()`）→ 300ms 到点
    * ⇒ 浮层在已隐藏的状态下又被弹出来。
    */
   it('★★★ hide() 必须调 cancelShow（否则滚页面后会诡异地弹出）', () => {
@@ -148,7 +156,7 @@ describe('★★★ 浮层延时显示（对齐原生 title）', () => {
   /**
    * ★★ **计时器回调里必须再确认一次 `pendingEl`**。
    *
-   * 500ms 内鼠标可能已经移到别处，靠 `pendingEl` 被清空兜住。
+   * 300ms 内鼠标可能已经移到别处，靠 `pendingEl` 被清空兜住。
    */
   it('★★ scheduleShow 的回调必须再确认 pendingEl（防误弹）', () => {
     const body = scheduleShowBody()
