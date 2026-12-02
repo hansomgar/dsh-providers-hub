@@ -5,6 +5,16 @@ import Schema from '@deepseek-ai/schemastery'
 // Codely 的续期服务对象（2026-10-20：推理已走 HTTP 自签，这里只负责续期）
 import { CodelyAuth } from './codely-auth-service.js'
 import { createHash } from 'node:crypto'
+/**
+ * ⚠️ **临时诊断用**（2026-12-02，定位「选号仍用 y17」）—— 定位完连同下面
+ * `buddyBalanceFetch` 里的 `diag()` 一起删掉。
+ *
+ * ⚠️ 必须用**静态 import**：产物是 ESM，`require('node:fs')` 在 ESM 里不可用
+ * （上一版就是这么写的，构建通过但运行时会抛）。
+ */
+import { appendFileSync } from 'node:fs'
+import { homedir as osHomedir } from 'node:os'
+import { join as pathJoin } from 'node:path'
 import { codeartsImagePart, codeartsVisionModel, registerCodeArtsLlm, PROVIDER as CODEARTS_PROVIDER } from './llm-adapter.js'
 // ⚠️ `analyzeImage`：让纯文本模型也能看图（2026-10-21）。模块头有完整判据链。
 import { installAnalyzeImage } from './analyze-image.js'
@@ -2068,32 +2078,50 @@ export function apply(ctx: Context): void {
   const buddyBalanceFetch = (providerId: string) =>
     async (credential: unknown, _product: unknown, options?: { accountId?: string }) => {
       const accountId = options?.accountId;
-      if (typeof accountId !== 'string' || accountId.length === 0) return null;
-      const reading = await balanceCache.readOne(providerId, accountId, { credential });
+      /**
+       * ⚠️ **临时诊断：入口第一行**（2026-12-02）。
+       *
+       * 上一版把它放在 `readOne` **之后** ⇒ 若 `readOne` 抛异常，诊断一行都不写
+       * ⇒ 无法区分「没被调用」与「调用后抛了」。⇒ 移到最前面，先记「被调用了」。
+       */
+      const diag = (line: string): void => {
+        try {
+          appendFileSync(
+            pathJoin(osHomedir(), '.dsh', 'jet-hub', 'buddy-diag.log'),
+            `${new Date().toISOString()} ${line}\n`,
+            'utf8',
+          );
+        } catch {
+          // 诊断失败不影响选号
+        }
+      };
+      diag(`ENTER provider=${providerId} id=${String(accountId)} hasCred=${credential !== undefined && credential !== null}`);
+      if (typeof accountId !== 'string' || accountId.length === 0) {
+        diag(`SKIP-NO-ID provider=${providerId}`);
+        return null;
+      }
+      let reading: Awaited<ReturnType<typeof balanceCache.readOne>>;
+      try {
+        reading = await balanceCache.readOne(providerId, accountId, { credential });
+      } catch (error) {
+        diag(`READONE-THREW provider=${providerId} id=${accountId} err=${String(error instanceof Error ? error.message : error).slice(0, 120)}`);
+        throw error;
+      }
       /**
        * ⚠️ **临时诊断：写文件**（2026-12-02，定位「选号仍用 y17」）。
        *
        * `console.warn` 不落盘（实测本机 logs 目录零命中）⇒ 改为直接 append
        * 到 `~/.dsh/jet-hub/buddy-diag.log`。定位完必须删掉。
        */
-      try {
-        const { appendFileSync } = await import('node:fs');
-        const { homedir } = await import('node:os');
-        const { join } = await import('node:path');
-        const pkgs = (reading.value as { packages?: unknown[] } | undefined)?.packages;
-        appendFileSync(
-          join(homedir(), '.dsh', 'jet-hub', 'buddy-diag.log'),
-          `${new Date().toISOString()} provider=${providerId} id=${accountId} `
-          + `err=${reading.error === undefined ? 'none' : String(reading.error).slice(0, 60)} `
-          + `stale=${String(reading.stale)} `
-          + `hasVal=${reading.value !== undefined && reading.value !== null} `
-          + `total=${(reading.value as { total?: number } | undefined)?.total ?? '-'} `
-          + `pkgs=${Array.isArray(pkgs) ? pkgs.length : '-'}\n`,
-          'utf8',
-        );
-      } catch {
-        // 诊断失败不影响选号
-      }
+      const pkgs = (reading.value as { packages?: unknown[] } | undefined)?.packages;
+      diag(
+        `READ provider=${providerId} id=${accountId} `
+        + `err=${reading.error === undefined ? 'none' : String(reading.error).slice(0, 80)} `
+        + `stale=${String(reading.stale)} `
+        + `hasVal=${reading.value !== undefined && reading.value !== null} `
+        + `total=${(reading.value as { total?: number } | undefined)?.total ?? '-'} `
+        + `pkgs=${Array.isArray(pkgs) ? pkgs.length : '-'}`,
+      );
       if (reading.error !== undefined) return null;
       /**
        * ★★★ **陈旧读数照用，不回 `null`**（2026-12-02 实测修正，别改回去）。
