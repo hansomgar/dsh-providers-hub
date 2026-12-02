@@ -3999,8 +3999,24 @@ function installScrollTipDelegation() {
     const inPanel = panel.contains(target)
     const inTrigger = currentEl !== null && currentEl.contains(target)
     if (!inPanel && !inTrigger) return
-    /** 浮层自己不需要滚（内容已全部显示）⇒ 不拦截，让页面正常滚。 */
-    if (panel.scrollHeight <= panel.clientHeight) return
+    /**
+     * ★★★ 2026-12-02 第二次修：**必须无条件 preventDefault**。
+     *
+     * 上一版在「内容已一屏放下」时 return（不拦截，让页面正常滚）。
+     * 用户实测：「鼠标滚轮还是没有效果，一滚浮层就消失了」。
+     *
+     * 因果链：不拦截 ⇒ **页面跟着滚** ⇒ window 的 scroll 事件触发
+     * onScroll ⇒ hide() ⇒ 浮层消失。
+     *
+     * ⇒ 现在只要滚轮落在**触发元素或浮层**上，**一律 preventDefault**，
+     *   页面绝不动 ⇒ onScroll 不触发 ⇒ 浮层稳定存在。
+     *
+     * ⚠️ 内容放得下时「滚了也没变化」不是问题（用户要的是**不消失**）；
+     *   放不下时正常滚动。两种情况下页面都不滚 —— 这正是期望行为：
+     *   鼠标停在积分上滚轮，不应该把整个设置页滚走。
+     *
+     * ⚠️ 只在**浮层开着**时拦截；关着时滚轮照常滚页面（不影响别处）。
+     */
     event.preventDefault()
     panel.scrollTop += event.deltaY
   }
@@ -4026,8 +4042,39 @@ function installScrollTipDelegation() {
     show(el)
   }
 
-  const onScroll = () => {
-    /** ⚠️ 页面滚动后浮层会与触发元素错位 ⇒ 直接隐藏（重新悬停即可）。 */
+  /**
+   * 页面滚动 ⇒ 隐藏浮层（否则浮层会与触发元素错位）。
+   *
+   * ## ⚠️⚠️ 必须排除「浮层自己滚动」（2026-12-02 第二次修）
+   *
+   * 监听器是 window 的**捕获阶段**（true）⇒ **浮层内部的滚动也会冒到这里**。
+   * 若不排除，用户在浮层里滚动 ⇒ onScroll 触发 ⇒ hide() ⇒
+   * 「一滚就消失」—— 这正是用户实测到的现象。
+   *
+   * ## ★ 判据用「事件来源」，不用「时间标记」
+   *
+   * 第一版用 scrollCausedByWheel 布尔 + 50ms 定时器复位，**有真实缺陷**：
+   * 用户在浮层里滚完、50ms 内又滚页面 ⇒ 页面滚动被当成「自己转给浮层的滚动」
+   * 而**跳过**隐藏 ⇒ 浮层留在原地与触发元素错位（实测复现）。
+   *
+   * ⇒ 改为**只看 event.target**：
+   * - target 是浮层（或浮层内元素）⇒ 那是浮层自己在滚，**忽略**；
+   * - target 是别的（文档/容器）⇒ 页面真的滚了，**隐藏**。
+   *
+   * 这个判据是**无状态的**，不存在时间窗漏洞。
+   */
+  const onScroll = (event) => {
+    if (event !== undefined && event !== null && panel !== null) {
+      const t = event.target
+      /**
+       * ⚠️ t 可能是 document / window（不是 Element）⇒ 先确认它有 contains，
+       * 否则会抛 TypeError 把整个监听器打断。
+       */
+      if (t !== null && typeof t === 'object' && typeof panel.contains === 'function'
+        && (t === panel || panel.contains(t))) {
+        return
+      }
+    }
     if (currentEl !== null) hide()
   }
 
