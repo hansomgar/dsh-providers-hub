@@ -2071,21 +2071,29 @@ export function apply(ctx: Context): void {
       if (typeof accountId !== 'string' || accountId.length === 0) return null;
       const reading = await balanceCache.readOne(providerId, accountId, { credential });
       /**
-       * ⚠️ **临时诊断日志**（2026-12-02，定位「选号仍用 y17」用）。
+       * ⚠️ **临时诊断：写文件**（2026-12-02，定位「选号仍用 y17」）。
        *
-       * 独立脚本里 `runtimeOf(provider)` 是空的 ⇒ `fetchBalanceReading` 必抛
-       * ⇒ 真实链路只能在宿主进程内观察。这条日志把**每一步的真实取值**打出来：
-       * `error`（回源失败原因）/ `stale`（是否兼顶）/ `value`（拿到的余额形状）。
-       *
-       * ⚠️ 定位完必须删掉（或降级为 debug 级），它会在**每次选号**时打印。
+       * `console.warn` 不落盘（实测本机 logs 目录零命中）⇒ 改为直接 append
+       * 到 `~/.dsh/jet-hub/buddy-diag.log`。定位完必须删掉。
        */
-      ctx.logger?.warn?.(
-        `[buddy-balance-diag] ${providerId}/${accountId} `
-        + `error=${JSON.stringify(reading.error)} stale=${String(reading.stale)} `
-        + `hasValue=${reading.value !== undefined && reading.value !== null} `
-        + `total=${(reading.value as { total?: number } | undefined)?.total ?? '-'} `
-        + `pkgs=${((reading.value as { packages?: unknown[] } | undefined)?.packages ?? []).length}`,
-      );
+      try {
+        const { appendFileSync } = await import('node:fs');
+        const { homedir } = await import('node:os');
+        const { join } = await import('node:path');
+        const pkgs = (reading.value as { packages?: unknown[] } | undefined)?.packages;
+        appendFileSync(
+          join(homedir(), '.dsh', 'jet-hub', 'buddy-diag.log'),
+          `${new Date().toISOString()} provider=${providerId} id=${accountId} `
+          + `err=${reading.error === undefined ? 'none' : String(reading.error).slice(0, 60)} `
+          + `stale=${String(reading.stale)} `
+          + `hasVal=${reading.value !== undefined && reading.value !== null} `
+          + `total=${(reading.value as { total?: number } | undefined)?.total ?? '-'} `
+          + `pkgs=${Array.isArray(pkgs) ? pkgs.length : '-'}\n`,
+          'utf8',
+        );
+      } catch {
+        // 诊断失败不影响选号
+      }
       if (reading.error !== undefined) return null;
       /**
        * ★★★ **陈旧读数照用，不回 `null`**（2026-12-02 实测修正，别改回去）。

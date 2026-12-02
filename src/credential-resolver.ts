@@ -1273,13 +1273,25 @@ export function createCredentialResolver<TCredential>(
          *
          * ⚠️ 定位完必须删掉。
          */
-        console.warn(
-          `[buddy-pick-diag] ${providerId} picked=${picked.account.id} `
-          + `imminent=${(picked.balance as { imminentBalance?: number } | undefined)?.imminentBalance ?? '-'} `
-          + `longTerm=${(picked.balance as { longTermBalance?: number } | undefined)?.longTermBalance ?? '-'} `
-          + `tier=${(picked.balance as { tier?: number } | undefined)?.tier ?? '-'} `
-          + `candidates=${candidates.length}`,
-        )
+        /**
+         * ⚠️ **临时诊断：写文件**（2026-12-02）。定位完必须删掉。
+         */
+        try {
+          const { appendFileSync } = await import('node:fs');
+          const { homedir } = await import('node:os');
+          const { join } = await import('node:path');
+          appendFileSync(
+            join(homedir(), '.dsh', 'jet-hub', 'buddy-diag.log'),
+            `${new Date().toISOString()} PICK provider=${providerId} picked=${picked.account.id} `
+            + `imminent=${(picked.balance as { imminentBalance?: number } | undefined)?.imminentBalance ?? '-'} `
+            + `longTerm=${(picked.balance as { longTermBalance?: number } | undefined)?.longTermBalance ?? '-'} `
+            + `tier=${(picked.balance as { tier?: number } | undefined)?.tier ?? '-'} `
+            + `cands=${candidates.length}\n`,
+            'utf8',
+          );
+        } catch {
+          // 诊断失败不影响选号
+        }
         if (plan.reportPickedAccount !== false) report(picked.account.id)
         /**
          * ★ **钉住本次真正选中的账号**（2026-11-24 用户要求：拉起时定死）。
