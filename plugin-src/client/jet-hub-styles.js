@@ -291,6 +291,40 @@ const STYLES = `
    ⚠️ 父规则已有的 text-overflow / overflow 不再被覆盖（这里刻意**不写**
    overflow: visible），省略号才能生效。 */
 .dim-jh-metaRow dd.dim-jh-creditValue { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/**
+ * ★★★ **浮层触发区只覆盖文字本身**（2026-12-02 用户报障）。
+ *
+ * 用户原话：
+ *
+ * > 「供应商积分浮层的触发区域太大了，太容易触发了，改成只有当鼠标浮在
+ * >   积分那一行文字上时才触发就行」
+ *
+ * ## 缺陷
+ *
+ * 「dd.dim-jh-creditValue「 是 「display: block「 ⇒ 它**撑满整个网格列宽**，
+ * 而 「data-jet-hub-tip「 就挂在这个 「dd「 上 ⇒ 鼠标落在**整行的空白区域**
+ * （文字右侧那大片）也会触发浮层。
+ *
+ * 实测：「dd「 的宽度 = 面板内容宽 − 52px 标签列，而实际文字常常只占
+ * 其中三分之一 ⇒ **三分之二的空白都是热区**。
+ *
+ * ## 修法：把 「dd「 收缩到内容宽度
+ *
+ * 用 「width: fit-content「 + 「max-width: 100%「：
+ * - 「fit-content「 ⇒ 收缩到文字实际宽度 ⇒ 热区 = 文字；
+ * - 「max-width: 100%「 ⇒ 文字超长时仍限制在列宽内 ⇒ 省略号照常生效
+ *   （若只写 「fit-content「，超长文字会把列撑破）。
+ *
+ * ⚠️ **不能改成 「display: inline-block「**：那会让 「dd「 参与行内流，
+ *   而它的父级 「.dim-jh-metaRow「 是 「grid「，「dd「 是 grid item ⇒
+ *   inline-block 的 grid item 会被强制 blockify 回 「block「（CSS Grid 规范
+ *   §6.1「blockification」）⇒ **写了等于没写**。
+ *   ⇒ 必须保持 「display: block「，只改宽度。
+ *
+ * ⚠️ 保留 「overflow: hidden「 / 「text-overflow: ellipsis「 / 「white-space: nowrap「
+ *   —— 超长文字仍要省略号，不能因为收缩而溢出到列外。
+ */
+.dim-jh-metaRow dd.dim-jh-creditValue { width: fit-content; max-width: 100%; }
 /* inline 化：让主数值、分桶、独立池、资源包计数排在同一条不可断行的行内流里，
    省略号才有「一个整体被截断」的语义。 */
 .dim-jh-metaRow dd.dim-jh-creditValue > * { display: inline; }
