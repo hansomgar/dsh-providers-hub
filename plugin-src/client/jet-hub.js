@@ -66,6 +66,9 @@ import {
   expiryDateHints,
   daysUntilExpiry,
   formatExpiryHint,
+  /** ★ 2026-12-02：浮层逐包分色用的档位判定（与分桶行同源）。 */
+  expiryTierOf,
+  expiryTierTone,
   exclusivePoolRemainingOf,
   isExclusivePool,
 } from './credit-expiry.js';
@@ -1943,6 +1946,34 @@ function CreditBalanceRow({ balance, error, loading, windowDays, imminentDays, f
     ...all.map(pkg => formatPackageLine(pkg, windowDays, now, imminentDays)),
   ].filter(Boolean).join('\n');
   /**
+   * ★★★ **浮层的逐包分色数据**（2026-12-02，用户要求）。
+   *
+   * 用户原话：
+   *
+   * > 「把浮层的积分过期按照永久、长期、短期和临期上色」
+   *
+   * ## 为什么另建一份而不是解析 `detail`
+   *
+   * `detail` 是**纯文本**（多行字符串），颜色信息在拼字符串时就丢了。
+   * 从文本反解档位等于**再写一套判据** —— 那正是本仓红线
+   * 「同一语义不得两套判据」的形态（会漂移成「行内说临期、浮层说长期」）。
+   *
+   * ⇒ 结构化产出 `{ text, tone }` 行数组：**文本仍由 `formatPackageLine` 生成**
+   *（保证与 `detail` 逐字节一致），只是额外带上 `expiryTierOf` 算出的档位。
+   *
+   * ⚠️ `tone` 为 `null` 时该行不着色（窗口未知 / 独立池）—— 退回纯文本观感，
+   * 与改造前逐字节相同。
+   *
+   * ⚠️ 首行「共 N 个资源包」不带 tone（它是汇总，不属于任何档位）。
+   */
+  const detailRows = [
+    all.length > 1 ? { text: `共 ${all.length} 个资源包，${activeCount} 个有效`, tone: null } : null,
+    ...all.map((pkg) => ({
+      text: formatPackageLine(pkg, windowDays, now, imminentDays),
+      tone: expiryTierTone(expiryTierOf(pkg, windowDays, now, imminentDays)),
+    })),
+  ].filter(Boolean);
+  /**
    * 配额窗口的明细与主行**都换成百分比口径**。
    *
    * ⚠️ 明细绝不能沿用上面的 `formatPackageLine`（`95 / 100` 会被读成
@@ -2168,6 +2199,23 @@ function CreditBalanceRow({ balance, error, loading, windowDays, imminentDays, f
     React.createElement('dd', {
       className: 'dim-jh-creditValue',
       'data-jet-hub-tip': hoverTitle,
+      /**
+       * ★★★ **逐包分色的结构化数据**（2026-12-02，用户要求）。
+       *
+       * > 「把浮层的积分过期按照永久、长期、短期和临期上色」
+       *
+       * 值是 JSON 字符串（`data-*` 只能放字符串）。自绘浮层解析后按
+       * `tone` 给每行套 `data-tone`，由 CSS 上色。
+       *
+       * ⚠️ **只放明细段**（`detailRows`），不含行内全文与名词解释 ——
+       * 那两段没有档位语义，保持无色的纯文本观感。
+       *
+       * ⚠️ 配额单位（Gemini 那种逐窗口百分比）下明细是 `quotaDetail`，
+       * 它**没有档位概念** ⇒ 不产出本属性（浮层退回纯文本）。
+       */
+      ...(quotaDetail === null && detailRows.length > 0
+        ? { 'data-jet-hub-tip-rows': JSON.stringify(detailRows) }
+        : {}),
     },
     // ⚠️ 配额窗口显示**逐窗口百分比**而不是均值：均值（94.5）既不是上游给的数，
     // 在「额度」这个标签下更会被读成 94.5 个积分。见 quotaText 的注释。

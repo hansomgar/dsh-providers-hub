@@ -408,6 +408,36 @@ const STYLES = `
 .dim-jh-creditPoolPart[data-tone="warn"] { color: var(--dsw-alias-state-warn-primary, #b45309); }
 .dim-jh-creditPoolPart[data-tone="error"] { color: var(--dsw-alias-state-error-primary, #d93025); }
 .dim-jh-creditPoolPart[data-tone="muted"] { color: var(--dsw-alias-label-tertiary, #8f959e); }
+/**
+ * ★★★ 浮层逐包分色（2026-12-02，用户要求）。
+ *
+ * 用户原话：
+ *
+ * > 「把浮层的积分过期按照永久、长期、短期和临期上色」
+ *
+ * ## ⚠️⚠️ 色值必须与上面的 .dim-jh-creditPoolPart **逐字相同**
+ *
+ * 同一档在「分桶行」与「浮层」里必须是同一个颜色，否则用户会以为是两回事。
+ * 本仓红线「同一语义不得两套判据」也适用于**视觉语义**。
+ *
+ * | tone | 档位 | 颜色 |
+ * |---|---|---|
+ * | ok | 永久 | 深绿（服务端未给到期时间）|
+ * | okSoft | 长期 | 浅绿（78% 混色，与永久可分辨）|
+ * | warn | 短期 / 到期未知 | 橙 |
+ * | error | 临期 | 红 |
+ * | muted | 已过期 | 灰 |
+ *
+ * ⚠️ 78% 混色比例是**对比度算出来的**（2026-11-18 真实主题值 WCAG 实测），
+ * 不要随手改 —— 详见上面 .dim-jh-creditPoolPart 的注释表。
+ *
+ * ⚠️ 每行是**块级 div**（不是 br 拼接）：这样才能逐行设色且不破坏换行。
+ */
+.dim-jh-scrollTipLine[data-tone="ok"] { color: var(--dsw-alias-state-success-primary, #15803d); }
+.dim-jh-scrollTipLine[data-tone="okSoft"] { color: color-mix(in srgb, var(--dsw-alias-state-success-primary, #15803d) 78%, var(--dsw-alias-label-tertiary, #8f959e)); }
+.dim-jh-scrollTipLine[data-tone="warn"] { color: var(--dsw-alias-state-warn-primary, #b45309); }
+.dim-jh-scrollTipLine[data-tone="error"] { color: var(--dsw-alias-state-error-primary, #d93025); }
+.dim-jh-scrollTipLine[data-tone="muted"] { color: var(--dsw-alias-label-tertiary, #8f959e); }
 .dim-jh-creditPoolSep { font-size: 11px; color: var(--dsw-alias-label-tertiary, #8f959e); }
 /* 已失效额度：弱化的橙色提示，与主数值的蓝色明确区分 */
 .dim-jh-creditExpired { font-size: 11px; color: #b45309; }
@@ -3865,6 +3895,11 @@ function installScrollTipDelegation() {
   scrollTipInstalled = true
 
   const ATTR = 'data-jet-hub-tip'
+  /**
+   * ★ 逐包分色的结构化行（2026-12-02）。值是 JSON 数组
+   * 「[{ text, tone }]」；缺失或非法时退回纯文本。
+   */
+  const ROWS_ATTR = 'data-jet-hub-tip-rows'
   /** 全局唯一的浮层节点（懒创建，首次悬停时才插进 body）。 */
   let panel = null
   let hideTimer = null
@@ -3963,13 +3998,66 @@ function installScrollTipDelegation() {
     p.style.top = top + 'px'
   }
 
+  /**
+   * 把 「data-jet-hub-tip-rows」 的 JSON 解析成行数组。
+   *
+   * ⚠️ **解析失败必须静默退回纯文本**（不能抛）：这个属性是我们自己写的，
+   * 但旧版本、被外力改写、或将来格式变化都可能让它不是合法 JSON ——
+   * 抛错会让整个悬停功能失效，那比「没颜色」严重得多。
+   *
+   * @returns 「{ text, tone }[]」 或 「null」。
+   */
+  const parseRows = (el) => {
+    const raw = el.getAttribute(ROWS_ATTR)
+    if (typeof raw !== 'string' || raw.length === 0) return null
+    try {
+      const parsed = JSON.parse(raw)
+      if (!Array.isArray(parsed) || parsed.length === 0) return null
+      const rows = parsed
+        .filter((r) => r !== null && typeof r === 'object' && typeof r.text === 'string')
+        .map((r) => ({ text: r.text, tone: typeof r.tone === 'string' ? r.tone : null }))
+      return rows.length > 0 ? rows : null
+    } catch (err) {
+      return null
+    }
+  }
+
+  /**
+   * 把行数组画进浮层：**每行一个 div，按 tone 套 data-tone**。
+   *
+   * ⚠️ 用 「textContent」 而不是 「innerHTML」 写每行文本 —— 包名来自上游，
+   * 可能是任意字符（「<」、「&」），拼 HTML 会破坏结构甚至注入。
+   *
+   * ⚠️ tone 为 「null」 的行**不设 data-tone**（继承浮层默认色），
+   * 与改造前的纯文本观感一致。
+   */
+  const renderRows = (panelEl, rows) => {
+    /** 先清空（「textContent = ''」 会把子节点一起删掉）。 */
+    panelEl.textContent = ''
+    for (const row of rows) {
+      const line = document.createElement('div')
+      line.className = 'dim-jh-scrollTipLine'
+      if (row.tone !== null) line.setAttribute('data-tone', row.tone)
+      line.textContent = row.text
+      panelEl.appendChild(line)
+    }
+  }
+
   const show = (el) => {
     const text = el.getAttribute(ATTR)
     if (typeof text !== 'string' || text.length === 0) return
     cancelHide()
     currentEl = el
     const p = ensurePanel()
-    p.textContent = text
+    /**
+     * ★★★ 有结构化行就**分行渲染并上色**；否则退回纯文本（逐字节同旧行为）。
+     *
+     * ⚠️ 纯文本路径仍要 「textContent = text」：它保留了 「white-space: pre-wrap」
+     * 下的换行显示，且清空了上一次的行节点。
+     */
+    const rows = parseRows(el)
+    if (rows !== null) renderRows(p, rows)
+    else p.textContent = text
     /**
      * ⚠️ 先 display:block 再量尺寸，否则 offsetHeight 恒 0、定位会算错。
      * ⚠️ 同时把 scrollTop 归零：否则换一个 tip 会继承上一个的滚动位置。

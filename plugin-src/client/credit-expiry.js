@@ -1768,3 +1768,120 @@ export function formatPackageTooltip(packages, options = {}) {
   }
   return lines.join('\n');
 }
+
+/**
+ * ★★★ **单个资源包属于哪一档**（2026-12-02，用户要求浮层按档位上色）。
+ *
+ * ## 用户要求
+ *
+ * > 「把浮层的积分过期按照永久、长期、短期和临期上色」
+ *
+ * ## ⚠️⚠️ 判据必须与 `splitCreditsByExpiry` **逐格同构**
+ *
+ * 本仓红线「同一语义不得两套判据」。分桶行（`永久 3852 · 长 3753 · 临 100`）
+ * 与浮层逐包着色**必须给出同一套结论**，否则会出现「行内说这 100 是临期、
+ * 浮层里那一笔却是黄色（长期）」这种自相矛盾 —— 那种分裂比不着色更糟。
+ *
+ * ⇒ 阈值与顺序**逐条照抄** `splitCreditsByExpiry`（见该函数 L289-400）：
+ *
+ * | 判据 | 档位 |
+ * |---|---|
+ * | `packageExpiryMs` 为 `null`（上游没给到期时间）| `permanent`（真·永久）|
+ * | 同上但 `pkg.expiryUnknown === true` | `unknownExpiry`（到期未知，**不是永久**）|
+ * | `end <= now`（已过）| `expired` |
+ * | `end - now < imminentDays` 天 | `imminent`（临期）|
+ * | `end - now < windowDays` 天 | `shortTerm`（短期）|
+ * | 其余 | `longTerm`（长期）|
+ *
+ * ⚠️ **必须走 `packageExpiryMs`**（它含 `expiredTime` 兜底），不能直读
+ * `deductionEndTime` —— AStudio 的包只给 `expiredTime`（字符串），
+ * 直读会让全部包落进 `permanent`。
+ *
+ * ⚠️ `windowDays` 为 `null`（后端没给窗口）⇒ 无法分档 ⇒ 返回 `null`，
+ * 调用方按「不着色」处理。**不得**拿一个默认值兜底，那会凭空造出一个
+ * 本仓从未定义过的窗口。
+ *
+ * @param pkg - 资源包。
+ * @param windowDays - 后端回传的窗口天数（决定「短期」上界）。
+ * @param now - **渲染时**的当前时刻。
+ * @param imminentDays - 临期窗口天数（决定「临期」上界）。
+ * @returns 档位键；无法判定时 `null`。
+ */
+export function expiryTierOf(pkg, windowDays, now, imminentDays) {
+  if (!pkg) return null;
+  const at = typeof now === 'number' && Number.isFinite(now) ? now : Date.now();
+  const days = normalizeWindowDays(windowDays);
+  /**
+   * ⚠️ 独立池（如 AStudio 星火积分）**不参与三档** —— 与 `splitCreditsByExpiry`
+   * 里「先摘出再分桶」一致。这里返回 `null` 让调用方不着色。
+   */
+  if (isExclusivePool(pkg)) return null;
+  const end = packageExpiryMs(pkg);
+  if (end === null) {
+    /** 与分桶同构：`expiryUnknown` 是「到期未知」，不是「永久」。 */
+    return pkg.expiryUnknown === true ? 'unknownExpiry' : 'permanent';
+  }
+  if (end <= at) return 'expired';
+  /** 没窗口 ⇒ 分不了短期/长期，只有「已过期 / 有到期日」两态。 */
+  if (days === null) return 'longTerm';
+  const windowMs = days * DAY_MS;
+  const imminentDaysValue = normalizeImminentDays(imminentDays, days);
+  const imminentMs = imminentDaysValue * DAY_MS;
+  if (end - at < windowMs) {
+    return end - at < imminentMs ? 'imminent' : 'shortTerm';
+  }
+  return 'longTerm';
+}
+
+/**
+ * 档位 → 配色 tone。
+ *
+ * ⚠️ 取值必须与 `expirySplitParts` 用的 tone **完全一致**
+ * （`ok` / `okSoft` / `warn` / `error`），否则同一个「临期」在行内是红色、
+ * 在浮层里是别的颜色。
+ *
+ * | 档位 | tone | 语义 |
+ * |---|---|---|
+ * | `permanent` | `ok` | 真·永久（绿）|
+ * | `unknownExpiry` | `warn` | 到期未知（黄）—— 绿字会读成「不用管」|
+ * | `longTerm` | `okSoft` | 长期（浅绿）|
+ * | `shortTerm` | `warn` | 短期（黄）|
+ * | `imminent` | `error` | 临期（红）|
+ * | `expired` | `muted` | 已过期（灰）|
+ *
+ * @param tier - `expiryTierOf` 的返回值。
+ * @returns tone 名；未知档位返回 `null`。
+ */
+export function expiryTierTone(tier) {
+  switch (tier) {
+    case 'permanent': return 'ok';
+    case 'unknownExpiry': return 'warn';
+    case 'longTerm': return 'okSoft';
+    case 'shortTerm': return 'warn';
+    case 'imminent': return 'error';
+    case 'expired': return 'muted';
+    default: return null;
+  }
+}
+
+/**
+ * 档位 → 中文标签（浮层里给每行一个可读的档位词）。
+ *
+ * ⚠️ 用词与分桶行**同一套**：用户 2026-11-30 定稿「永久 / 长 / 短 / 临」，
+ * 但浮层有足够空间，用完整词更易读（「长期」不是「长」）。
+ * ⚠️ 「到期未知」**不等于**「永久」（IKTLMX）：Qoder 的个人资源包就是这一档。
+ *
+ * @param tier - `expiryTierOf` 的返回值。
+ * @returns 中文标签；未知档位返回空串。
+ */
+export function expiryTierLabel(tier) {
+  switch (tier) {
+    case 'permanent': return '永久';
+    case 'unknownExpiry': return '到期未知';
+    case 'longTerm': return '长期';
+    case 'shortTerm': return '短期';
+    case 'imminent': return '临期';
+    case 'expired': return '已过期';
+    default: return '';
+  }
+}
