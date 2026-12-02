@@ -515,6 +515,16 @@ describe('AStudio 微信扫码登录与凭据交换（Wechat Scan & completeLogi
           data: { nickname: 'AstronDev', mobile: '17469144703' },
         }),
       } as Response)
+      // 2-b. auth/bearer-token（2026-12-02 新增：推理鉴权 JWT）
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          flag: true,
+          code: 0,
+          data: { modelBearerToken: 'fake.jwt.token-for-unit-test-only-not-a-real-credential-abcdefghij' },
+        }),
+      } as Response)
       // 3. bot/models/configs
       .mockResolvedValueOnce({
         ok: true,
@@ -545,7 +555,7 @@ describe('AStudio 微信扫码登录与凭据交换（Wechat Scan & completeLogi
     expect(cred.sso_session_id).toBe('sso-exchange-token')
     expect(cred.login_method).toBe('wechat')
     expect(cred.source).toBe('account-backend')
-    expect(mockFetch).toHaveBeenCalledTimes(3)
+    expect(mockFetch).toHaveBeenCalledTimes(4)
   })
 
   it('completeAstudioLogin: 针对手机验证码/密码等非微信登录，同样无条件执行 init-app 租户初始化开户 (Goal 829)', async () => {
@@ -557,6 +567,16 @@ describe('AStudio 微信扫码登录与凭据交换（Wechat Scan & completeLogi
         text: async () => JSON.stringify({ code: 0, flag: true }),
       } as Response)
       // 2. bot/models/configs
+      // X. auth/bearer-token（2026-12-02 新增：推理鉴权 JWT）
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          flag: true,
+          code: 0,
+          data: { modelBearerToken: 'fake.jwt.token-for-unit-test-only-not-a-real-credential-abcdefghij' },
+        }),
+      } as Response)
       .mockResolvedValueOnce({
         ok: true,
         status: 200,
@@ -576,7 +596,7 @@ describe('AStudio 微信扫码登录与凭据交换（Wechat Scan & completeLogi
     expect(cred.account_id).toBe('17499999999')
     expect(cred.login_method).toBe('sms')
     // 验证调用了 2 次：init-app -> configs
-    expect(mockFetch).toHaveBeenCalledTimes(2)
+    expect(mockFetch).toHaveBeenCalledTimes(3)
     const initAppCall = mockFetch.mock.calls[0]
     expect(initAppCall[0]).toContain('/tenant-app/v2/init-app')
     expect(initAppCall[1].headers).toMatchObject({
@@ -589,6 +609,16 @@ describe('AStudio 微信扫码登录与凭据交换（Wechat Scan & completeLogi
       // 1. init-app 网络或业务报错
       .mockRejectedValueOnce(new Error('Network timeout'))
       // 2. bot/models/configs 仍可继续
+      // X. auth/bearer-token（2026-12-02 新增：推理鉴权 JWT）
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          flag: true,
+          code: 0,
+          data: { modelBearerToken: 'fake.jwt.token-for-unit-test-only-not-a-real-credential-abcdefghij' },
+        }),
+      } as Response)
       .mockResolvedValueOnce({
         ok: true,
         status: 200,
@@ -605,7 +635,7 @@ describe('AStudio 微信扫码登录与凭据交换（Wechat Scan & completeLogi
     }
     const cred = await completeAstudioLogin(account, { fetcher: mockFetch })
     expect(cred.access_token).toBe('fallback-token')
-    expect(mockFetch).toHaveBeenCalledTimes(2)
+    expect(mockFetch).toHaveBeenCalledTimes(3)
   })
 
   it('AstudioAuth.completeLogin 集成兑换并写入凭据库', async () => {
@@ -633,6 +663,16 @@ describe('AStudio 微信扫码登录与凭据交换（Wechat Scan & completeLogi
         ok: true,
         status: 200,
         json: async () => ({ code: 0, data: { nickname: 'AuthUser' } }),
+      } as Response)
+      // X. auth/bearer-token（2026-12-02 新增：推理鉴权 JWT）
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          flag: true,
+          code: 0,
+          data: { modelBearerToken: 'fake.jwt.token-for-unit-test-only-not-a-real-credential-abcdefghij' },
+        }),
       } as Response)
       .mockResolvedValueOnce({
         ok: true,
@@ -852,6 +892,16 @@ describe('AStudio Provider Credits & Jet Hub RPC 接线验证', () => {
         text: async () => JSON.stringify({ code: 0, flag: true }),
       } as Response)
       // 3. bot/models/configs (completeAstudioLogin)
+      // X. auth/bearer-token（2026-12-02 新增：推理鉴权 JWT）
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          flag: true,
+          code: 0,
+          data: { modelBearerToken: 'fake.jwt.token-for-unit-test-only-not-a-real-credential-abcdefghij' },
+        }),
+      } as Response)
       .mockResolvedValueOnce({
         ok: true,
         status: 200,
@@ -1208,6 +1258,16 @@ describe('AStudio 三合一登录体系 (Goal 755: 短信验证码 / 密码 / Ca
           text: async () => JSON.stringify({ code: 0, flag: true }),
         } as Response)
         // 5. completeAstudioLogin 换取凭据 (bot/models/configs)
+      // X. auth/bearer-token（2026-12-02 新增：推理鉴权 JWT）
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          flag: true,
+          code: 0,
+          data: { modelBearerToken: 'fake.jwt.token-for-unit-test-only-not-a-real-credential-abcdefghij' },
+        }),
+      } as Response)
         .mockResolvedValueOnce({
           ok: true,
           status: 200,
@@ -1293,6 +1353,16 @@ describe('AStudio 三合一登录体系 (Goal 755: 短信验证码 / 密码 / Ca
           text: async () => JSON.stringify({ code: 0, flag: true }),
         } as Response)
         // 2. bot/models/configs
+      // X. auth/bearer-token（2026-12-02 新增：推理鉴权 JWT）
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          flag: true,
+          code: 0,
+          data: { modelBearerToken: 'fake.jwt.token-for-unit-test-only-not-a-real-credential-abcdefghij' },
+        }),
+      } as Response)
         .mockResolvedValueOnce({
           ok: true,
           status: 200,

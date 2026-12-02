@@ -185,9 +185,21 @@ describe('★ astudio-auth.ts 源码级契约', () => {
     const headers = astudioScope.fn('astudioControlHeaders')
     expect(headers).not.toMatch(/Authorization/)
     expect(headers).toContain('astudioCookieHeader(')
-    // 反向对照：推理面必须带 Bearer，两者不能写反
+    /**
+     * 反向对照：推理面必须带 Bearer，两者不能写反。
+     *
+     * ★★★ 2026-12-02 需求变更：**推理鉴权优先用 `model_bearer_token`（JWT）**。
+     *
+     * 实测：`api_key` 已被上游停用（用它发对话恒 `401 API_KEY_DISABLED`），
+     * 只有 `POST /auth/bearer-token` 签发的 JWT 能用。⇒ 判据随之更新（**不是放宽**）：
+     * 断言的是「Authorization 用的是 bearer 变量」，而 bearer 的取值顺序由
+     * `astudio-credits` / 本文件另一条用例单独守。
+     */
     const chat = astudioScope.fn('astudioChatHeaders')
-    expect(chat).toMatch(/Authorization:\s*`Bearer \$\{credential\.access_token\}`/)
+    expect(chat).toMatch(/Authorization:\s*`Bearer \$\{bearer\}`/)
+    /** ★ 首选必须是 JWT 字段，兜底才是 access_token。 */
+    expect(chat, '★★ 必须优先读 model_bearer_token').toMatch(/credential\.model_bearer_token/)
+    expect(chat, '★★ 必须保留 access_token 兜底').toMatch(/:\s*credential\.access_token/)
   })
 
   it('⚠️ 控制面的 Cookie 必须取自 credential.token，不得把 modelBearerToken 当 SSO token 发', () => {
@@ -557,14 +569,30 @@ describe('AstudioAuth.refreshOnce —— 全假替身，零网络（断言 via �
 
     const outcome = await service.refreshOnce()
 
-    expect(calls).toHaveLength(1)
+    /**
+     * ★★★ 2026-12-02 需求变更：刷新链现在是**两个**请求。
+     *
+     * | # | 端点 | 作用 |
+     * |---|---|---|
+     * | ① | `bot/models/configs` | 控制面：拿 `api_key`（账号池身份/指纹用）|
+     * | ② | `auth/bearer-token` | **推理鉴权 JWT**（api_key 已被上游停用）|
+     *
+     * ⚠️ 判据同时钉住「两条腿都在」与「都不打真实域名」——
+     * 少一条会让修复静默失效（JWT 缺失 ⇒ 对话回到 401）。
+     */
+    expect(calls, '刷新链必须同时取 api_key 与推理 JWT').toHaveLength(2)
+    expect(calls[0]!.url).toBe(buildAstudioApiKeyConfigUrl())
+    expect(calls[1]!.url, '★★ 必须请求 JWT 端点').toContain('auth/bearer-token')
     expect(calls[0].url).toBe(buildAstudioApiKeyConfigUrl())
     // 打的是 agent.xfyun.cn，不是上游 MAAS，也不是本地 4605
-    expect(calls[0].url).not.toContain('127.0.0.1')
-    expect(calls[0].url).not.toContain('model-gateway')
+    for (const call of calls) {
+      expect(call.url).not.toContain('127.0.0.1')
+      expect(call.url).not.toContain('model-gateway')
+    }
+
     // 控制面只发 Cookie：无 Authorization
-    expect(calls[0].headers.Authorization).toBeUndefined()
-    expect(calls[0].headers.Cookie).toContain(`ssoSessionId=${FIXTURE_SSO}`)
+    expect(calls[0]!.headers.Authorization).toBeUndefined()
+    expect(calls[0]!.headers.Cookie).toContain(`ssoSessionId=${FIXTURE_SSO}`)
     expect(outcome.fetched).toBe(true)
   })
 

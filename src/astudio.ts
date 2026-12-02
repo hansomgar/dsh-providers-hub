@@ -70,10 +70,30 @@ export interface AstudioCredential {
   /**
    * 本凭据的来源标记（诊断用，不参与协议）。
    *
-   * - `session-file`：直读磁盘 `astron-session.json`（快路径，零网络）；
+   * - `session-file`：直读磁盘 `astron.session.json`（快路径，零网络）；
    * - `account-backend`：从 `bot/models/configs` 重取的**权威**值。
    */
   source?: 'session-file' | 'account-backend'
+  /**
+   * ★★★ **推理鉴权用的 JWT**（`modelBearerToken`，2026-12-02 真机实测新增）。
+   *
+   * ## 为什么需要它（与 `access_token` 的分工）
+   *
+   * | 路径 | `access_token` 存什么 | `model_bearer_token` 存什么 |
+   * |---|---|---|
+   * | `session-file`（读磁盘）| JWT | JWT（两者同值）|
+   * | `account-backend`（web 登录 / 刷新）| **api_key** | **JWT** |
+   *
+   * 上游**已停用 api_key 鉴权**（实测 `401 API_KEY_DISABLED`），只有 JWT 能用。
+   * 而 `access_token` 还被账号池身份（`findAccountIdByCredential`）与
+   * 凭据指纹（`refreshOnce` 的 before/after）消费，**不能改它的语义**
+   * ⇒ 新增本字段专门承载「推理鉴权令牌」。
+   *
+   * ⚠️ 老凭据（本字段出现之前登录的）没有它 ⇒ {@link astudioChatHeaders}
+   * 会退回 `access_token`。那种情况下 web 登录的账号仍会 401，
+   * **重新登录一次**即可补上（登录流程现在会写入本字段）。
+   */
+  model_bearer_token?: string
 }
 
 /** 磁盘 `astron-session.json` 的**实测字段集**（全 10 个键，明文、无 TTL）。 */
@@ -114,6 +134,12 @@ export function astudioCredentialFromSessionFile(
   const accountId = typeof session.accountId === 'string' ? session.accountId : ''
   return {
     access_token: accessToken,
+    /**
+     * ★ 磁盘路径下两者**同值**（`access_token` 本来就是 `modelBearerToken`）。
+     * 显式写上是为了让 `astudioChatHeaders` 的「优先用 JWT」分支在
+     * **两条路径**上都成立，不依赖「字段恰好相等」这个隐含事实。
+     */
+    model_bearer_token: accessToken,
     ...accountId.length > 0 ? { account_id: accountId } : {},
     ...typeof session.uid === 'string' && session.uid.length > 0 ? { uid: session.uid } : {},
     nickname: typeof session.mobile === 'string' && session.mobile.length > 0
@@ -218,7 +244,42 @@ export function astudioCookieHeader(credential: AstudioCredential): string {
 }
 
 /**
- * 构造**推理**请求头（Bearer 是唯一的必需项）。
+ * 构造**推理**请求头。
+ *
+ * ## ⚠️⚠️ **鉴权令牌的选择顺序**（2026-12-02 真机实测修复）
+ *
+ * ```
+ * ① model_bearer_token（磁盘 modelBearerToken / 登录时拿到的 JWT）  ← 首选
+ * ② access_token（bot/models/configs 下发的 api_key）              ← 兜底
+ * ```
+ *
+ * ### 缺陷本体（用户报障「选 astudio 模型对话失败」）
+ *
+ * 用户用 **web 方式**登录成功后，对话恒报：
+ *
+ * ```
+ * HTTP 401 {"code":"API_KEY_DISABLED",
+ *           "message":"你的账号因违反平台使用规范已被封禁…"}
+ * ```
+ *
+ * 但**同一个账号在官方 AStudio 客户端里能正常对话** ⇒ 不是封禁。
+ *
+ * 实测对照（同一账号、同一端点、同一 body，只换 `Authorization`）：
+ *
+ * | 令牌 | 结果 |
+ * |---|---|
+ * | `api_key`（65 字符，`bot/models/configs` 下发）| **401 `API_KEY_DISABLED`** |
+ * | `modelBearerToken`（155 字符 JWT）| **200 + 正常回复** |
+ *
+ * ⇒ 上游**已停用 `api_key` 这条鉴权腿**，只有 `modelBearerToken` 还能用。
+ *   而本仓的 `access_token` 字段一直存的是 `api_key`（见 `astudio-auth.ts`
+ *   的 `access_token: pick.apiKey`）⇒ 对话必然 401。
+ *
+ * ### ⚠️ 为什么不直接把 `access_token` 改成存 JWT
+ *
+ * `access_token` 同时被三处消费：账号池身份（`findAccountIdByCredential`）、
+ * 凭据比对（`refreshOnce` 的 before/after）、以及这里的鉴权。改它的语义会
+ * 波及前两处 ⇒ 本修复**只动鉴权这一条腿**，加一个**新字段**承载 JWT。
  *
  * 三个可选头（`X-Account-Id` / `clientType` / `studioVersion`）实测**都不带也能 200**；
  * 带上是为了与真实客户端形状一致（服务端将来加强校验时我们不受影响）。
@@ -228,8 +289,16 @@ export function astudioChatHeaders(
   product: AstudioProduct,
   accept = 'application/json',
 ): Record<string, string> {
+  /**
+   * ⚠️ 判据用 `trim().length > 0` 而不是 `!== undefined`：
+   * 上游偶发下发空串（本仓已记过 `api_key:""` 的形态），空串当令牌会必然 401，
+   * 且错误形态与「凭据缺失」同形 ⇒ 必须在这里就退到兜底。
+   */
+  const bearer = (credential.model_bearer_token ?? '').trim().length > 0
+    ? credential.model_bearer_token!.trim()
+    : credential.access_token
   return {
-    Authorization: `Bearer ${credential.access_token}`,
+    Authorization: `Bearer ${bearer}`,
     Accept: accept,
     'Content-Type': 'application/json',
     ...credential.account_id !== undefined && credential.account_id.length > 0

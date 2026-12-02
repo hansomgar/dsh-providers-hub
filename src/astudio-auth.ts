@@ -1,4 +1,6 @@
 import {
+  /** ★ 推理 JWT 的签发端点（2026-12-02 修复：api_key 已被上游停用）。 */
+  ASTUDIO_BEARER_TOKEN_PATH,
   completeAstudioLogin,
   getAstudioGeeTestConfig,
   sendAstudioSmsCode,
@@ -584,14 +586,56 @@ export class AstudioAuth extends Service {
       if (pick.terminal) throw new AstudioRefreshTokenExpiredError(`${message} ⇒ 请在 AStudio 客户端重新登录`)
       throw new Error(message)
     }
+    /**
+     * ★★★ **同时重取推理 JWT**（2026-12-02 修复）。
+     *
+     * `api_key` 已被上游停用（用它发对话恒 `401 API_KEY_DISABLED`），
+     * 推理真正需要的是 `POST /auth/bearer-token` 签发的 JWT。
+     *
+     * ⚠️ 失败**不阻断**刷新：JWT 取不到时保留旧值（`...credential` 已铺开），
+     * 这样「控制面刷新成功但 JWT 端点抖动」不会让整次刷新失败。
+     */
+    const freshBearer = await this.refreshModelBearerToken(cookie)
     const merged: AstudioCredential = {
       // 先铺开种子：Cookie 四字段、`uid`、`nickname` 等**不参与重取**的字段必须
       // 原样保留 —— 丢了 Cookie 就永久失去再次刷新的能力（本家唯一的自愈手段）。
       ...credential,
       access_token: pick.apiKey,
       source: 'account-backend',
+      ...freshBearer === undefined ? {} : { model_bearer_token: freshBearer },
     }
     return { credential: merged, via: pick.via }
+  }
+
+  /**
+   * 换一枚**推理用 JWT**（`POST /auth/bearer-token`）。
+   *
+   * 返回 `undefined` 表示取不到（网络 / 结构不符 / 非 JWT）——
+   * 调用方据此**保留旧值**而不是清空，见 {@link fetchAuthoritativePick}。
+   *
+   * ⚠️ 判据与客户端 `isAstronModelBearerJwt` 同源：必须是**三段式 JWT**。
+   * 只判非空会把上游偶发下发的错误串当令牌 ⇒ 对话恒 401 且无从归因。
+   */
+  private async refreshModelBearerToken(cookie: string): Promise<string | undefined> {
+    try {
+      const response = await this.fetchImpl(
+        `${this.product.authBaseUrl.replace(/\/+$/, '')}${ASTUDIO_BEARER_TOKEN_PATH}`,
+        {
+          method: 'POST',
+          headers: { Accept: 'application/json', Cookie: cookie },
+          signal: AbortSignal.timeout(this.product.requestTimeoutMs),
+        },
+      )
+      if (!response.ok) return undefined
+      const body = await response.json() as { data?: { modelBearerToken?: unknown } }
+      const raw = body?.data?.modelBearerToken
+      if (typeof raw !== 'string') return undefined
+      const trimmed = raw.trim()
+      return trimmed.split('.').length === 3 && trimmed.length > 40 ? trimmed : undefined
+    } catch {
+      // 尽力而为：失败保留旧值（见调用点说明）。
+      return undefined
+    }
   }
 
   /**

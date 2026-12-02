@@ -424,6 +424,33 @@ export const ASTUDIO_SSO_BIND_PATH = '/SSOService/wx/scanlogin/bind';
 export const ASTUDIO_INIT_APP_PATH = '/tenant-app/v2/init-app';
 export const ASTUDIO_USER_INFO_PATH = '/userInfo';
 export const ASTUDIO_BOT_CONFIGS_PATH = '/bot/models/configs';
+/**
+ * ★★★ **模型推理 JWT 的签发端点**（2026-12-02 从客户端 `app.asar` 逆向确认）。
+ *
+ * ## 为什么它是关键（这是本次缺陷的**根因**）
+ *
+ * 本仓此前以为推理凭据只能从 `bot/models/configs` 拿（即 `api_key`），
+ * 但**上游已停用那条腿** —— 用它发对话恒 `401 API_KEY_DISABLED`。
+ *
+ * 客户端真实流程（`fetchModelBearerToken`，逐字来自 `app.asar`）：
+ *
+ * ```js
+ * const path = "auth/bearer-token";
+ * const response = await requestWithTimeout(new URL(path, options.authBaseUrl), {
+ *   method: "POST",
+ *   headers: { Accept: "application/json", Cookie: cookieHeader(session) }
+ * });
+ * const modelBearerToken = payload.data?.modelBearerToken;   // ← JWT
+ * if (!isAstronModelBearerJwt(modelBearerToken)) throw ...
+ * ```
+ *
+ * ⇒ 推理鉴权用的是**这个**端点签发的 JWT（155 字符、`exp` 三年后），
+ *   **不是** `bot/models/configs` 的 `api_key`。
+ *
+ * ⚠️ 真机实测（2026-12-02）：本端点返回 `{flag:true, code:0, data:{modelBearerToken}}`，
+ *   且**每次调用都会签发新 JWT**（与磁盘上的值不相等，但同样有效）。
+ */
+export const ASTUDIO_BEARER_TOKEN_PATH = '/auth/bearer-token';
 export const ASTUDIO_GEE_CAPTCHA_PATH = '/chat/gee-captcha';
 export const ASTUDIO_SEND_SMS_PATH = '/login/mobile/send-verify-code';
 export const ASTUDIO_PHONE_LOGIN_PATH = '/login/phone-quick-login';
@@ -840,6 +867,60 @@ export async function completeAstudioLogin(
     }
   }
 
+  /**
+   * ★★★ **②-b 换推理 JWT**（2026-12-02 修复：这是本次缺陷的根因所在）。
+   *
+   * ## 缺陷本体
+   *
+   * 下面第 ③ 步拿的是 `api_key`，而**上游已停用那条鉴权腿** ——
+   * 用它发对话恒 `401 API_KEY_DISABLED`（报障原文：
+   * 「你的账号因违反平台使用规范已被封禁」）。
+   *
+   * 但同一账号在官方客户端能正常对话 ⇒ 不是封禁。
+   * 客户端真实流程（`app.asar` 的 `fetchModelBearerToken`）走的是
+   * `POST /auth/bearer-token` 换一枚 **JWT**，用 `Bearer <JWT>` 鉴权。
+   *
+   * 真机实测（2026-12-02，同一账号 / 同一端点 / 同一 body）：
+   *
+   * | Authorization | 结果 |
+   * |---|---|
+   * | `Bearer <api_key>` | **401 `API_KEY_DISABLED`** |
+   * | `Bearer <modelBearerToken>` | **200 + 正常回复** |
+   *
+   * ## ⚠️ 失败不阻断登录
+   *
+   * 本步失败时**不抛**（`modelBearerToken` 留空）：
+   * - 凭据仍可用于**控制面**（积分、签到、目录）；
+   * - 对话会在 {@link astudioChatHeaders} 退回 `access_token`（旧行为）。
+   * ⇒ 用户至少能进面板看到真实原因，而不是「登录直接失败」。
+   */
+  let modelBearerToken: string | undefined;
+  try {
+    const bearerRes = await fetcher(`${authBaseUrl}${ASTUDIO_BEARER_TOKEN_PATH}`, {
+      method: 'POST',
+      headers: { Accept: 'application/json', Cookie: cookie },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (bearerRes.ok) {
+      const bearerBody = await bearerRes.json() as {
+        flag?: unknown;
+        code?: unknown;
+        data?: { modelBearerToken?: unknown };
+      };
+      const raw = bearerBody?.data?.modelBearerToken;
+      /**
+       * ⚠️ 判据与客户端同源（`isAstronModelBearerJwt`）：必须是三段式 JWT。
+       * 只判非空会把上游偶尔下发的错误串当成令牌 ⇒ 对话恒 401 且无从归因。
+       */
+      if (typeof raw === 'string') {
+        const trimmed = raw.trim();
+        if (trimmed.split('.').length === 3 && trimmed.length > 40) modelBearerToken = trimmed;
+      }
+    }
+  } catch {
+    // 网络异常 / 超时：降级（见上方说明），不阻断登录。
+  }
+
   // ③ bot/models/configs 换取模型推理 api_key (modelBearerToken)
   const configsRes = await fetcher(`${authBaseUrl}${ASTUDIO_BOT_CONFIGS_PATH}`, {
     method: 'GET',
@@ -874,6 +955,14 @@ export async function completeAstudioLogin(
     login_method: loginMethod,
     logged_in_at: new Date().toISOString(),
     source: 'account-backend',
+    /**
+     * ★ **推理鉴权 JWT**（见上方「②-b 换推理 JWT」）。
+     *
+     * ⚠️ `access_token` 保持存 `api_key` 不动：它还被账号池身份
+     * （`findAccountIdByCredential`）与凭据指纹（`refreshOnce` 的 before/after）
+     * 消费，改语义会波及那两处 ⇒ JWT 单独放本字段，只在**鉴权**时优先使用。
+     */
+    ...modelBearerToken === undefined ? {} : { model_bearer_token: modelBearerToken },
   };
 
   return credential;
