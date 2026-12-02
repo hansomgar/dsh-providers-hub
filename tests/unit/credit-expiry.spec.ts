@@ -1816,6 +1816,71 @@ describe('formatPackageTooltip（包列表）', () => {
     expect(lines[12]).toBe('…另有 1 个包，合计剩余 50')
   })
 
+  /**
+   * ★★★ **默认不截断：所有可用包必须全部列出**（2026-12-02 用户要求）。
+   *
+   * 用户原话：
+   *
+   * > 「有些供应商显示的积分不全，你把它改成显示全部的」
+   *
+   * 截图证据（TRAE 账号 177******16）：**32 个包只列出 12 行**，末尾是「签到...」
+   * ⇒ 用户看不到自己还有哪些积分、各自什么时候到期。**这才是真正的损失**：
+   * 被截掉的批次恰恰可能是他要去抢救的。
+   *
+   * ⚠️ 上面两条用例**显式传了 `maxRows: 12`**，所以它们锁的是「传了就按传的来」；
+   * 本用例锁的是「**不传时全部显示**」—— 两者是不同契约，缺一不可。
+   */
+  it('★★★ 默认（不传 maxRows）必须列出全部可用包，不截断', () => {
+    /** 造 32 个包（复现 TRAE 那个账号的真实规模）。 */
+    const many = Array.from({ length: 32 }, (_, i) => pkg({
+      name: `包${i}`,
+      remaining: 100,
+      total: 100,
+      deductionEndTime: NOW + (i + 1) * DAY,
+    }))
+    const text = formatPackageTooltip(many, { format: v => String(v), now: NOW })!
+    const lines = text.split('\n')
+    expect(lines, '★★★ 32 个包必须全部列出').toHaveLength(32)
+    expect(text, '★★ 不得出现「另有 N 个包」汇总行').not.toContain('另有')
+    /** ★ 最后一个包（最晚到期）也必须出现 —— 它是旧实现里被截掉的第一个。 */
+    expect(lines[31], '★ 最晚到期的那个包也必须显示').toContain('包31')
+    expect(lines[12], '★ 第 13 行不再是汇总行').toContain('包12')
+  })
+
+  /**
+   * ★★ **默认值必须是 `Infinity`**（不是某个大数字）。
+   *
+   * ⚠️ 用 `Infinity` 而不是 `9999`：`slice(0, Infinity)` 语义上就是「不截断」，
+   * 且 `rest.length` 恒为 0 ⇒ 汇总行自然不出现。写死 9999 会在真有 10000 个包时
+   * 悄悄截断，而那时没人会想起这个常量。
+   *
+   * ## ⚠️⚠️ 这条是**源码级**断言，因为行为级抓不住（2026-12-02 变异实测）
+   *
+   * 把默认值从 `Infinity` 改成 `9999`，**全部行为用例仍然全绿** ——
+   * 32 个包（TRAE 那个账号的规模）本来就远少于 9999，两者等价。
+   *
+   * 这是**真实的等价变异**（在当前数据规模下），但「9999 会悄悄截断」是
+   * 一个**将来**才会爆的隐患 ⇒ 判据只能打在**源码形态**上。
+   *
+   * ⚠️ 本仓红线「不为无牙变异编恒真用例」指的是**行为断言**；
+   * 这里锁的是「默认值这个**常量**的具体写法」，它本身就是一个可断言的事实，
+   * 不是同义反复。
+   */
+  it('★★ 默认值必须是 Infinity（源码级：9999 会在超大规模时悄悄截断）', () => {
+    const src = readFileSync(resolve(process.cwd(), 'plugin-src/client/credit-expiry.js'), 'utf8')
+    expect(src, '★★ 默认值必须是 Infinity').toMatch(/maxRows\s*=\s*Infinity/)
+    expect(src, '★★ 不得改成某个大数字').not.toMatch(/maxRows\s*=\s*\d{3,}/)
+  })
+
+  it('★★ 显式传 maxRows: Infinity 与不传等价', () => {
+    const many = Array.from({ length: 20 }, (_, i) => pkg({
+      name: `包${i}`, remaining: 100, total: 100, deductionEndTime: NOW + (i + 1) * DAY,
+    }))
+    const implicit = formatPackageTooltip(many, { format: v => String(v), now: NOW })
+    const explicit = formatPackageTooltip(many, { format: v => String(v), now: NOW, maxRows: Infinity })
+    expect(explicit, '★★ Infinity 与默认必须逐字节相同').toBe(implicit)
+  })
+
   it('空或非数组返回 null（调用方据此不挂 title）', () => {
     const opts = { format: (v: number) => String(v), now: NOW }
     expect(formatPackageTooltip([], opts)).toBeNull()

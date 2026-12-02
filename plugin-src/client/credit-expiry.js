@@ -1679,22 +1679,51 @@ export function formatPackageExpiry(pkg, now) {
  * - **同一到期时刻内按剩余量降序**（次级键）。既保留"先看还有钱的包"这个
  *   原有价值，又让结果确定（不依赖引擎的稳定排序）。
  *
- * ## 截断
+ * ## 截断（2026-12-02 起默认**不截断**）
+ *
+ * ### 旧行为
  *
  * 实测 CodeBuddy 中国版一个账号有 **105 个资源包**（多数是 30 天的运营裂变包），
- * 全列出来 tooltip 会长到无法阅读 ⇒ 取前 `maxRows` 个，其余汇总成一行给出
- * **合计剩余**（不丢总量信息）。
- * ⚠️ 截断发生在**过滤 + 排序之后**，故被截掉的是"最晚到期"的那批 ——
- * 用户最该关心的"快过期了"永远在最上面。
+ * 全列出来 tooltip 会长到无法阅读 ⇒ 取前 `maxRows`（默认 12）个，其余汇总成一行。
+ *
+ * ### 用户要求改掉（2026-12-02）
+ *
+ * 用户原话：
+ *
+ * > 「有些供应商显示的积分不全，你把它改成显示全部的」
+ *
+ * 截图证据（TRAE 账号）：32 个包只列出 12 行，末尾是「签到...」——
+ * 用户看不到自己还有哪些积分、各自什么时候到期。**这才是真正的损失**：
+ * 那些被截掉的批次恰恰可能是他要去抢救的。
+ *
+ * ⇒ 默认 `maxRows` 改为 **`Infinity`（全部显示）**。
+ *
+ * ⚠️ **为什么「太长」不是理由**：tooltip 是浏览器原生 `title`，本身就会滚动/换行；
+ * 而且它只在**悬停时**出现，不占版面。相比之下「看不到自己的积分」是实打实的
+ * 信息缺失。两害相权，宁长勿缺。
+ *
+ * ⚠️ `maxRows` 参数**保留**（不删）：现有用例显式传它，且将来若某渠道包数
+ * 真的爆炸（>1000）仍需一个开关。传了就按传的来。
+ *
+ * ⚠️ 截断（若显式传入）仍发生在**过滤 + 排序之后**，故被截掉的是"最晚到期"
+ * 的那批 —— 用户最该关心的"快过期了"永远在最上面。
  *
  * @param packages - `balance.packages`。
  * @param options.format - 数字格式化（按包单位取 `formatUnits`）。
  * @param options.now - **渲染时**的当前时刻（过滤与排序都是时间的函数）。
- * @param options.maxRows - 最多列几个包。默认 12。
+ * @param options.maxRows - 最多列几个包。**默认 `Infinity`（全部显示）**。
  * @returns 多行文本；无可用包时返回 null（调用方据此不挂 title）。
  */
 export function formatPackageTooltip(packages, options = {}) {
-  const { format, now = Date.now(), maxRows = 12 } = options;
+  /**
+   * ★ 默认 `Infinity` = **全部列出**（用户 2026-12-02 要求）。
+   *
+   * ⚠️ 用 `Infinity` 而不是一个大数字（如 9999）：
+   * `slice(0, Infinity)` 在语义上就是「不截断」，且 `rest.length` 恒为 0
+   * ⇒ 汇总行自然不出现，不需要额外的 `if`。写 9999 会在真有 10000 个包时
+   * 悄悄截断，而那时没人会想起这个常量。
+   */
+  const { format, now = Date.now(), maxRows = Infinity } = options;
   if (!Array.isArray(packages) || packages.length === 0) return null;
   const at = Number.isFinite(now) ? now : Date.now();
 
