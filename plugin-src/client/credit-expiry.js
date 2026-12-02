@@ -1863,25 +1863,3 @@ export function expiryTierTone(tier) {
     default: return null;
   }
 }
-
-/**
- * 档位 → 中文标签（浮层里给每行一个可读的档位词）。
- *
- * ⚠️ 用词与分桶行**同一套**：用户 2026-11-30 定稿「永久 / 长 / 短 / 临」，
- * 但浮层有足够空间，用完整词更易读（「长期」不是「长」）。
- * ⚠️ 「到期未知」**不等于**「永久」（IKTLMX）：Qoder 的个人资源包就是这一档。
- *
- * @param tier - `expiryTierOf` 的返回值。
- * @returns 中文标签；未知档位返回空串。
- */
-export function expiryTierLabel(tier) {
-  switch (tier) {
-    case 'permanent': return '永久';
-    case 'unknownExpiry': return '到期未知';
-    case 'longTerm': return '长期';
-    case 'shortTerm': return '短期';
-    case 'imminent': return '临期';
-    case 'expired': return '已过期';
-    default: return '';
-  }
-}

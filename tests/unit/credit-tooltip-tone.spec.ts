@@ -4,7 +4,6 @@ import { resolve } from 'node:path'
 import {
   expiryTierOf,
   expiryTierTone,
-  expiryTierLabel,
   splitCreditsByExpiry,
 } from '../../plugin-src/client/credit-expiry.js'
 import type { CreditPackage } from '../../src/credits.js'
@@ -195,21 +194,6 @@ describe('expiryTierTone · 档位到配色', () => {
    */
   it('★★ 永久(ok) 与长期(okSoft) 必须是不同 tone', () => {
     expect(expiryTierTone('permanent')).not.toBe(expiryTierTone('longTerm'))
-  })
-})
-
-describe('expiryTierLabel · 档位到中文', () => {
-  it('★★ 用词与分桶行一致（长期不是永久）', () => {
-    expect(expiryTierLabel('permanent')).toBe('永久')
-    expect(expiryTierLabel('unknownExpiry')).toBe('到期未知')
-    expect(expiryTierLabel('longTerm')).toBe('长期')
-    expect(expiryTierLabel('shortTerm')).toBe('短期')
-    expect(expiryTierLabel('imminent')).toBe('临期')
-    expect(expiryTierLabel('expired')).toBe('已过期')
-  })
-
-  it('未知档位返回空串', () => {
-    expect(expiryTierLabel('bogus')).toBe('')
   })
 })
 
