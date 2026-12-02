@@ -93,6 +93,13 @@ import {
   splitCreditsByExpiry,
   exclusivePoolRemainingOf,
   isExclusivePool,
+  /**
+   * ★★★ **阈值的括号后缀**（2026-12-02 用户要求）。
+   *
+   * tooltip 第一行要显示 `临期 295 积分（阀值105）`。
+   * 判据本身在 `credit-expiry.js`（可被单测 import），本文件只消费。
+   */
+  formatFloorSuffix,
 } from './credit-expiry.js';
 import { ensureJetHubStyles } from './jet-hub-styles.js';
 
@@ -3451,27 +3458,45 @@ function UsageBadgeActive(props) {
            * —— 故档位段都带 `flex: none` + 整行 `nowrap`，由省略号收尾，
            * 悬停看全文（整行有兜底 title，各档另有自己的）。
            */
+          /**
+           * ★★ **三个积分的分档阈值**（2026-12-02 抽成常量）。
+           *
+           * 两处消费，**必须是同一份数据**：
+           *
+           * | 消费点 | 用途 |
+           * |---|---|
+           * | `splitParts(…, floors)` | 决定一档/二档的分桶与段文案 |
+           * | `renderSplitNote(…, { floors })` | tooltip 里显示「（阀值105）」|
+           *
+           * ⚠️ 抽常量是为了**消除字面量重复**：先前两处各写一遍
+           *   `imminentFloor: value?.imminentFloor`，将来改一处忘另一处
+           *   就会让「显示用的阈值」与「分档用的阈值」漂移。
+           *
+           * ⚠️ 服务端已在 `collectBalances` 统一注入这五个字段
+           *   （`jet-hub-rpc.ts` 的 `usesExpiryWindow` 分支），故这里有值是真值。
+           */
+          const creditFloors = {
+            imminentFloor: value?.imminentFloor,
+            expiringFloor: value?.expiringFloor,
+            longTermFloor: value?.longTermFloor,
+          };
           const splitNote = row.balance === null
             ? null
-            : renderSplitNote(splitParts(row.balance, windowDays, provider, imminentDays, {
+            : renderSplitNote(splitParts(row.balance, windowDays, provider, imminentDays, creditFloors), {
               /**
-               * ★★★ **三个阈值必须传进弹窗**（2026-11-30）。
+               * ★★★ **tooltip 里要显示阈值**（2026-12-02 用户要求）。
                *
-               * 用户实测：阈值 `imminentFloor: 105` 时，位次1（临期 70.96）
-               * 后端已判成**临期二档**（选号正确），但弹窗列表把它排在第 1 位、
-               * 段文案也写「临 70.96」而不是「临二 70.96」。
+               * 用户原话：
                *
-               * 根因：`splitParts` 的签名里从来没有 `floors` ⇒ 它调
-               * `splitCreditsByExpiry` 时不传 ⇒ 一档/二档结构根本不存在。
+               * > 「积分弹窗的积分tooltip在对应的积分后面加上阀值，如果有设置
+               * >   阀值不为0的话，比如，设置了临期阀值为105，则显示为
+               * >   `临期 295 积分（阀值105）`」
                *
-               * ⚠️ 服务端已在 `collectBalances` 统一注入这五个字段
-               *   （`jet-hub-rpc.ts` 的 `usesExpiryWindow` 分支），
-               *   故这里有值是真值 —— 不是死代码。
+               * ⚠️ 与 `splitParts` **共用同一个 `creditFloors`**，
+               *   保证「显示用的阈值」与「分档用的阈值」永不漂移。
                */
-              imminentFloor: value?.imminentFloor,
-              expiringFloor: value?.expiringFloor,
-              longTermFloor: value?.longTermFloor,
-            }));
+              floors: creditFloors,
+            });
           /**
            * ★★ **合并成一列**（用户 2026-11-18：「位次列不需要跟帐号列分成两列，
            * 做成一列就行」）：
@@ -3664,8 +3689,40 @@ function UsageBadgeActive(props) {
    * | `短1500` | 短期 1500 积分 / 最早 11月28日 到期（还有 10 天）/ 临期用完后优先消耗 |
    * | `临4392.73` 与 `（399 2h16m）` | **同一份**（包在同一个 span 里） |
    */
-  function renderSplitNote(parts) {
+  /**
+   * ★★★ **阈值文案**（2026-12-02 用户要求）。
+   *
+   * > 「积分弹窗的积分tooltip在对应的积分后面加上阀值，如果有设置阀值不为0
+   * >   的话，比如，设置了临期阀值为105，则显示为 `临期 295 积分（阀值105）`」
+   *
+   * ⚠️ 实现**不在本文件**：`usage-badge.js` 顶层 `import * as React` ⇒
+   *   单测 import 不进来，而这条判据有「0 / 负数 / 非法值必须不追加」
+   *   这类边界，必须能被行为级用例钉住。
+   * ⇒ 判据在 `credit-expiry.js` 的 `formatFloorSuffix`（可测）。
+   *
+   * ⚠️⚠️ **这里直接调用导入的 `formatFloorSuffix`，不再做局部别名**
+   *   （2026-12-02 真实缺陷，实测报错）：
+   *
+   *   我上一版写的是 `const floorSuffix = formatFloorSuffix;` 放在
+   *   `renderSplitNote` 定义**之前**的那段注释后。而 `renderSplitNote`
+   *   是**函数声明**（会提升），它的调用点在 L3456 —— **早于那条 `const`** ⇒
+   *   执行时 `floorSuffix` 仍在 TDZ（temporal dead zone）⇒
+   *   面板直接抛 `ReferenceError: Cannot access 'floorSuffix' before initialization`
+   *   ⇒ 用户看到「用徽标渲染失败，已拦住」。
+   *
+   *   **根因是「函数声明提升 + const 不提升」这对组合**，与
+   *   `badge-model.js` 里 `groupKeyOf` 那次 TDZ（记在该文件注释里）同型。
+   *   ⇒ 导入的绑定本身就是 `const`，但没有额外别名，就不存在
+   *   「别名比首次调用晚初始化」的问题。
+   */
+
+  function renderSplitNote(parts, options) {
     if (!Array.isArray(parts) || parts.length === 0) return null;
+    /**
+     * ⚠️ `options` 可选：老调用方（单测替身 / 将来新调用点）不传时
+     * tooltip 逐字节退回旧文案（**不追加阈值**），零回归。
+     */
+    const floors = options?.floors;
     const children = [];
     /**
      * 段前缀表（**只此一处**）。
@@ -3746,7 +3803,13 @@ function UsageBadgeActive(props) {
         const total = formatAmountShort(part.amount);
         const earliest = formatAmountShort(part.earliestAmount);
         const leftCn = formatLeftCn(part.earliestIn);
-        const lines = [`临期 ${total} 积分`];
+        /**
+         * ★★★ 第一行追加阈值（2026-12-02 用户要求）：`临期 295 积分（阀值105）`。
+         *
+         * ⚠️ 只有「不为一档」时阈值才有意义？**不是** —— 用户要的是
+         *   「让用户知道这个档位是按什么阈值分的」，一档/二档都要显示。
+         */
+        const lines = [`临期 ${total} 积分${formatFloorSuffix(floors?.imminentFloor)}`];
         if (earliest !== '' && leftCn !== '') {
           lines.push(`其中 ${earliest} 积分最早 ${leftCn}后到期`);
         }
@@ -3756,7 +3819,15 @@ function UsageBadgeActive(props) {
         // 长期 / 短期：三行（含「还有 N 天」与用途说明）
         const total = formatAmountShort(part.amount);
         const fullName = part.key === 'longTerm' ? '长期' : '短期';
-        const lines = [`${fullName} ${total} 积分`];
+        /**
+         * ★★★ 第一行追加**该档自己的**阈值（2026-12-02）：
+         * 长期用 `longTermFloor`、短期用 `expiringFloor`。
+         *
+         * ⚠️ 不能统一用 `imminentFloor` —— 那是临期的阈值，印在长期行上
+         *   会让用户以为「长期也按 105 分档」。
+         */
+        const ownFloor = part.key === 'longTerm' ? floors?.longTermFloor : floors?.expiringFloor;
+        const lines = [`${fullName} ${total} 积分${formatFloorSuffix(ownFloor)}`];
         // ⚠️ 必须用 formatMonthDay（它自带「日」）—— 手拼 getMonth/getDate 会漏成「12月3」
         const dateText = part.earliestAt !== undefined ? formatMonthDay(part.earliestAt, Date.now()) : null;
         const daysLeft = Number.isFinite(part.earliestIn)
