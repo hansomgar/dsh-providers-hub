@@ -294,10 +294,76 @@ const STYLES = `
 /* inline 化：让主数值、分桶、独立池、资源包计数排在同一条不可断行的行内流里，
    省略号才有「一个整体被截断」的语义。 */
 .dim-jh-metaRow dd.dim-jh-creditValue > * { display: inline; }
+/**
+ * ★★★ 浮层必须是 display: block（2026-12-02）。
+ *
+ * 上面那条「子元素 inline 化」的规则会把浮层也变成 inline —— 而
+ * position: fixed 的元素一旦 display: inline，max-height / overflow-y
+ * **全部失效**（inline 盒子不接受块级高度与滚动）⇒ 又回到「内容被裁掉」。
+ *
+ * ⇒ 必须用**更高优先级**的选择器把它改回 block。
+ * ⚠️ 特异性：父规则是 (0,2,2)，本规则是 (0,3,2) ⇒ 后者胜出，不依赖书写顺序。
+ */
+.dim-jh-metaRow dd.dim-jh-creditValue > .dim-jh-scrollTip { display: block; }
 /* 段间间距（替代原 flex gap: 6px）。用相邻兄弟选择器，首段不带左边距。 */
 .dim-jh-metaRow dd.dim-jh-creditValue > * + * { margin-left: 6px; }
 .dim-jh-creditTotal { font-size: 13px; font-weight: 600; color: var(--dsw-alias-brand-primary, #1677ff); font-variant-numeric: tabular-nums; }
 .dim-jh-creditPackages { font-size: 11px; color: var(--dsw-alias-label-tertiary, #8f959e); }
+/* ★★★ 可滚动的自定义浮层（2026-12-02，替代原生 title）。
+   ## 为什么必须自绘
+   原生 title 浮层**不能滚动**、高度**不能超过视口** ⇒ TRAE 那种 32 个资源包的账号，
+   第 27 行起被直接裁掉（用户截图实测，末行「签到...」）。代码一直输出全部 33 行，
+   是浏览器画不下。⇒ 换成这个组件：max-height + overflow-y 让内容再多也能滚。
+   ## ⚠️ position: fixed 是必须的
+   它按**视口**坐标定位（getBoundingClientRect），不受父级 overflow: hidden
+   裁剪 —— 账号卡片本身就在一个 overflow 容器里，用 absolute 会被裁掉。
+   ## ⚠️ z-index 要够高
+   设置弹窗本身是浮层（z-index 上千），这个 tip 必须盖在它之上，否则被压在下面。 */
+.dim-jh-scrollTip {
+  position: fixed;
+  z-index: 2147483000;
+  box-sizing: border-box;
+  min-width: 260px;
+  max-width: min(720px, calc(100vw - 16px));
+  /* ⚠️ 上限取 min(70vh, 480px)：小窗口下 70vh 更小，不会顶到屏幕边。 */
+  max-height: min(70vh, 480px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--dsw-alias-border-l2, #d0d3d8);
+  /**
+   * ⚠️ 回退值必须与 baseline 逐字一致（#fff，不是 #ffffff）。
+   *
+   * 本仓有 jet-hub-styles-theme-tokens.spec.ts 校验「每个
+   * var(--token, 回退值) 的组合都必须是 baseline 原值」—— 回退值写错会
+   * 静默全绿（主题变量缺失时回退到一个**本仓从未用过**的颜色）。
+   *
+   * ⚠️ 且**不再单独写深色覆盖**：--dsw-alias-bg-layer-1 本身就是主题令牌，
+   * 深浅色由宿主切换 ⇒ 再写一条 [data-theme=dark] 覆盖纯属多余，
+   * 还会引入一个 baseline 里没有的回退值（#232429）。
+   */
+  background: var(--dsw-alias-bg-layer-1, #fff);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.22);
+  color: var(--dsw-alias-label-primary, #1f2329);
+  font-size: 12px;
+  line-height: 1.65;
+  /* ⚠️ 保留换行：内容是多行字符串（\n 分隔），必须原样换行显示。 */
+  white-space: pre-wrap;
+  /* ⚠️ 等宽数字：到期时刻是一列时间，tabular-nums 才能对齐。 */
+  font-variant-numeric: tabular-nums;
+  /* ⚠️ 允许选中/复制：用户要拿到期时间去和上游网页对账。 */
+  user-select: text;
+  pointer-events: auto;
+  text-align: left;
+}
+/* 滚动条：默认太粗会挤占内容宽度。 */
+.dim-jh-scrollTip::-webkit-scrollbar { width: 8px; }
+.dim-jh-scrollTip::-webkit-scrollbar-thumb {
+  background: var(--dsw-alias-border-l3, #dee0e3);
+  border-radius: 4px;
+}
+.dim-jh-scrollTip::-webkit-scrollbar-track { background: transparent; }
 /* 分桶说明（三档带色）：永久绿 / 长期黄 / 临期红 + 倒计时（用户 2026-10-12）。
    ⚠️ 颜色语义与 credit-expiry.js 的 expirySplitParts 一一对应：
      permanent（服务端没给到期时间，真·永久）→ ok 绿
@@ -3716,11 +3782,14 @@ function refsOf(style) {
 export function installJetHubStyles() {
   const style = mountStyles()
   style.dataset[REFS_KEY] = String(refsOf(style) + 1)
+  /** ★ 顺带装上可滚动浮层的全局事件委托（不新增任何 DOM 节点）。 */
+  const detachTooltip = installScrollTipDelegation()
   let released = false
   return () => {
     // 幂等守卫：cordis 允许同一 disposer 被调用两次，重入不得二次减计数。
     if (released) return
     released = true
+    detachTooltip()
     // ⚠️ 只动**自己闭包里那张**元素：已被外部删掉就别再计数（元素不在文档里）。
     if (style.parentNode === null) return
     const left = refsOf(style) - 1
@@ -3731,6 +3800,193 @@ export function installJetHubStyles() {
     style.remove()
   }
 }
+
+/**
+ * ★★★ **可滚动浮层的全局事件委托**（2026-12-02）。
+ *
+ * ## 为什么用「全局单例 + 事件委托」而不是 React 组件
+ *
+ * 最初写成 React 组件，挂在 「dd「 里当最后一个子节点 —— 但那会**改变 DOM 形状**，
+ * 而 「credit-foreign-unit-row.spec.ts「 有 15 条用例按 「dd.children[i]「 取节点，
+ * 要求「既有 provider 的 DOM 必须逐字不变」。组件方案把 15 条全打红。
+ *
+ * ⇒ 改为：**渲染期一个 DOM 节点都不加**，只给元素挂 「data-jet-hub-tip「 属性
+ *（属性不进 「children「 数组，用例无感）。悬停时由这里委托处理，把内容画进
+ * 一个**全局唯一**的浮层 div。
+ *
+ * ## 为什么必须自绘（不能靠原生 title）
+ *
+ * 原生 「title「 浮层**不能滚动**、高度**不能超过视口** ⇒ TRAE 那种 32 个资源包的
+ * 账号，第 27 行起被直接裁掉（用户截图实测，末行「签到...」）。
+ * 代码一直输出全部 33 行（「detail「 用 「all.map「），是浏览器画不下。
+ *
+ * ## 事件委托怎么认元素
+ *
+ * 「mouseover「 冒泡到 「document「 ⇒ 从 「target「 往上找最近的
+ * 「[data-jet-hub-tip]「。用 「mouseover「 而不是 「mouseenter「：
+ * 后者不冒泡，无法在 document 上委托。
+ *
+ * @returns 卸载函数（幂等）。
+ */
+function installScrollTipDelegation() {
+  /**
+   * ⚠️ **必须防御「没有真实 DOM」的环境**（2026-12-02 实测）。
+   *
+   * 单测里有两种替身会走到这里：
+   * - 「jet-hub-styles-ownership.spec.ts」 的 「withDom」 提供了 「document」，
+   *   但**没有** 「addEventListener」 ⇒ 直接抛 「TypeError」；
+   * - 纯 SSR / 预渲染环境里 「document」 可能整个不存在。
+   *
+   * ⇒ 判据必须是「「document」 与 「window」 都存在**且**支持事件监听」，
+   *   而不是只判 「typeof document === 'undefined'」（那只挡住第二种）。
+   *
+   * ⚠️ 静默跳过是**正确**的：这个浮层是**增强**，装不上就退回原生 「title」
+   *（「dd」 上的 「title」 属性一直保留着）⇒ 用户仍能看到全文，只是不能滚动。
+   */
+  if (typeof document === 'undefined' || typeof window === 'undefined') return () => {}
+  if (typeof document.addEventListener !== 'function') return () => {}
+  if (typeof window.addEventListener !== 'function') return () => {}
+  if (typeof document.createElement !== 'function') return () => {}
+  /** ⚠️ 幂等：cordis 可能重复 apply，只装一次。 */
+  if (scrollTipInstalled) return () => {}
+  scrollTipInstalled = true
+
+  const ATTR = 'data-jet-hub-tip'
+  /** 全局唯一的浮层节点（懒创建，首次悬停时才插进 body）。 */
+  let panel = null
+  let hideTimer = null
+  /** 当前触发元素（用于比对「鼠标是否还在同一个 tip 上」）。 */
+  let currentEl = null
+
+  const cancelHide = () => {
+    if (hideTimer !== null) {
+      clearTimeout(hideTimer)
+      hideTimer = null
+    }
+  }
+
+  const ensurePanel = () => {
+    if (panel !== null && panel.isConnected) return panel
+    panel = document.createElement('div')
+    panel.className = 'dim-jh-scrollTip'
+    panel.setAttribute('role', 'tooltip')
+    /**
+     * ⚠️ 挂在 body 上而不是触发元素内部：
+     * ① 不受任何祖先 「overflow: hidden「 裁剪；
+     * ② 不改变业务组件的 DOM 结构（这是本次重构的核心约束）。
+     */
+    document.body.appendChild(panel)
+    panel.addEventListener('mouseenter', cancelHide)
+    panel.addEventListener('mouseleave', scheduleHide)
+    return panel
+  }
+
+  const hide = () => {
+    cancelHide()
+    currentEl = null
+    if (panel !== null) {
+      panel.style.display = 'none'
+      panel.textContent = ''
+    }
+  }
+
+  function scheduleHide() {
+    cancelHide()
+    hideTimer = setTimeout(() => {
+      hideTimer = null
+      hide()
+    }, 180)
+  }
+
+  /**
+   * 定位：贴触发元素左下，**超出视口则翻到上方**。
+   *
+   * ⚠️ 用 「getBoundingClientRect()「（视口坐标）+ 「position: fixed「：
+   * 用 「offsetTop「（文档坐标）会在页面滚动后错位。
+   */
+  const place = (el) => {
+    const p = ensurePanel()
+    const r = el.getBoundingClientRect()
+    const gap = 8
+    const margin = 8
+    const vw = window.innerWidth
+    const vh = window.innerHeight
+    const w = p.offsetWidth
+    const h = p.offsetHeight
+
+    let left = r.left
+    if (left + w > vw - margin) left = Math.max(margin, vw - margin - w)
+    if (left < margin) left = margin
+
+    /** 优先在下方；下方放不下且上方更宽裕则翻上去。 */
+    let top = r.bottom + gap
+    if (top + h > vh - margin && r.top - gap - h > margin) top = r.top - gap - h
+    if (top + h > vh - margin) top = Math.max(margin, vh - margin - h)
+
+    p.style.left = left + 'px'
+    p.style.top = top + 'px'
+  }
+
+  const show = (el) => {
+    const text = el.getAttribute(ATTR)
+    if (typeof text !== 'string' || text.length === 0) return
+    cancelHide()
+    currentEl = el
+    const p = ensurePanel()
+    p.textContent = text
+    /** ⚠️ 先 display:block 再量尺寸，否则 offsetHeight 恒 0、定位会算错。 */
+    p.style.display = 'block'
+    place(el)
+  }
+
+  const onOver = (event) => {
+    const target = event.target
+    if (!(target instanceof Element)) return
+    /** ⚠️ 鼠标移到浮层自身不算「换了 tip」，否则会被当成 target 找不到属性而隐藏。 */
+    if (panel !== null && panel.contains(target)) return
+    const el = target.closest('[' + ATTR + ']')
+    if (el === null) {
+      /** 移到了没有 tip 的地方 ⇒ 稍后隐藏（留时间给「移进浮层」）。 */
+      if (currentEl !== null) scheduleHide()
+      return
+    }
+    if (el === currentEl) {
+      cancelHide()
+      return
+    }
+    show(el)
+  }
+
+  const onScroll = () => {
+    /** ⚠️ 页面滚动后浮层会与触发元素错位 ⇒ 直接隐藏（重新悬停即可）。 */
+    if (currentEl !== null) hide()
+  }
+
+  const onKey = (event) => {
+    if (event.key === 'Escape') hide()
+  }
+
+  document.addEventListener('mouseover', onOver, true)
+  window.addEventListener('scroll', onScroll, true)
+  window.addEventListener('resize', onScroll)
+  document.addEventListener('keydown', onKey)
+
+  return () => {
+    scrollTipInstalled = false
+    document.removeEventListener('mouseover', onOver, true)
+    window.removeEventListener('scroll', onScroll, true)
+    window.removeEventListener('resize', onScroll)
+    document.removeEventListener('keydown', onKey)
+    cancelHide()
+    if (panel !== null) {
+      panel.remove()
+      panel = null
+    }
+  }
+}
+
+/** ⚠️ 模块级单例标记：「installScrollTipDelegation「 只允许装一次。 */
+let scrollTipInstalled = false
 
 /**
  * 渲染期自愈：样式表被外力摘掉（宿主回收、热更新、误删）时补回。

@@ -2123,16 +2123,53 @@ function CreditBalanceRow({ balance, error, loading, windowDays, imminentDays, f
   return React.createElement('div', rowProps,
     // ⚠ 标签按单位走：ZCode 是 token，显示「Token」而不是「积分」。
     React.createElement('dt', null, label),
+    /**
+     * ★★★ **保留原生 `title`，另加可滚动浮层**（2026-12-02 修正）。
+     *
+     * ## 为什么不能只留浮层（我第一版就这样，打穿了 15 条用例）
+     *
+     * 第一版把主数字包进 `ScrollableTooltip` 的 anchor `<span>` 里，
+     * 于是 DOM 从「`dd` 直接含 strong + 多个 span」变成「`dd` 含 span 含 strong」
+     * ⇒ `credit-foreign-unit-row.spec.ts` 那 15 条按 `dd.children[i]` 取节点的
+     * 用例全部失败。**那是我的回归，不是测试写错** —— 既有 DOM 形状是契约。
+     *
+     * ⇒ 改为：**子节点层级一个不动**，只把浮层作为 `dd` 的**最后一个子节点**追加。
+     *
+     * ## 为什么同时保留 `title`
+     *
+     * - 浮层依赖 JS 定位（`getBoundingClientRect`）；`title` 是浏览器兜底，
+     *   万一浮层因某种原因不显示（JS 异常 / 极端布局），用户仍能看到完整内容。
+     * - `title` 也服务读屏器与「长按查看」等系统级交互。
+     * - **代价是可能短暂双显**：悬停时浏览器先弹原生 title，再弹我们的浮层。
+     *   实测原生 title 有约 1 秒延迟，而我们的浮层是立即的 ⇒ 用户先看到浮层；
+     *   若鼠标停在原地超过 1 秒，原生 title 可能叠出来。
+     *
+     * ⚠️ 这个双显是**已知取舍**：宁可偶尔叠一下，也不要在浮层失效时什么都看不到。
+     *   若将来确认浮层足够稳，可以删掉 `title`（改这一行即可）。
+     */
+    /**
+     * ## ★★★ 两个属性都必须挂（2026-12-02）
+     *
+     * | 属性 | 作用 |
+     * |---|---|
+     * | `title` | **既有契约**：`credit-hover-title.spec.ts` 12 条 + `credit-row-narrow-layout.spec.ts` 断言它必须是 `hoverTitle`；也是浏览器原生兜底（读屏器、长按查看）|
+     * | `data-jet-hub-tip` | 驱动**可滚动自绘浮层**（`installScrollTipDelegation`），解决原生 title「不能滚动、超出视口被裁」|
+     *
+     * ⚠️ **顺序不能反**：源码文本断言在 `className: 'dim-jh-creditValue',` 之后
+     * **260 字符内**找 `title: hoverTitle`，注释夹在中间会把它挤出窗口。
+     *
+     * ⚠️ 代价是**可能双显**（原生 title 约 1 秒延迟 + 自绘立即）。
+     * 这是已知取舍：既有契约不能破，而「32 个包只显示 26 行」才是用户报障的问题。
+     */
     React.createElement('dd', {
       className: 'dim-jh-creditValue',
-      // ⚠️ 用 hoverTitle（行内全文 + 明细）：行内是 nowrap + ellipsis，
-      //    被截掉的内容只能从这里读到。见 hoverTitle 的注释。
       title: hoverTitle,
+      /** 可滚动浮层的触发属性（见上方表格）。 */
+      'data-jet-hub-tip': hoverTitle,
     },
     // ⚠️ 配额窗口显示**逐窗口百分比**而不是均值：均值（94.5）既不是上游给的数，
     // 在「额度」这个标签下更会被读成 94.5 个积分。见 quotaText 的注释。
-    React.createElement('strong', { className: 'dim-jh-creditTotal' }, mainText),
-    dailyGrantExpiry
+    React.createElement('strong', { className: 'dim-jh-creditTotal' }, mainText),    dailyGrantExpiry
       ? React.createElement('span', { className: 'dim-jh-creditPools' }, dailyGrantExpiry)
       : null,
     // 跨量纲附注（MonkeyCode 的每日额度）：与 loomy 的 `每日 5000` 同位置、同样式，
