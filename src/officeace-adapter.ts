@@ -97,6 +97,65 @@ export function maasBaseUrlOf(credential: OfficeAceCredential): string {
   return base.replace(/\/+$/, '')
 }
 
+/**
+ * ★ `/v2/models` 的**远端目录**（2026-12-03 动态拉取）。
+ *
+ * ⚠️ 只带 **id**：上游条目的 `context_length` / `max_input_tokens` /
+ *   `max_output_tokens` 实测**全是 `null`**，`owned_by` 恒 `"system"`
+ *   ⇒ 除了名字没有任何可用元数据，不编造窗口。
+ */
+export interface OfficeAceRemoteCatalog {
+  readonly ids: readonly string[]
+}
+
+/**
+ * 从 `/v2/models` 的**原始文本**解析出模型 id 列表。
+ *
+ * ## 上游响应形状（2026-12-03 真机实测）
+ *
+ * ```json
+ * {"object":"list","data":[
+ *   {"id":"kimi-k3.1-pro-highspeed","object":"model","created":1796051198,
+ *    "status":"active","version":"20261109","owned_by":"system",
+ *    "context_length":null,"max_input_tokens":null,"max_output_tokens":null},
+ *   ...共 27 条
+ * ]}
+ * ```
+ *
+ * ## 解析纪律
+ *
+ * - **只收 `status === 'active'`**（省略 `status` 也收：老响应可能没这字段）；
+ *   `status` 明确为别的值 ⇒ 跳过（上游确实有非 active 条目）。
+ * - **去重 + 去空白**：上游有没有重复未取证，但不做去重会让选择器出现重复行。
+ * - **任何异常都回 `[]`**（不抛）—— 探测已经成功，目录解析失败不该让整条路径失败。
+ * - ⚠️ 不用 `JSON.parse` 之外的「宽松解析」：上游回的是标准 JSON。
+ */
+export function parseOfficeAceModelIds(text: string): readonly string[] {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    return []
+  }
+  const data = (parsed as { data?: unknown } | null)?.data
+  if (!Array.isArray(data)) return []
+  const seen = new Set<string>()
+  const ids: string[] = []
+  for (const item of data) {
+    if (typeof item !== 'object' || item === null) continue
+    const rec = item as { id?: unknown; status?: unknown }
+    const id = typeof rec.id === 'string' ? rec.id.trim() : ''
+    if (id.length === 0) continue
+    /** 只收 active（省略 status 也收）。 */
+    if (typeof rec.status === 'string' && rec.status.trim().length > 0
+      && rec.status.trim() !== 'active') continue
+    if (seen.has(id)) continue
+    seen.add(id)
+    ids.push(id)
+  }
+  return ids
+}
+
 export interface OfficeAceAdapterOptions {
   /** 凭据（测试注入）；缺省每次从本机读取。 */
   /**
@@ -213,6 +272,19 @@ export class OfficeAceAdapter extends LlmAdapter {
   private catalogAt = 0
 
   /**
+   * ★ **远端目录里的模型 id**（2026-12-03 动态拉取）。
+   *
+   * 由 `loadCatalogEntries` 在探测成功时落盘，`syncCatalogEntries`（同步方法，
+   * 拿不到网络）读它 —— 两处必须同源，否则「刷新的目录」与「同步的全量目录」
+   * 会给出两份不同的模型集合（`listModels` 与 `listAllModels` 打架，
+   * 本仓 `Issue IKJW33` 记录过这个形态）。
+   *
+   * ⚠️ **空数组 ≠ 探测失败**：上游回 `{"data":[]}` 就是「读到但为空」。
+   *   区分靠 `catalogAt`（探测成功才写）而不是靠这个数组的长度。
+   */
+  private remoteIds: readonly string[] = []
+
+  /**
    * 共享目录骨架（`model-catalog.ts`）——**黑名单 / 关闭意图 / 目录门控 /
    * 映射**的唯一实现处（2026-10-23 迁移，见 `listModels` 的注释）。
    */
@@ -229,6 +301,21 @@ export class OfficeAceAdapter extends LlmAdapter {
         product: OFFICEACE,
         loadCatalog: () => this.loadCatalogEntries(),
         syncCatalog: () => this.syncCatalogEntries(),
+        /**
+         * ★ **「刷新模型」时强制重拉远端目录**（2026-12-03 用户要求）。
+         *
+         * ⚠️⚠️ **必须提供它**：骨架的契约是「未提供 `config.refresh` 时整个成员
+         *    不出现」⇒ `adapter.refresh` 为 `undefined` ⇒ `index.ts` 的
+         *    `refreshOf` 判「这家不参与刷新」⇒ 用户点「刷新模型」对 OfficeAce
+         *    **静默无效**（不报错、不刷新、零日志 —— 本仓记录过这个形态）。
+         *
+         * 做法与 `lobsterai` 一致：把 `catalogAt` 清零，让下一次
+         * `loadCatalogEntries` 必然走「不新鲜」分支去真打上游。
+         * 骨架随后会自己 `await config.loadCatalog()` 更新同步视图。
+         */
+        refresh: async () => {
+          this.catalogAt = 0
+        },
         // ⚠️ 未知 id **保守报 `['text']`**：与本家 `resolveModel` 的取向一致
         //    （6 个纯文本模型不声明 image、也不给未知 id 编造能力）。
         unknownModelInputModalities: () => ['text'] as const,
@@ -272,9 +359,36 @@ export class OfficeAceAdapter extends LlmAdapter {
     return { id, name: OFFICEACE.displayName }
   }
 
-  /** ⚠️ 必须同步（Jet Hub `ModelCatalogSource` 不 await，同 minimax 教训）。 */
+  /**
+   * **同步**全量目录（`isFree` 由 `ModelCatalogSource` 契约允许）。
+   *
+   * ⚠️ **必须同步**（Jet Hub `ModelCatalogSource` 不 await，同 minimax 教训）。
+   *
+   * ★ **2026-12-03 改走骨架**：原来直接 map 静态表 ⇒ 动态拉到的远端模型
+   *   （`kimi-k3.1-pro-highspeed` 等）在这一处**永远看不到** ⇒
+   *   `listModels` 与 `listAllModels` 给出两份不同集合
+   *   （本仓 `Issue IKJW33` 记录过这个形态：判「某 id 在不在目录里」时两处打架）。
+   *   骨架的 `listAllModels` 用 `syncCatalog()` 的结果，那里已含 `remoteIds`。
+   */
   listAllModels(): readonly { id: string; name: string; isFree?: boolean }[] {
-    return OFFICEACE_MODELS.map((m) => ({ id: m.id, name: m.name }))
+    return this.skeletonCatalog.listAllModels()
+  }
+
+  /**
+   * ★ **「刷新模型」/ 后台刷新器入口**（`src/index.ts` 的 `refreshOf` 调 `adapter.refresh?.()`）。
+   *
+   * ⚠️⚠️ **必须由适配器显式转发 `skeletonCatalog.refresh`**：
+   *   `ModelCatalog` 上的成员**不会**自动变成适配器的成员
+   *   （`pruned()` 的 Proxy 只透传**适配器自己的**成员）。
+   *   漏转发 ⇒ 刷新器「已武装」却对这家**空转**，且**零日志**
+   *   （`refreshOf` 返回 `undefined` 时静默跳过）。
+   *
+   * ⚠️ 本条与 `lobsterai-adapter.ts` 的同名方法**逐字同因**，那里写着
+   *   「与 `options.refresh`（HTTP 401 后的**凭据**重取）**不是同一件事**，
+   *    两者同名纯属巧合，**不得合并**」。
+   */
+  async refresh(): Promise<void> {
+    await this.skeletonCatalog.refresh?.()
   }
 
   /**
@@ -317,17 +431,13 @@ export class OfficeAceAdapter extends LlmAdapter {
     //    与锁定毫不相干的症状（面板「读取模型列表失败」、关不掉供应商、分组消失）。
     const credential = await this.probeCredential()
     if (credential === undefined) return []
-    // ⚠️⚠️ **20 分钟 TTL（本家是 23 家里唯一手写目录、此前每轮真打上游的一家）**：
+    // ⚠️⚠️ **20 分钟 TTL**（`isCatalogFreshFor`，判据只有 `model-catalog.ts` 一份）：
     //    `/v2/models` 探测与 `/v1/model-token-rates` 倍率**各是一次真实往返**
     //    （实测日志稳定 80~340ms，其余 22 家是 1~17ms 的纯本地读）。
     //
-    // ⚠️ **判据只有一份**：`isCatalogFresh`（`model-catalog.ts`，周期 20 分钟）。
-    //    本家不得自己写第二份「多久算新鲜」。
     // ⚠️ 这里用 `isCatalogFreshFor`（多一个**正交**的「用户主动失效」输入）：
-    //    用户在 Jet Hub 改开关后要**立即**重拉目录（规格 §6 的正确性要求，
-    //    见 `invalidateCatalogCache`）。本家**不需要**「拉失败时别用失效判据」
-    //    那一条：它下面失败分支走的是 `this.catalogAt === 0` 而不是新鲜度判据
-    //    ⇒ 旧读数照常保留，不会退化。
+    //    用户在 Jet Hub 点「刷新模型」后要**立即**重拉目录
+    //   （规格 §6 的正确性要求，见 `invalidateCatalogCache`）。
     // ⚠️ **两个端点共用这一个时刻**：单独缓存其一时，另一处仍每轮打上游 ——
     //    而倍率恰恰是用户要求「20 分钟更新一次」的那一半（不更新就拿不到实际倍率）。
     //
@@ -335,11 +445,11 @@ export class OfficeAceAdapter extends LlmAdapter {
     //    只有在每次探测时才知道 —— 缓存住凭据会让新账号的目录迟迟不生效。
     const catalogFresh = isCatalogFreshFor(OFFICEACE.id, this.catalogAt, this.options.now?.() ?? Date.now())
     if (!catalogFresh) {
-      let probed = false
+      let probed: OfficeAceRemoteCatalog | undefined
       try {
         probed = await this.probe(credential)
       } catch {
-        probed = false
+        probed = undefined
       }
       // ⚠️⚠️ **刷新失败必须保留旧读数、清空是错的**：空列表会让 DSH 的
       //    `buildModelCatalog` **隐藏整个分组**（用户界面上一个模型都不剩，
@@ -349,10 +459,17 @@ export class OfficeAceAdapter extends LlmAdapter {
       // ⚠️ **冷启动例外**：从未成功读过（`catalogAt === 0`）时没有「旧值」可留，
       //    仍然诚实地返回 `[]` —— 这正是「凭据不可达 ⇒ 隐藏不可恢复的分组」
       //    那条既有约定（锁定态 / 未登录的既有行为逐字不变）。
-      if (!probed) {
+      //
+      // ★ **2026-12-03：`probe()` 现在顺带返回远端目录**（改前它请求了
+      //    `/v2/models` 却把 27 个模型全丢掉）。探测成功即落 `remoteIds`。
+      //    ⚠️ `probed !== undefined` 判「探测成功」，**不是** `ids.length > 0`
+      //    —— 上游回 `{"data":[]}` 是「读到但为空」，与「读不到」必须分开。
+      if (probed === undefined) {
         if (this.catalogAt === 0) return []
       } else {
         this.announceLater()
+        // ★ 先落远端目录，再取倍率：倍率取不到不该让远端目录白拉一趟。
+        this.remoteIds = probed.ids
         // 倍率（costCoefficient）：OfficeAce 主界面显示 `0.7x` 的那个值，来自
         // `/v1/model-token-rates`（V11 签名，管理面 API —— 保持默认域，
         // 见 `officeace-base-url.spec.ts` 的范围守卫）。取不到（未装 OfficeAce）时
@@ -364,12 +481,73 @@ export class OfficeAceAdapter extends LlmAdapter {
 
       }
     }
-    return OFFICEACE_MODELS.map((m) => this.toCatalogEntry(m))
+    return this.catalogEntries()
+  }
+
+  /**
+   * ★ **静态垫底 ∪ 远端目录**（2026-12-03 用户要求）。
+   *
+   * ## 并集口径
+   *
+   * | 情形 | 结果 |
+   * |---|---|
+   * | 远端有、静态也有 | **用静态条目**（它带 `contextWindow` / `efforts` 等上游不下发的元数据）|
+   * | 远端有、静态没有 | 用远端条目（`name` 用 id，元数据一律不编造）|
+   * | 静态有、远端没有 | **仍保留**（垫底：上游可能只是这次没报全，或目录按账号裁剪）|
+   * | 远端没拉到（冷启动/失败）| 纯静态表（行为与改前逐字节相同）|
+   *
+   * ⚠️ **顺序**：静态表在前（稳定、无需等网络），远端新增按上游顺序追加。
+   *   这样用户熟悉的模型永远在列表上部，不会因为上游插入了新模型而全部错位。
+   *
+   * ⚠️ 与 `model-catalog-parity.spec.ts` 的关系：该用例断言的是「目录里有什么」，
+   *   本并集对**离线/无远端**场景逐字节等于原静态表 ⇒ 既有断言不受影响。
+   */
+  private catalogEntries(): readonly CatalogEntry[] {
+    const entries: CatalogEntry[] = OFFICEACE_MODELS.map((m) => this.toCatalogEntry(m))
+    /**
+     * ⚠️ **必须显式标 `ReadonlySet<string>`**：`OFFICEACE_MODELS` 是 `as const`，
+     *    `m.id` 的类型是那一串字面量的**联合** ⇒ `new Set(...)` 的推断结果是
+     *    `Set<"glm-5.3" | "glm-5.2" | …>`，`known.has(远端任意 id)` 与
+     *    `known.add(远端任意 id)` 都会因为「`string` 不能赋给字面量联合」而报错。
+     *    加一个显式的 `string` 泛型即可（语义完全一样：它就是个 id 集合）。
+     */
+    const known = new Set<string>(OFFICEACE_MODELS.map((m) => m.id))
+    for (const id of this.remoteIds) {
+      if (known.has(id)) continue
+      known.add(id)
+      entries.push(this.remoteEntry(id))
+    }
+    return entries
+  }
+
+  /**
+   * 远端独有的模型 → `CatalogEntry`。
+   *
+   * ⚠️ **一个元数据都不编造**：
+   * - `name` = id（不知道展示名，上游条目里没有）；
+   * - **不声明 `contextWindow`**（上游 `context_length` 恒 `null`）；
+   * - **不声明 `reasoning`**（没实测过该模型的档位）；
+   * - `inputModalities` 交给骨架的 `unknownModelInputModalities`（本家恒 `['text']`）。
+   */
+  private remoteEntry(id: string): CatalogEntry {
+    const coeff = this.rateCache.get(id)
+    return {
+      id,
+      // 倍率若恰好有（`/v1/model-token-rates` 覆盖了远端独有条目），同样拼进名字
+      // —— 与静态条目同口径，否则同一个列表里两套命名规则。
+      name: coeff !== undefined ? `${id} · x${coeff}` : id,
+      inputModalities: ['text'] as const,
+    }
   }
 
   /** **同步**全量目录（`listAllModels()` 用；同样带缓存倍率）。 */
   private syncCatalogEntries(): readonly CatalogEntry[] {
-    return OFFICEACE_MODELS.map((m) => this.toCatalogEntry(m))
+    /**
+     * ⚠️ **`syncCatalog` 必须同步**（骨架不 await，同 minimax 教训）⇒ 这里
+     * **用不了网络**，只能拿 `loadCatalogEntries` 上次落下的 `remoteIds`。
+     * 冷启动时它是空数组 ⇒ 与改动前逐字节相同的纯静态表。
+     */
+    return this.catalogEntries()
   }
 
   /**
@@ -456,7 +634,16 @@ export class OfficeAceAdapter extends LlmAdapter {
       // ⚠️ **未知 id 不编造 `context`**：目录外的模型我们不知道它的上下文窗口，
       //    拿一个猜测值（131072）会让自动压缩按错误阈值决策 —— 如实 `undefined`
       //    比编一个数诚实（`model-catalog-parity.spec.ts` 会红并点名这种编造）。
-      ...(known === undefined ? {} : { context: { contextWindow: known.contextWindow } }),
+      //
+      // ★ **2026-12-03 动态拉取后多了一格「目录里有、但没有窗口」**：
+      //    静态表新增/远端独有的条目（`glm-5.3-flash` / `deepseek-v4-pro` / …）
+      //    **刻意不填 `contextWindow`**（上游 `context_length` 恒 `null`，不编造）
+      //    ⇒ 必须判「**字段在不在**」而不是「条目在不在」，
+      //    否则这里会读到 `undefined` 并下发 `context: { contextWindow: undefined }`
+      //    —— 那会让 DSH 拿一个 `undefined` 当分母（比不声明更糟）。
+      ...(known !== undefined && 'contextWindow' in known && typeof known.contextWindow === 'number'
+        ? { context: { contextWindow: known.contextWindow } }
+        : {}),
       /**
        * ★★★ **思考档位必须与 `toCatalogEntry` 同源**（2026-12-03）。
        *
@@ -484,7 +671,28 @@ export class OfficeAceAdapter extends LlmAdapter {
   }
 
   /** 探测：模型端点 200 且 JSON（凭据有效即通过）。 */
-  private async probe(credential: OfficeAceCredential): Promise<boolean> {
+  /**
+   * 探测 `/v2/models` 并**顺带解析出远端目录**（2026-12-03 用户要求动态拉取）。
+   *
+   * ## ⚠️ 改前：端点请求了，返回的模型列表被**整份丢掉**
+   *
+   * 旧实现只看 `r.ok && content-type 是 json`，然后 `return true/false`
+   * —— 而 `/v2/models` 恰好**就是目录端点**（`OFFICEACE.modelsPath`）。
+   * 也就是说：我们每 20 分钟真打一次上游目录，然后把 27 个模型的名字全部扔了。
+   *
+   * ## 现在：一次往返同时完成「探测」与「取目录」
+   *
+   * 返回值从 `boolean` 改成 `OfficeAceRemoteCatalog | undefined`：
+   * - `undefined` ⇒ 探测失败（HTTP 非 2xx / 非 JSON / 抛错）—— 与旧 `false` 同义；
+   * - 有值 ⇒ 探测成功，且带上解析出的模型 id 列表（可能为空数组）。
+   *
+   * ⚠️ **`ids` 为空不等于探测失败**：上游可能返回 `{"data":[]}`（账号被裁剪目录）。
+   *   这两种情形必须分开 —— 与 `js-yaml` 那次「读到但为空」是同一类判据。
+   *
+   * ⚠️ 解析**只取 id/name**：上游的 `context_length` / `max_input_tokens` /
+   *   `max_output_tokens` 实测**全是 `null`** ⇒ 不填任何窗口（不编造）。
+   */
+  private async probe(credential: OfficeAceCredential): Promise<OfficeAceRemoteCatalog | undefined> {
     const ctrl = new AbortController()
     const timer = setTimeout(() => ctrl.abort(), 8_000)
     try {
@@ -494,9 +702,11 @@ export class OfficeAceAdapter extends LlmAdapter {
         signal: ctrl.signal,
       })
       const ct = r.headers.get('content-type') ?? ''
-      return r.ok && ct.includes('application/json')
+      if (!r.ok || !ct.includes('application/json')) return undefined
+      const text = await r.text()
+      return { ids: parseOfficeAceModelIds(text) }
     } catch {
-      return false
+      return undefined
     } finally {
       clearTimeout(timer)
     }

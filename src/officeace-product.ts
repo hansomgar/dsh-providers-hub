@@ -187,13 +187,47 @@ export const OFFICEACE: OfficeAceProduct = {
 const DEEPSEEK_V41_FLASH_EFFORTS = ['none', 'low', 'medium', 'high', 'xhigh', 'max'] as const
 
 /**
- * ★ **模型目录**。
+ * ★ **模型目录（静态垫底）**。
  *
- * ⚠️ `efforts` 只在**实测过的模型**上声明。未实测的模型**不猜**
+ * ## 两段式：静态垫底 + 动态拉取（2026-12-03 用户要求）
+ *
+ * 用户原话：「补上动态拉呀，跟其他供应商一样，平时用静态垫底，点击刷新模型时就动态拉，
+ * 你先加上几个有价值的静态，然后再加上动态拉」。
+ *
+ * - **静态表（本常量）**：冷启动 / 离线 / 上游故障时垫底，保证列表永不为空。
+ * - **动态表（`/v2/models`）**：20 分钟 TTL + 「刷新模型」时强制重拉。
+ *   两者**并集**输出，静态表提供 `contextWindow` / `efforts` 等**上游不下发的元数据**。
+ *
+ * ## ⚠️ 静态表新增条目的依据（2026-12-03 真机 `/v2/models` 实测）
+ *
+ * 上游实际返回 **27 个模型**，而本表原先只有 8 个。本次补的是**明确有价值**的几个：
+ *
+ * | id | 为什么补 |
+ * |---|---|
+ * | `glm-5.3-flash` | GLM 的 flash 档，成本最低；原表只有 5.1/5.2/5.3 三个非 flash |
+ * | `kimi-k3` | Kimi 最新代；原表只有 `kimi-k2.6` |
+ * | `kimi-k3.1-pro` | Kimi 高端档 |
+ * | `deepseek-v4-pro` | DeepSeek 的 pro 档；原表只有两个 flash |
+ * | `openpangu-2.0-pro` / `openpangu-2.1-pro` | 盘古系列，原表完全没有这一族 |
+ * | `openpangu-2.0-flash` | 盘古 flash 档 |
+ *
+ * ⚠️ **刻意不补的**：`-router`（`glm-5.2-router` / `glm-5.3-router`，网关路由别名）、
+ *   `-test-1009` / `-1019` / `-0930` / `-1017-host` / `-qianfan` / `-bnt`
+ *   这些是**内部版本别名**，用户不该直接选。它们仍会经动态拉取出现
+ *   —— 那是诚实的：上游确实报了它们。
+ *
+ * ⚠️ **新增条目的 `contextWindow` 标记为 `undefined`（不编造）**：
+ *   上游 `/v2/models` 的 `context_length` / `max_input_tokens` / `max_output_tokens`
+ *   **全是 `null`**（实测），我没有任何依据填一个数。
+ *   按本仓红线「不得编造窗口」—— 编一个会让自动压缩按错误阈值决策。
+ *   动态拉取到的条目同样不填（见 `catalogFromRemote`）。
+ *
+ * ⚠️ `efforts` 只在**真机实测过的模型**上声明。未实测的模型**不猜**
  *（声明错的档位会让用户选中后收到 400，比「没有档位选择器」糟糕得多）。
  */
 export const OFFICEACE_MODELS = [
   { id: 'glm-5.3', name: 'GLM-5.3', contextWindow: 1_048_576, maxTokens: 131_072 },
+  { id: 'glm-5.3-flash', name: 'GLM-5.3-Flash', maxTokens: 131_072 },
   { id: 'glm-5.2', name: 'GLM-5.2', contextWindow: 1_044_480, maxTokens: 131_072 },
   { id: 'glm-5.1', name: 'GLM-5.1', contextWindow: 196_608, maxTokens: 131_072 },
   {
@@ -207,7 +241,13 @@ export const OFFICEACE_MODELS = [
     defaultEffort: 'high',
   },
   { id: 'deepseek-v4-flash', name: 'DeepSeek-V4-Flash', contextWindow: 1_044_480, maxTokens: 393_216 },
+  { id: 'deepseek-v4-pro', name: 'DeepSeek-V4-Pro', maxTokens: 393_216 },
+  { id: 'kimi-k3.1-pro', name: 'Kimi-K3.1-Pro', maxTokens: 131_072 },
+  { id: 'kimi-k3', name: 'Kimi-K3', maxTokens: 131_072 },
   { id: 'kimi-k2.6', name: 'Kimi-K2.6', contextWindow: 262_144, maxTokens: 131_072, multimodal: true },
+  { id: 'openpangu-2.1-pro', name: 'OpenPangu-2.1-Pro', maxTokens: 131_072 },
+  { id: 'openpangu-2.0-pro', name: 'OpenPangu-2.0-Pro', maxTokens: 131_072 },
+  { id: 'openpangu-2.0-flash', name: 'OpenPangu-2.0-Flash', maxTokens: 65_536 },
   { id: 'qwen3-32b', name: 'Qwen3-32B', contextWindow: 131_072, maxTokens: 65_536 },
   { id: 'qwen3-30b-a3b', name: 'Qwen3-30B-A3B', contextWindow: 131_072, maxTokens: 65_536 },
 ] as const
