@@ -132,3 +132,96 @@ describe('槽制适配器必须把 sessionId 透传给 slots()', () => {
     })
   }
 })
+
+/**
+ * ⚠️⚠️ **装配层守卫：`index.ts` 里的包装不得吃掉 `sessionId`**（2026-12-02 真实缺陷）。
+ *
+ * ## 为什么必须单独守这一层（上面那组完全抓不到）
+ *
+ * 上面那组只检查**适配器文件**（`astudio-adapter.ts` 早就在 `ADAPTERS` 表里，
+ * 且一直是绿的 —— 它的签名与调用点都正确）。
+ *
+ * 缺陷在**更外一层**：`index.ts` 把带参 resolver 包成适配器选项时写成
+ *
+ * ```ts
+ * resolveCredential: () => astudioCredentialPlan(''),   // ← 丢了 sessionId
+ * ```
+ *
+ * 适配器 `:486` 老老实实传了 `options.sessionId`，但**传进包装函数后没人接**
+ * ⇒ `plan` 收到的第二参是 `undefined` ⇒ 起点恒失效。
+ *
+ * ## ⚠️ 为什么 tsc 不报
+ *
+ * `(a?, b?) => R` 包成 `() => R2` 是**合法**的（少收参数不违反逆变）
+ * ⇒ 这类缺陷**只能靠结构级守卫**，且必须打在**装配层**。
+ *
+ * 同一形态在 codearts 上踩过（PR #59 正向审计 P1-b）。
+ */
+describe('★★★ 装配层：index.ts 的包装不得吃掉 sessionId', () => {
+  const index = read('index.ts')
+
+  /**
+   * ★★★ **任何把 `*CredentialPlan(...)` 包成 `resolveCredential` 的地方，
+   * 都必须把 `sessionId` 传进去。**
+   *
+   * ⚠️ 判据写成「**不得存在零参包装**」而不是逐个渠道点名：
+   * 点名表会随新增渠道腐坏（本仓记过「第二份清单」这条教训），
+   * 而零参包装**在任何渠道上都是同一个缺陷形态**。
+   */
+  it('★★★ 不得出现零参包装（`resolveCredential: () => xxxPlan(`）', () => {
+    const offenders = [...index.matchAll(/resolveCredential:\s*\(\s*\)\s*=>\s*\w*Plan\(/g)]
+      .map((m) => m[0])
+    expect(
+      offenders,
+      '★★★ 零参包装会吃掉 sessionId ⇒ 轮换起点静默失效（缺陷形态，2026-12-02）',
+    ).toEqual([])
+  })
+
+  /**
+   * ★★ **正向对照**：astudio 这条必须显式透传。
+   *
+   * 只写反向断言（「不得零参」）挡不住「改成 `(modelId) => plan('')`」——
+   * 那仍然有参数、仍然吃掉 sessionId。
+   */
+  it('★★ astudio 的包装必须显式透传 sessionId', () => {
+    expect(
+      index,
+      '★★ 必须 `(modelId, sessionId) => astudioCredentialPlan(\'\', sessionId)`',
+    ).toMatch(/astudioCredentialPlan\(\s*''\s*,\s*sessionId\s*\)/)
+  })
+
+  /**
+   * ★★ **兜底判据**：凡是调用 `*CredentialPlan(` 的地方，
+   * 若只传了一个参数，就是「漏传 sessionId」的嫌疑。
+   *
+   * ⚠️ 允许 `plan('')` 以外的单参形态不存在 —— 本仓目前只有 astudio 走
+   * `createCredentialResolver`（其余渠道用 `readCredential` 那套）。
+   * 若将来新增，这条会红，届时按新渠道的真实签名调整（**不是**放宽）。
+   */
+  it('★★ 所有 *CredentialPlan 调用都必须传第二参', () => {
+    /**
+     * ⚠️⚠️ 三处「假命中」都要剥掉（本仓记过「注释里的字样让断言假命中」这条教训）：
+     *
+     * 1. `createCredentialResolver<TCredential>(` —— 定义处的泛型参数含 `Credential`；
+     * 2. `/** … *\/` 块注释 —— 本修复的注释里**逐字引用了缺陷形态**
+     *    `` `() => astudioCredentialPlan('')` `` 作反例；
+     * 3. `//` 行注释。
+     *
+     * ⇒ 必须先剥注释再数调用，否则守卫会被自己写的反例弄红。
+     */
+    const code = index
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .split('\n')
+      .filter((line) => !/^\s*\/\//.test(line))
+      .filter((line) => !/createCredentialResolver/.test(line))
+      .join('\n')
+    const calls = code.match(/\w*CredentialPlan\(([^)]*)\)/g) ?? []
+    const args = calls.map((c) => c.slice(c.indexOf('(') + 1, -1).trim())
+    expect(args.length, '★ 未找到任何 plan 调用（若重构请同步本用例）').toBeGreaterThan(0)
+    const single = args.filter((a) => a.split(',').length < 2)
+    expect(
+      single,
+      `★★ 这些调用只传了一个参数 ⇒ 漏了 sessionId：${JSON.stringify(single)}`,
+    ).toEqual([])
+  })
+})

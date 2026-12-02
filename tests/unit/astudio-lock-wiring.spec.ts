@@ -124,17 +124,34 @@ describe('★ AStudio：`permanentLock` 的 registry 契约', () => {
     expect([...PERMANENT_LOCK_PROVIDERS].sort()).toEqual(derived)
   })
 
-  it('`AstudioAdapterOptions` 只有零参 resolveCredential —— 接线必须包一层', () => {
-    // ⚠️ 这条锁的是一个**真实踩过的坑**（2026-10-20）：`createCredentialResolver`
-    //    返回 `(modelId?: string) => Promise<T | undefined>`，而
-    //    `AstudioAdapterOptions.resolveCredential` 是**零参**签名。
-    //    直接传带参函数会 TS2322；把 `credentialRef` 传进去会 TS2353
-    //    （该接口没有这个字段）。
+  it('`AstudioAdapterOptions.resolveCredential` 是**两参**签名 —— 接线必须透传 sessionId', () => {
+    /**
+     * ⚠️ 这条锁的是一个**真实踩过的坑**（2026-10-20）：
+     * `createCredentialResolver` 返回带参函数，直接传给适配器会 TS2322，
+     * 把 `credentialRef` 传进去会 TS2353（该接口没有这个字段）。
+     *
+     * ★★★ **2026-12-02 修订**：适配器的 `resolveCredential` 已从**零参**
+     * 改为 `(modelId?, sessionId?)`（见 `astudio-adapter.ts:146` 与调用点 `:486`），
+     * 目的是让「轮换起点」真正接到选号层。
+     *
+     * ## 为什么必须改这条断言（它原本在守护一个**缺陷形态**）
+     *
+     * 旧断言要求 `resolveCredential: () => astudioCredentialPlan(` —— 即**零参包装**。
+     * 而 `rotationStartId` 的作用域键就是 `sessionId`
+     * ⇒ 零参包装把 sessionId 吃掉 ⇒ **起点恒 `undefined`** ⇒
+     * 用户「积分弹窗里选了轮换起点却不生效」，且零报错零日志。
+     *
+     * 换句话说：这条断言当时把 bug 当成了规格。现在改成正向要求。
+     *
+     * ⚠️ 判据是「**两个参数都在**」而不是「像不像箭头函数」——
+     *    少传 `sessionId` 时 tsc **不会报**（少收参数不违反逆变），
+     *    所以只能在这里守。
+     */
     const start = indexCode.indexOf('const astudioAdapter = registerAstudioLlm(')
     expect(start, 'index.ts 里找不到 astudio 的注册段').toBeGreaterThan(-1)
     const block = indexCode.slice(start, indexCode.indexOf('\n  })', start))
-    expect(block, '必须把带参 resolver 包成零参').toMatch(
-      /resolveCredential:\s*\(\)\s*=>\s*astudioCredentialPlan\(/,
+    expect(block, '★★★ 必须把 sessionId 透传给 astudioCredentialPlan').toMatch(
+      /resolveCredential:\s*\(\s*modelId\s*,\s*sessionId\s*\)\s*=>\s*astudioCredentialPlan\(\s*''\s*,\s*sessionId\s*\)/,
     )
     expect(block, 'AstudioAdapterOptions 没有 credentialRef 字段（多传必 TS2353）')
       .not.toMatch(/^\s*credentialRef:/m)

@@ -5523,16 +5523,38 @@ export function apply(ctx: Context): void {
     //    接上 `createCredentialResolver`（与 buddy/lobsterai/trae 同一套编排）后，
     //    候选先按 `enabled` + 模型限流筛，再按「15 天内到期优先」分档。
     //
-    // ⚠️⚠️ **必须包一层转成零参签名**：`createCredentialResolver` 返回的是
-    //    `(modelId?: string) => Promise<TCredential | undefined>`，而
-    //    `AstudioAdapterOptions.resolveCredential` 声明的是
-    //    `() => Promise<AstudioCredential | undefined>`（**零参**）。
-    //    直接把带参函数传过去会 TS2322（参数个数不兼容）。
-    //    ⚠️ 传 `''` 而不是省参数：空串意味着「不按模型筛候选」——
-    //    `candidatesOf` 对空 `modelId` 跳过 `modelRateLimits` 过滤，
-    //    这与本家适配器（`requestLevelRotation` 关闭、不按模型换号）的语义一致；
-    //    若将来接上请求级换号，这里应改为透传真实 modelId。
-    resolveCredential: () => astudioCredentialPlan(''),
+    /**
+     * ★★★ **`sessionId` 必须透传 —— 否则「轮换起点」静默失效**（2026-12-02 修复）。
+     *
+     * ## 缺陷本体（用户报障「积分弹窗列表选择轮换起点不生效」）
+     *
+     * 上一版是 `() => astudioCredentialPlan('')`：**只传了 modelId，丢了 sessionId**。
+     *
+     * 而 `rotationStartId` 的**作用域键就是 `sessionId`** ——
+     * `createCredentialResolver` 里那三处读起点的地方全部形如
+     * `sessionId === undefined ? undefined : pool.preferredRotationFor(provider, sessionId)`
+     * ⇒ `sessionId` 恒 `undefined` ⇒ **起点恒 `undefined`** ⇒ 选号层从未旋转过。
+     *
+     * 面板侧完全正常：下拉框渲染、`account.setRotation` 落盘与回读都成功
+     * ⇒ 用户「选了没反应」，且**零报错零日志**。
+     *
+     * ## 为什么既有守卫没抓到
+     *
+     * 适配器 `astudio-adapter.ts:146` 的签名是
+     * `(modelId?, sessionId?) => …`，调用点 `:486` 也**确实**传了
+     * `options.sessionId` —— 两侧都对，缺陷只在**这一层包装**把参数吃了。
+     * 而 tsc **不会报**：把 `(a?, b?) => R` 包成 `() => R2` 是合法的
+     * （少收参数不违反逆变），故这类缺陷**只能靠行为级/结构级守卫**。
+     * 同一形态在 codearts 上也踩过（PR #59 正向审计 P1-b，见该处注释）。
+     *
+     * ## ⚠️ 为什么 `modelId` 仍传 `''`
+     *
+     * 空串意味着「不按模型筛候选」——`candidatesOf` 对空 `modelId` 跳过
+     * `modelRateLimits` 过滤，这与本家适配器（`requestLevelRotation` 关闭、
+     * 不按模型换号）的语义一致。**只补 `sessionId`，不要顺手改成透传 modelId**：
+     * 那会让「按模型限流」突然生效，属于另一件事。
+     */
+    resolveCredential: (modelId, sessionId) => astudioCredentialPlan('', sessionId),
     // ⚠️ AstudioAdapterOptions 原本只有 product / fetchImpl / auth / resolveCredential /
     //    refresh / fetchRemoteModels / onCatalogLoaded / warn 八项 —— **没有**
     //    accountPool 与 readImage。⚠️ **但 `accountPool` 已于 2026-10-20 补上**
