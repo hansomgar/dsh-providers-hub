@@ -1264,6 +1264,22 @@ export function createCredentialResolver<TCredential>(
         ...(enabledAccountIds === undefined ? {} : { enabledAccountIds }),
       })
       if (picked.kind === 'account') {
+        /**
+         * ⚠️ **临时诊断日志**（2026-12-02，定位「选号仍用 y17」用）。
+         *
+         * 打出**最终选中的账号 + 它的余额形状**，用来判断：
+         * ① 选中它是因为它档位最好，还是因为**所有账号都同档**退化按位次；
+         * ② `picked.balance` 里到底是「临期有值」还是「全 0」（= 查不到）。
+         *
+         * ⚠️ 定位完必须删掉。
+         */
+        console.warn(
+          `[buddy-pick-diag] ${providerId} picked=${picked.account.id} `
+          + `imminent=${(picked.balance as { imminentBalance?: number } | undefined)?.imminentBalance ?? '-'} `
+          + `longTerm=${(picked.balance as { longTermBalance?: number } | undefined)?.longTermBalance ?? '-'} `
+          + `tier=${(picked.balance as { tier?: number } | undefined)?.tier ?? '-'} `
+          + `candidates=${candidates.length}`,
+        )
         if (plan.reportPickedAccount !== false) report(picked.account.id)
         /**
          * ★ **钉住本次真正选中的账号**（2026-11-24 用户要求：拉起时定死）。
