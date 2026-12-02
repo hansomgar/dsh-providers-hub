@@ -44,6 +44,82 @@ import type { ClaimOutcome, CreditBalance, CreditPackage } from './credits.js'
 const ASTUDIO_POINTS_BALANCE_PATH = '/points/balance'
 
 /**
+ * ★★★ **逐笔积分明细端点**（2026-12-02 真机实测新增）。
+ *
+ * ## 为什么需要它（本渠道此前**根本拿不到逐笔到期日**）
+ *
+ * `/points/balance` 只回**汇总标量** + 每池一个 `*NextExpireTime`（**下一笔**到期），
+ * 于是 `buildAstudioBalance` 只能造 3 个池，每个池挂一个「最早到期」时刻。
+ *
+ * 后果：面板的「临期 / 短期 / 长期」三段**全部落在同一个池的同一个时刻**上 ——
+ * 用户有 9 笔不同到期日的积分（12-26 到次年 02-27），却只看到一句
+ * 「赠送积分 1405，12-28 到期」，另外 8 笔的到期日**完全不可见**，
+ * 「临期优先」的抢救语义在这个渠道上等于失效。
+ *
+ * ## 端点是**从客户端网页前端逆向**得到的，不是猜的
+ *
+ * 客户端 `app.asar` 里的 `studio-credits` 按钮走
+ * `shell.openExternal('https://agent.xfyun.cn/studio-credits')`，
+ * 那个页面加载 `studio-portal/assets/index-*.js`，其中逐字写着：
+ *
+ * ```js
+ * W3 = "/xingchen-studio/points"
+ * H7 = e => Lt.get(`${W3}/details`, { params: e })
+ * // 调用：H7({ ...S0(range), pageNum, pageSize, direction: 'DEBIT' | 'CREDIT' })
+ * // S0(range) 产出 { startTime: 'YYYY-MM-DD HH:mm:ss', endTime: 同格式 }
+ * ```
+ *
+ * ⇒ 本仓此前**从未请求过**这个端点。
+ *
+ * ## 实测响应（真机，2026-12-02）
+ *
+ * ```json
+ * {"flag":true,"code":0,"data":{"total":9,"pageNum":1,"pageSize":100,"items":[
+ *   {"assetCode":"GENERAL_POINTS","direction":"CREDIT","operation":"GRANT",
+ *    "amount":100,"balanceAfter":1422,"sourceType":"ACTIVITY",
+ *    "reason":"每日登录赠送","createTime":"2026-12-02T11:24:20",
+ *    "expireTime":"2027-01-02T11:24:20","deductions":[]}]}}
+ * ```
+ *
+ * `expireTime` 就是**逐笔**到期时刻 —— 这正是 `/points/balance` 给不了的那一格。
+ */
+const ASTUDIO_POINTS_DETAILS_PATH = '/points/details'
+
+/**
+ * 明细查询的**回看窗口**（天）。
+ *
+ * ⚠️ 实测边界（2026-12-02）：
+ * - 365 天内正常返回；
+ * - `startTime=2020-01-01` 会回 **`data: null`**（不是报错，是空壳）⇒ 窗口**有上限**。
+ *
+ * 取 365 而不是「最近 30 天」：积分发放是**稀疏**的（本账号 9 笔跨 3 个月），
+ * 窗口太短会让「还没花完的老积分」整笔消失 ⇒ 分档凭空少一段，比查不到更糟。
+ *
+ * ⚠️ 但这**不是**完整账本：实测 `balanceAfter` 链存在断档
+ * （`1022 → 965` 之间少了 57 分，而 DEBIT 里没有对应记录）⇒ 上游会清理早期明细。
+ * ⇒ 展示层**不得**声称「这是全部历史」，只能声称「这是近一年可查的逐笔」。
+ */
+const ASTUDIO_POINTS_DETAILS_WINDOW_DAYS = 365
+
+/**
+ * 明细分页大小（上游 `pageSize`）。
+ *
+ * ⚠️ 实测该端点**单页 100 条**正常；取 100 是「一页够用」与「不触发上游分页保护」
+ * 之间的取舍。真正翻页由 {@link fetchAstudioPointsDetails} 的 `maxPages` 控制。
+ */
+const ASTUDIO_POINTS_DETAILS_PAGE_SIZE = 100
+
+/**
+ * 最多翻几页（防御性上限）。
+ *
+ * 100 × 5 = 500 笔，远超真实用量（本账号一年 9 笔）。
+ * ⚠️ 必须有上限：若上游某天开始回**不递减的 `total`**，无上限翻页会让面板
+ * 每次刷新都打 N 次请求（`collectCreditBalances` 是**串行**的，会拖死整轮）。
+ */
+const ASTUDIO_POINTS_DETAILS_MAX_PAGES = 5
+
+
+/**
  * 积分单位：量纲是**整数积分**（不是元、不是 token）。
  *
  * ⚠️ 上游所有数字都是**积分点**（实测 totalAmount=1200 / totalBalance=1192），
@@ -67,6 +143,234 @@ export interface AstudioCreditsOptions {
   product?: AstudioProduct
   timeoutMs?: number
 }
+
+/**
+ * 一条**逐笔积分明细**（`/points/details` 的 `items[]`）。
+ *
+ * ⚠️ 字段名用上游原文（`snake_case` 风格的上游这里是 `camelCase`），
+ * 不做改名 —— 改名会让「对着上游报文排查」多一层翻译。
+ */
+export interface AstudioPointsDetail {
+  /** `GENERAL_POINTS` / 星火池等其他 asset code。 */
+  assetCode: string
+  /** `'CREDIT'`（获得）或 `'DEBIT'`（消耗）。 */
+  direction: 'CREDIT' | 'DEBIT' | string
+  /** `GRANT` / `CONSUME` 等。 */
+  operation: string
+  /** 本笔积分数（恒为正数，方向由 `direction` 表达）。 */
+  amount: number
+  /** 本笔发生后的账户余额（上游给，用于对账/诊断）。 */
+  balanceAfter: number | undefined
+  /** 来源分类（`ACTIVITY` 等）；消耗记录恒 `null`。 */
+  sourceType: string | undefined
+  /** 人类可读说明（「每日登录赠送」/「对话（…）」）。 */
+  reason: string
+  /** 发生时刻（上游本地时间串，`YYYY-MM-DDTHH:mm:ss`）。 */
+  createTime: string
+  /**
+   * ★★★ **本笔的到期时刻**（上游本地时间串）。
+   *
+   * - 获得记录（`CREDIT`）**恒有**；
+   * - 消耗记录（`DEBIT`）恒为 `null`。
+   *
+   * 这就是本文件新增这个端点的**全部目的**。
+   */
+  expireTime: string
+}
+
+/**
+ * 解析 `/points/details` 的响应体，取 `data.items[]`。
+ *
+ * ⚠️ **形状不认识就返回 `undefined`**（不是空数组）—— 两者语义不同：
+ * - `undefined` = 「这次没读到」，调用方应**回落**到只有汇总的旧行为；
+ * - `[]` = 「读到了，确实一笔都没有」。
+ *
+ * 把前者当后者会让面板显示「无积分」，而实际只是这个端点挂了。
+ */
+export function parseAstudioPointsDetails(body: unknown): AstudioPointsDetail[] | undefined {
+  if (typeof body !== 'object' || body === null) return undefined
+  const envelope = body as Record<string, unknown>
+  /** 信封与其它积分端点同形：`{flag, code, data}`。 */
+  if (envelope.flag !== true) return undefined
+  const data = envelope.data
+  if (typeof data !== 'object' || data === null) return undefined
+  const items = (data as Record<string, unknown>).items
+  if (!Array.isArray(items)) return undefined
+
+  const out: AstudioPointsDetail[] = []
+  for (const raw of items) {
+    if (typeof raw !== 'object' || raw === null) continue
+    const row = raw as Record<string, unknown>
+    const amount = readAstudioInt(row, 'amount')
+    /**
+     * ⚠️ `amount` 缺失/非数字 ⇒ **跳过这一笔**而不是记 0：
+     * 记 0 会让「这笔积分」在分档里凭空出现一个 0 额度的包，
+     * 面板上就是一行「0 分 · 12-26 到期」的噪声。
+     */
+    if (amount === undefined) continue
+    out.push({
+      assetCode: typeof row.assetCode === 'string' ? row.assetCode : '',
+      direction: typeof row.direction === 'string' ? row.direction : '',
+      operation: typeof row.operation === 'string' ? row.operation : '',
+      amount,
+      balanceAfter: readAstudioInt(row, 'balanceAfter'),
+      sourceType: typeof row.sourceType === 'string' ? row.sourceType : undefined,
+      reason: typeof row.reason === 'string' ? row.reason : '',
+      createTime: typeof row.createTime === 'string' ? row.createTime : '',
+      expireTime: typeof row.expireTime === 'string' ? row.expireTime : '',
+    })
+  }
+  return out
+}
+
+/**
+ * 把**逐笔获得记录**折成 `CreditPackage[]`，让前端按真实到期日分档。
+ *
+ * ## 这是本渠道「像 buddy 系一样精细分档」的核心
+ *
+ * buddy 系的每个 `CreditPackage` 都带自己的 `deductionEndTime`，于是
+ * `splitCreditsByExpiry` 能把它们分进「临期 / 短期 / 长期」三档。
+ * 而 astudio 原先只有 3 个汇总池 ⇒ 三档退化成「按池名分」。
+ *
+ * ⇒ 本函数把「每一笔获得」变成**一个包**，`deductionEndTime` 用该笔的
+ *   `expireTime`，于是分档就是**真实的逐笔分档**。
+ *
+ * ## ⚠️ 只折 `CREDIT`（获得），不折 `DEBIT`（消耗）
+ *
+ * 消耗记录没有 `expireTime`（恒 `null`），把它当包会造出一堆「无到期日」的
+ * 假永久包。消耗的作用是**扣减**，不是「一个会过期的额度」。
+ *
+ * ## ⚠️ 上游 `amount` 是「这笔发了多少」，不是「这笔还剩多少」
+ *
+ * 这是最容易被误读的一格。实测：9 笔获得合计 1900，而余额只有 1405
+ * ⇒ 差额是消耗掉的。**上游不下发「逐笔剩余」**。
+ *
+ * ⇒ 本函数**按到期日从早到晚**分配剩余额度（`remainingBudget`）：
+ * 先到期的先扣满，扣不完的留给后面的。这是**与真实扣减顺序一致的假设**
+ * （积分系统普遍「先到期先消耗」），且本仓已在 `astudio-credits.ts` 的
+ * 模块头记录过「上游不轮换/不透出逐笔剩余」这一限制。
+ *
+ * ⚠️ 若上游实际不是「先到期先扣」，本函数的 `remaining` 分配会偏保守
+ * （把更多额度算进「快到期的」那一档）—— 方向是**安全**的：用户会更早被提醒，
+ * 而不是以为额度还很充裕。**绝不反过来**（那会让用户错过抢救窗口）。
+ *
+ * @param details - `/points/details` 的 items（两个方向都要传，消耗用于算总预算）
+ * @param totalRemaining - `/points/balance` 的 `totalBalance`（**权威**剩余总额）
+ * @param now - 当前时刻（注入以便单测）
+ */
+export function buildAstudioPackagesFromDetails(
+  details: readonly AstudioPointsDetail[],
+  totalRemaining: number,
+  now: number = Date.now(),
+): CreditPackage[] {
+  /**
+   * ⚠️ 只取 `GENERAL_POINTS`：星火积分是**独立池**（不参与主池合计，
+   * 见 `buildAstudioBalance` 的既有口径）⇒ 把它的逐笔混进来会让
+   * 「逐包之和 = totalBalance」这条自洽关系被打破。
+   */
+  const grants = details.filter(
+    (d) => d.direction === 'CREDIT' && d.amount > 0 && d.assetCode === 'GENERAL_POINTS',
+  )
+  if (grants.length === 0) return []
+
+  /** 按到期日升序（无到期日的排最后 —— 它们不是「永久」，只是「不知道」）。 */
+  const ordered = [...grants].sort((a, b) => {
+    const am = astudioDetailTimeMs(a.expireTime)
+    const bm = astudioDetailTimeMs(b.expireTime)
+    if (am === undefined && bm === undefined) return 0
+    if (am === undefined) return 1
+    if (bm === undefined) return -1
+    return am - bm
+  })
+
+  /**
+   * ⚠️ 已过期的笔**不计入**：它们的 `expireTime` 早于 `now`，
+   * 上游却仍留在明细里（实测窗口是 365 天）⇒ 直接计入会虚增总额。
+   */
+  let budget = Math.max(0, Math.trunc(totalRemaining))
+  const out: CreditPackage[] = []
+  for (const grant of ordered) {
+    if (budget <= 0) break
+    const endMs = astudioDetailTimeMs(grant.expireTime)
+    if (endMs !== undefined && endMs <= now) continue
+    /** 这笔最多贡献 `amount`，但受剩余预算约束。 */
+    const take = Math.min(grant.amount, budget)
+    budget -= take
+    if (take <= 0) continue
+    const expiredTime = grant.expireTime
+    const label = grant.reason.length > 0 ? grant.reason : '积分'
+    out.push({
+      name: label,
+      unit: ASTUDIO_CREDIT_UNIT,
+      remaining: take,
+      /**
+       * ⚠️ `total` 填 `amount`（这笔当初发了多少），**不填 `take`**：
+       * `take` 是「按预算分配后剩多少」，拿它当分母会让面板出现
+       * `30/30` 这种「分母跟着余额跑」的假读数（本仓 `totalKnown` 那条注释
+       * 记过同型缺陷）。
+       */
+      total: grant.amount,
+      totalKnown: true,
+      used: Math.max(0, grant.amount - take),
+      active: take > 0,
+      /** 上游不给周期概念（额度按笔发放、按笔到期）⇒ 留空而不是编造。 */
+      cycleStartTime: grant.createTime,
+      cycleEndTime: '',
+      expiredTime,
+      /**
+       * ★ 分档**只认**这个字段（`credit-expiry.js` 的 `packageExpiryMs`：
+       * `deductionEndTime` 优先，`expiredTime` 兜底）。
+       * 两者都给：`expiredTime` 供 tooltip 原样显示，`deductionEndTime` 供分档。
+       */
+      ...(endMs === undefined ? {} : { deductionEndTime: endMs }),
+      /**
+       * ⚠️ 解析不出到期时刻 ⇒ 置 `expiryUnknown`（**不是**当永久）。
+       * 本仓红线 IKTLMX：「拿不到日期」不等于「永不到期」。
+       */
+      ...(endMs === undefined ? { expiryUnknown: true } : {}),
+    })
+  }
+
+  /**
+   * ⚠️ **预算没分完**（明细不全 / 有更早的发放不在窗口内）⇒ 把差额补成一个
+   * 「到期未知」包，而不是丢掉。
+   *
+   * 丢掉会让「逐包之和 < totalBalance」⇒ 面板总额与明细对不上，
+   * 而用户看到的「少了一截」会以为是插件算错了。
+   */
+  if (budget > 0) {
+    out.push({
+      name: '积分（明细未覆盖部分）',
+      unit: ASTUDIO_CREDIT_UNIT,
+      remaining: budget,
+      total: budget,
+      totalKnown: false,
+      used: 0,
+      active: true,
+      cycleStartTime: '',
+      cycleEndTime: '',
+      expiredTime: '',
+      expiryUnknown: true,
+    })
+  }
+  return out
+}
+
+/**
+ * 把明细里的**本地时间串**折算成毫秒。
+ *
+ * 与 `astudioLocalTimeMs` 同一条判据（`replace(' ', 'T')` 后 `Date.parse`），
+ * 但入参是**裸字符串**而不是 `Record` —— 明细里的时间在 `items[]` 的
+ * `expireTime` / `createTime` 上，不是信封字段。
+ *
+ * ⚠️ 解析不出来返回 `undefined`，**绝不编造时刻**（本仓红线）。
+ */
+function astudioDetailTimeMs(raw: string): number | undefined {
+  if (raw.length === 0) return undefined
+  const ms = Date.parse(raw.replace(' ', 'T'))
+  return Number.isFinite(ms) ? ms : undefined
+}
+
 
 /** 安全读整数：非有限数 / 非数字一律 `undefined`（**不回落 0**）。 */
 function readAstudioInt(source: Record<string, unknown>, key: string): number | undefined {
@@ -251,6 +555,93 @@ export function buildAstudioBalance(data: Record<string, unknown>): CreditBalanc
 }
 
 /**
+ * 拉一次**逐笔积分明细**（`/points/details`，两个方向都拉）。
+ *
+ * ## 为什么两个方向都要
+ *
+ * `CREDIT` 是「每一笔获得」—— 分档用它；
+ * `DEBIT` 是「每一笔消耗」—— 本函数**只用于对账/诊断**，不进分档
+ * （消耗没有 `expireTime`，当包会造出假永久，见 `buildAstudioPackagesFromDetails`）。
+ *
+ * ⚠️ 但**必须拉**：`totalRemaining` 是权威剩余，而获得总额是「当初发了多少」
+ * ⇒ 两者的差额只有消耗能解释。不拉 DEBIT 会让「明细未覆盖部分」那个兜底包
+ * 恒为非零（用户会看到一行莫名其妙的「积分（明细未覆盖部分）」）。
+ *
+ * ## 失败一律返回 `undefined`（**不抛**）
+ *
+ * 明细是**增强**而不是必需：它挂了，调用方应回落到只有汇总的旧行为，
+ * 而不是让整个积分查询失败（那样用户连总额都看不到）。
+ *
+ * ⚠️ 也**不返回 `[]`**：`[]` 会被读成「确实一笔都没有」。
+ */
+export async function fetchAstudioPointsDetails(
+  credential: AstudioCredential,
+  options: AstudioCreditsOptions = {},
+): Promise<AstudioPointsDetail[] | undefined> {
+  const fetcher = options.fetcher ?? fetch
+  const product = options.product ?? ASTUDIO
+  const timeoutMs = options.timeoutMs ?? ASTUDIO_CREDITS_TIMEOUT_MS
+  const baseUrl = (product.authBaseUrl ?? '').replace(/\/+$/, '')
+  if (baseUrl.length === 0) return undefined
+  const cookie = astudioCookieHeader(credential)
+  if (cookie.length === 0) return undefined
+
+  /**
+   * ⚠️ 时间格式必须是 `YYYY-MM-DD HH:mm:ss`（**空格分隔、无时区**）。
+   * 这是从客户端 `studio-portal` 的 `W7()` 逐字抄来的；换成 ISO（带 `T`）
+   * 实测未被验证过 —— 别"顺手规范化"。
+   */
+  const end = new Date()
+  const start = new Date(end.getTime() - ASTUDIO_POINTS_DETAILS_WINDOW_DAYS * 24 * 60 * 60 * 1000)
+  const fmt = (d: Date): string => {
+    const p = (n: number): string => String(n).padStart(2, '0')
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} `
+      + `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+  }
+
+  const collected: AstudioPointsDetail[] = []
+  for (const direction of ['CREDIT', 'DEBIT'] as const) {
+    for (let page = 1; page <= ASTUDIO_POINTS_DETAILS_MAX_PAGES; page += 1) {
+      const query = new URLSearchParams({
+        startTime: fmt(start),
+        endTime: fmt(end),
+        pageNum: String(page),
+        pageSize: String(ASTUDIO_POINTS_DETAILS_PAGE_SIZE),
+        direction,
+      })
+      let text: string
+      try {
+        const response = await fetcher(`${baseUrl}${ASTUDIO_POINTS_DETAILS_PATH}?${query.toString()}`, {
+          method: 'GET',
+          headers: { Accept: 'application/json', Cookie: cookie },
+          signal: AbortSignal.timeout(timeoutMs),
+        })
+        if (!response.ok) return undefined
+        text = await response.text()
+      } catch {
+        return undefined
+      }
+      let body: unknown
+      try {
+        body = JSON.parse(text) as unknown
+      } catch {
+        return undefined
+      }
+      const items = parseAstudioPointsDetails(body)
+      if (items === undefined) return undefined
+      collected.push(...items)
+      /**
+       * ⚠️ 停止条件用「本页不满」而不是「`total` 已收够」：
+       * `total` 是上游口径的笔数，与 `items.length` 未必严格一致
+       * （实测一致，但不该赌）。「本页不满一页」是**结构上**可靠的终止判据。
+       */
+      if (items.length < ASTUDIO_POINTS_DETAILS_PAGE_SIZE) break
+    }
+  }
+  return collected
+}
+
+/**
  * 查一次 AStudio 积分余额（**带原因**）。
  *
  * 判据阶梯（顺序**不可**调换，理由逐条）：
@@ -334,6 +725,46 @@ export async function fetchAstudioBalanceDetailed(
   if (balance === null) {
     // ④ 查询「成功」但形状不认识 ⇒ 仍然不编造 0。
     return failDetail('积分查询失败：响应未包含余额字段')
+  }
+  /**
+   * ★★★ **逐笔明细增强**（2026-12-02）。
+   *
+   * `/points/balance` 只给汇总 + 每池一个「下一笔到期」⇒ 分档退化成「按池名」。
+   * 拿到 `/points/details` 之后，每一笔获得都成为一个独立 `CreditPackage`
+   * （带**自己的** `deductionEndTime`），前端 `splitCreditsByExpiry` 于是能
+   * 按**真实到期日**分档 —— 与 buddy 系同构。
+   *
+   * ## ⚠️ 失败静默回落（不报错、不改 `total`）
+   *
+   * 明细是**增强**：它挂了就用原来那 3 个汇总池，用户仍能看到总额。
+   * 反过来（让整次查询失败）会让「明细端点抖动 ⇒ 积分面板整块空」——
+   * 那比少几档严重得多。
+   *
+   * ## ⚠️ 只在**有余额**时才拉明细
+   *
+   * `total === 0` 时逐笔明细毫无信息量（没有额度可分档），却要多打 2 个请求。
+   * 而 `collectCreditBalances` 是**串行**的（该函数的注释明确「顺序查询」）
+   * ⇒ 每个账号多 2 次往返会明显拖慢整轮面板。
+   */
+  if (balance.total > 0) {
+    const details = await fetchAstudioPointsDetails(credential, options)
+    if (details !== undefined && details.length > 0) {
+      const perGrant = buildAstudioPackagesFromDetails(details, balance.total)
+      /**
+       * ⚠️ 只有**真的分出来了**才替换：`perGrant` 为空说明明细里没有可用的
+       * `CREDIT` 记录（形状变了 / 全是星火池）⇒ 保留原来的汇总池，
+       * 否则面板会变成「有总额、零个包」。
+       */
+      if (perGrant.length > 0) {
+        /**
+         * 星火池**必须保留**：它是独立池、不参与主池合计，
+         * 而 `buildAstudioPackagesFromDetails` 刻意只折 `GENERAL_POINTS`。
+         * 丢掉它会让「星火积分」整块从面板消失（用户以为被清零了）。
+         */
+        const spark = balance.packages.filter((p) => p.name.startsWith('星火积分'))
+        return { balance: { ...balance, packages: [...perGrant, ...spark] } }
+      }
+    }
   }
   return { balance }
 }
