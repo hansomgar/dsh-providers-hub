@@ -188,4 +188,63 @@ describe('★★★ 浮层延时显示（对齐原生 title）', () => {
       '★★★ show(el) 必须在 setTimeout 之后（回调内），否则可能与 const show 的 TDZ 冲突',
     ).toBeGreaterThan(setTimeoutAt)
   })
+
+  /**
+   * ★★★★ **`scheduleShow` 主路径必须先 `cancelHide()`**（2026-12-02 用户报障）。
+   *
+   * ## 用户原话
+   *
+   * > 「当鼠标在帐号1停留出现浮层后，然后鼠标移动到帐号2，如果这期间
+   * >   帐号1的浮层还未消失（也就是鼠标移动在300ms内完成），
+   * >   帐号2的浮层不会出现」
+   *
+   * ## 根因：两个 300ms 计时器互相踩
+   *
+   * 从账号1 移到账号2 途中经过**无 tip 的间隙** ⇒ `scheduleHide()`（隐藏计时器），
+   * 随后进入账号2 ⇒ `scheduleShow()`（显示计时器）。两个都是 300ms，
+   * **隐藏先到点**，而 `hide()` 里也调 `cancelShow()` ⇒ 把刚启动的显示计时器取消：
+   *
+   * ```
+   * t=100  经过间隙 → cancelShow() + scheduleHide()  ← 隐藏计时器 t=400
+   * t=150  进入账号2 → scheduleShow(账号2)           ← 显示计时器 t=450
+   * t=400  hide() → 里面 cancelShow()                ← 把 t=450 取消了！
+   * t=450  ❌ 账号2 永远不出现
+   * ```
+   *
+   * ⚠️ 原实现只在 `el === currentEl` 分支调 `cancelHide()`，**主路径漏了**。
+   */
+  it('★★★ scheduleShow 主路径必须先 cancelHide（防隐藏计时器取消显示）', () => {
+    const body = scheduleShowBody()
+    expect(body, 'scheduleShow 没找到').not.toBe('')
+    /**
+     * ⚠️⚠️ **不能用 `lastIndexOf` 切主路径**（第一版就这么写错了）。
+     *
+     * 早退分支是 `cancelShow()` → `cancelHide()`，主路径是
+     * `cancelHide()` → `cancelShow()` —— 两者**顺序相反**。
+     * `lastIndexOf('cancelShow()')` 命中的正是主路径里那个，
+     * 从它往后切自然看不到前面的 `cancelHide()` ⇒ 假红。
+     *
+     * ⇒ 直接用「相邻序列」正则精确匹配主路径的这**一对**调用：
+     *   早退分支是反序的，不会误命中。
+     */
+    expect(
+      body,
+      '★★★ 主路径必须是 `cancelHide()` 紧跟 `cancelShow()`：'
+        + '否则途经间隙的隐藏计时器会把新目标的显示计时器取消掉'
+        + '（用户实测「账号2 浮层不出现」）',
+    ).toMatch(/cancelHide\(\)\s*\n\s*cancelShow\(\)/)
+  })
+
+  it('★★ 早退分支（el === currentEl）保持 original 顺序', () => {
+    const body = scheduleShowBody()
+    /**
+     * 早退分支的语义是「已经显示着它了 ⇒ 保持显示」，
+     * 所以先 `cancelShow()`（不该再弹）再 `cancelHide()`（别消失）。
+     * 顺序与主路径相反是**刻意的**，这里钉住它免得被「统一」掉。
+     */
+    expect(
+      body,
+      '★ 早退分支应是 cancelShow() 后跟 cancelHide()',
+    ).toMatch(/cancelShow\(\)\s*\n\s*cancelHide\(\)\s*\n\s*return/)
+  })
 })
