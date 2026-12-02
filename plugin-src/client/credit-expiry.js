@@ -538,10 +538,65 @@ export function expiryBucketLabel(pkg, windowDays, now, imminentDays) {
 }
 
 /**
+ * 把到期时刻格式化成 **`YYYY-MM-DD HH:mm:ss`**（本地时区）。
+ *
+ * ## 为什么必须是绝对时间（用户 2026-12-02 要求）
+ *
+ * 原实现只显示「距到期 27 天（还有 27 天）」—— **同一个信息说两遍**，
+ * 而用户真正需要的是「**哪天几点**到期」：他要去日历上对齐别的事、要判断
+ * 是不是发薪日之前、要跟上游网页上的时间对账。相对天数做不到这些。
+ *
+ * ⇒ 改成 `到期 2026-12-29 00:17:38（还有 27 天）`：
+ * **绝对时刻是主信息，相对时间是括号里的补充**。
+ *
+ * ## ⚠️ 逐秒显示的理由
+ *
+ * 用户明确要求 `HH:MM:SS`（不是 `HH:MM`）。本仓实测上游下发的到期时刻
+ * **确实带秒**（如 `2026-12-29T00:17:38`），抹掉秒会让「和上游网页对不上」
+ * —— 那正是用户去核对时最需要的一格。
+ *
+ * ⚠️ 用**本地时区**（不是 UTC）：用户看的是自己墙上的钟，
+ * 与上游网页显示一致（实测上游就是本地时间串）。
+ *
+ * @param ms - 毫秒时间戳。
+ * @returns `YYYY-MM-DD HH:mm:ss`；非法值返回空串（调用方据此省略该段）。
+ */
+export function formatExpiryAbsolute(ms) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) return '';
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return '';
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} `
+    + `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+/**
  * tooltip 里每个包那一行的到期提示后缀。
  *
- * ⚠️ 拿不到窗口天数时也要给出「距到期 N 天」—— 它本身就解释了分类依据，
- * 比只显示一个 `CycleEndTime` 更可读（套餐的周期结束时间与积分有效期不是一回事）。
+ * ## ★ 格式（2026-12-02 用户要求改）
+ *
+ * ```
+ * 到期 2026-12-29 00:17:38（还有 27 天）
+ * ```
+ *
+ * **绝对时刻是主信息，相对时间是括号里的补充。**
+ *
+ * 改前是 `距到期 27 天（还有 27 天）` —— 同一个信息说两遍，而用户要的是
+ * 「哪天几点」。用户原话：
+ *
+ * > 「现在它是距到期27天（还有27天），你帮我改成到期 yyyy-mm-dd HH:MM:SS（还有27天）。
+ * >   也就是说，把现在重复显示的到期天数改成一个到期的绝对时间点，括号再显示相对时间。
+ * >   这个改动要针对全部供应商的，不只是astudio」
+ *
+ * ## ⚠️ 只改本函数 ⇒ 全渠道生效
+ *
+ * 所有渠道的 tooltip 都走 `jet-hub.js` 的 `formatPackageLine`，而它调的是
+ * **本函数**（2026-11-01 四审把重复实现合并到这里的）。
+ * ⇒ 改这一处，astudio / buddy / trae / qoder / codearts … 全部同步生效，
+ *   不需要逐渠道改。
+ *
+ * ⚠️ **不要**在 `formatPackageLine` 里再拼一遍（那正是 2026-11-01 修掉的
+ * 「同一语义两套实现」缺陷）。
  */
 export function formatExpiryHint(pkg, windowDays, now, imminentDays) {
   const left = daysUntilExpiry(pkg, now);
@@ -555,8 +610,31 @@ export function formatExpiryHint(pkg, windowDays, now, imminentDays) {
    */
   if (left <= 0) return '已过期';
   const days = Math.ceil(left);
+  /**
+   * ★ 绝对时刻（主信息）。取不到时**降级为只有相对时间**，而不是丢掉整段 ——
+   * `packageExpiryMs` 已经保证 `left !== null` 时一定有可解析的时刻，
+   * 但这里仍做一次防御（`formatExpiryAbsolute` 对非法值返回空串）。
+   */
+  const absolute = formatExpiryAbsolute(packageExpiryMs(pkg));
+  /**
+   * ⚠️ 上界钳制（2026-11-18 对抗审计 P2-④）：`deductionEndTime: 1e308` 会让
+   * `daysUntilExpiry` 返回约 `1.157e+300`，原样渲染成「还有 1.157e+300 天」——
+   * 荒谬且会撑破布局。真实积分不会超过 100 年，超过就说明上游数据异常。
+   */
+  if (!Number.isFinite(left) || left > MAX_PLAUSIBLE_DAYS) {
+    return absolute ? `到期 ${absolute}（到期时间异常）` : '到期时间异常';
+  }
+  /**
+   * ★ 括号里放**相对时间**（原 `expiryBucketLabel` 的三档文案）。
+   *
+   * ⚠️ 三档标签里「还有 N 天」与上面的 `days` 是同一个数 —— 这是**刻意**的：
+   * 它解释「为什么这一笔被归进短期/临期」，而分类依据本身是用户要的。
+   * 用户 2026-12-02 的截图里那一行正是 `距到期 27 天（还有 27 天）`，
+   * 他要的是把**前半段**换成绝对时刻，括号里的保留。
+   */
   const label = expiryBucketLabel(pkg, windowDays, now, imminentDays);
-  return label ? `距到期 ${days} 天（${label}）` : `距到期 ${days} 天`;
+  const relative = label || `还有 ${days} 天`;
+  return absolute ? `到期 ${absolute}（${relative}）` : `还有 ${days} 天（${relative}）`;
 }
 
 /**

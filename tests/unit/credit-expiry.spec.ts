@@ -21,6 +21,8 @@ import {
   expirySplitParts,
   findDailyPool,
   formatExpiryHint,
+  /** ★ 2026-12-02：绝对到期时刻格式化（tooltip 的新主信息）。 */
+  formatExpiryAbsolute,
   formatExpirySplitLine,
   formatMonthDay,
   formatNamedPoolLine,
@@ -877,11 +879,79 @@ describe('formatExpiryHint（tooltip 那一行的到期提示）', () => {
     }
   })
 
-  it('未过期：距到期 N 天 + 分档标签', () => {
+  /**
+   * ★★★ **格式：绝对时刻为主、相对时间为括号补充**（2026-12-02 用户要求）。
+   *
+   * 用户原话：
+   *
+   * > 「现在它是距到期27天（还有27天），你帮我改成到期 yyyy-mm-dd HH:MM:SS（还有27天）。
+   * >   也就是说，把现在重复显示的到期天数改成一个到期的绝对时间点，括号再显示相对时间。」
+   *
+   * 改前 `距到期 27 天（还有 27 天）` —— 同一个信息说两遍，而用户要的是「哪天几点」。
+   */
+  it('★★★ 未过期：到期 <绝对时刻>（<相对时间>）', () => {
     expect(formatExpiryHint(pkg({ deductionEndTime: NOW + 3 * DAY }), WINDOW_DAYS, NOW, IMMINENT_DAYS))
-      .toBe('距到期 3 天（3 天内到期）')
+      .toBe(`到期 ${formatExpiryAbsolute(NOW + 3 * DAY)}（3 天内到期）`)
     expect(formatExpiryHint(pkg({ deductionEndTime: NOW + 30 * DAY }), WINDOW_DAYS, NOW, IMMINENT_DAYS))
-      .toBe('距到期 30 天（还有 30 天）')
+      .toBe(`到期 ${formatExpiryAbsolute(NOW + 30 * DAY)}（还有 30 天）`)
+  })
+
+  /**
+   * ★★★ **绝对时刻必须是 `YYYY-MM-DD HH:mm:ss`（逐秒，本地时区）**。
+   *
+   * ⚠️ 用户明确要求带**秒**：本仓实测上游下发的到期时刻确实带秒
+   * （如 `2026-12-29T00:17:38`），抹掉秒会让「和上游网页对不上」
+   * —— 那正是用户去核对时最需要的一格。
+   */
+  it('★★★ 绝对时刻格式为 YYYY-MM-DD HH:mm:ss（逐秒）', () => {
+    /** 构造一个秒数非零的时刻，确认秒真的被打印。 */
+    const at = new Date(2026, 11, 29, 0, 17, 38).getTime()
+    expect(formatExpiryAbsolute(at), '★★★ 必须逐秒且补零').toBe('2026-12-29 00:17:38')
+    /** ★ 补零：月/日/时/分/秒都是一位数时必须是两位数。 */
+    const at2 = new Date(2026, 0, 5, 3, 4, 9).getTime()
+    expect(formatExpiryAbsolute(at2), '★★ 一位数必须补零').toBe('2026-01-05 03:04:09')
+    /** ⚠️ 非法值返回空串（调用方据此降级，不得打印 `NaN-NaN-NaN`）。 */
+    for (const bad of [NaN, Infinity, -Infinity, undefined, null, 'x']) {
+      expect(formatExpiryAbsolute(bad), `非法值 ${String(bad)} 必须返回空串`).toBe('')
+    }
+    /**
+     * ## ⚠️⚠️ 如实登记：`Number.isFinite` 这一层**无牙**（2026-12-02 变异实测）
+     *
+     * 实测当前 V8 对**所有**非法值都返回 `Invalid Date`：
+     *
+     * ```
+     * new Date(NaN)          → Invalid Date
+     * new Date(Infinity)     → Invalid Date
+     * new Date(8.64e15 + 1)  → Invalid Date   （超出 Date 上界）
+     * new Date(1e308)        → Invalid Date
+     * ```
+     *
+     * ⇒ 把 `!Number.isFinite(ms)` 从守卫里删掉，**本文件全部用例仍然全绿**。
+     * 这是**实测无牙**，本仓红线：**不为它编一条恒真的用例**。
+     *
+     * 保留 `Number.isFinite` 的理由是**规范保证**而非「当前引擎会坏」：
+     * `new Date()` 对越界值的处理是实现细节，换引擎时可能给出别的结果。
+     * 这是一条**前向防御**，不是现存缺陷的修复。
+     *
+     * 下面两条只是把**当前行为**钉住（防止将来 V8 改成抛错或返回别的值），
+     * **不声称**它们能证明 `Number.isFinite` 有用。
+     */
+    expect(formatExpiryAbsolute(8.64e15 + 1), '★ 超出 Date 上界的有限数当前返回空串').toBe('')
+    expect(formatExpiryAbsolute(1e308), '★ 1e308 当前返回空串').toBe('')
+  })
+
+  /**
+   * ★★ **字符串里不得再出现「距到期」**（旧文案）。
+   *
+   * 这条防的是「改了一半」：本仓记过同型缺陷（`expiryBucketLabel` 修好后
+   * `formatPackageLine` 仍拼旧文案）。判据打在**输出**上，不是源码文本上。
+   */
+  it('★★ 输出里不得残留旧文案「距到期」', () => {
+    for (const left of [1, 3, 15, 30, 100]) {
+      const out = formatExpiryHint(pkg({ deductionEndTime: NOW + left * DAY }), WINDOW_DAYS, NOW, IMMINENT_DAYS)
+      expect(out, `距到期 ${left} 天时不得残留旧文案`).not.toContain('距到期')
+      expect(out, '★★ 必须以「到期 」开头（绝对时刻为主信息）').toMatch(/^到期 \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}（.+）$/)
+    }
   })
 
   it('无到期时间 ⇒ 空串（调用方按「未知」处理，不显示「距到期」）', () => {
