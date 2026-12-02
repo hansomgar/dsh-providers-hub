@@ -15,8 +15,15 @@
  *    完全不敏感（3.5.2 / 3.6.4 / 不带三档响应逐字节相同）。⇒ **版本头只能从签到面
  *    删，不能从推理面「统一」掉**。
  *    ⚠️ **没有** bkn / DJB2 之类的现算签名（`astudioCookieHeader` 是纯字符串拼接）。
- * 3. **凭据失效的唯一触发点是上游 HTTP 401**：磁盘上**没有任何 TTL / expiresAt**，
- *    所以本地**无法**预判到期 —— 见 {@link astudioCredentialExpiresAtMs}。
+ * 3. **凭据失效的可靠信号是上游 HTTP 401**，但**到期时刻是可读的**
+ *    （2026-12-02 修正）：磁盘 `astron-session.json` 确实没有 `expiresAt` 字段，
+ *    但 `modelBearerToken` **本身就是 JWT**，其 `exp` 声明就是权威到期时刻
+ *    （与 `lobsterai` / `trae` / `buddy` 同款，三家都借 `buddy.ts` 的 `jwtExpiresAtMs`）。
+ *    ⇒ 见 {@link astudioCredentialExpiresAtMs}。
+ *
+ *    ⚠️ **旧版写的是「本地无法预判到期」，那句结论是错的**：「磁盘没有
+ *    `expiresAt` 字段」≠「拿不到到期时刻」。它导致面板「有效期」一栏
+ *    对 6 个账号全部显示「未知」，而真实值（实测 1096 天）一直躺在凭据里。
  * 4. **思考档位实测生效**（`reasoning_effort`）：`none` 时
  *    `completion_tokens=1` 且无 `reasoning_tokens`；`max` 时
  *    `completion_tokens_details.reasoning_tokens=203`；非法值**不报错**、
@@ -25,6 +32,14 @@
 
 import { createHash } from 'node:crypto'
 import { readCacheTokenCount } from './cache-token-count.js'
+/**
+ * ★ **JWT `exp` 解析**：从 `buddy.ts` 借（2026-12-02）。
+ *
+ * 本仓库既有做法：`lobsterai.ts` / `trae.ts` 也从这个纯函数文件借同一份实现，
+ * 而不是各写一遍（磁盘上 `exp` 的解析口径必须逐字一致，否则「同一张凭据
+ * 在不同 provider 里到期时间不同」这种荒谬分叉就会出现）。
+ */
+import { jwtExpiresAtMs } from './buddy.js'
 import { maskLobsteraiPhoneTail } from './lobsterai.js'
 import {
   ASTUDIO_SESSION_DEAD_CODES,
@@ -173,20 +188,57 @@ export function astudioCredentialFingerprint(accessToken: string): string {
 }
 
 /**
- * ⚠️ **恒返回 `undefined`** —— 这不是没写完，而是本 provider 的真实语义。
+ * 凭据的到期时刻（毫秒）；拿不到返回 `undefined`。
  *
- * 磁盘 `astron-session.json` 实测**没有** `expiresAt` / `ttl` / `refreshToken`
- * 任何一个（`loggedInAt` 只参与客户端的「换账号 epoch」哈希，与到期无关）。
- * 因此**任何本地到期预判都是编造**：把它写成「按 `loggedInAt + 2h` 猜」会让
- * 凭据明明还能用却被判死（或反过来），而唯一可靠的失效信号是**上游 HTTP 401**。
+ * ## ★★★ 2026-12-02 修正：**能拿到真实到期时刻**（用户报障「有效期未知」）
  *
- * 保留这个函数（而不是不实现）的原因：`ProviderRuntime.expiry` /
- * `ExpiryAccessors` / 账号池卡片都要求它存在。返回 `undefined` 的既有语义是
- * 「不判定过期」（见 `isLobsteraiExpired` 的同款处理），账号卡片据此显示
- * 「长期有效」而不是假的倒计时。
+ * ### 旧实现为什么错
+ *
+ * 旧版恒返回 `undefined`，理由写在模块头第 3 条：
+ *
+ * > 「磁盘 `astron-session.json` 实测**没有** `expiresAt` / `ttl` / `refreshToken`」
+ *
+ * **那句话本身成立，但结论下错了** —— 「磁盘没有 `expiresAt` 字段」不等于
+ * 「拿不到到期时刻」。本家的 `modelBearerToken` **本身就是 JWT**，
+ * 其 `exp` 声明就是权威到期时刻（与 `lobsterai` / `trae` / `buddy` 完全同款，
+ * 那三家都从 `buddy.ts` 借 `jwtExpiresAtMs`）。
+ *
+ * 实测（本机 6 个账号，2026-12-02）：
+ *
+ * | 字段 | 形态 | `exp` |
+ * |---|---|---|
+ * | `access_token` | 65 字符 **api_key**（非 JWT）| 无 |
+ * | `model_bearer_token` | 155 字符 **JWT** | **2029-12-02**（1096 天）|
+ *
+ * ⇒ 旧实现让面板「有效期」一栏恒显示「未知」，而真实有效期就在凭据里。
+ *
+ * ### 现在的判据
+ *
+ * | 优先级 | 来源 | 为什么 |
+ * |---|---|---|
+ * | ① | `model_bearer_token` 的 JWT `exp` | **推理实际使用的令牌**（web 登录/续期后只有它是 JWT）|
+ * | ② | `access_token` 的 JWT `exp` | `session-file` 形态下两者同值（磁盘来的都是 JWT）|
+ * | ③ | `undefined` | 两条路都读不到（老凭据 / 上游改形态）—— 如实「未知」|
+ *
+ * ⚠️ **不编造**：只读 JWT 的 `exp`，绝不按 `logged_in_at + N 天` 猜
+ *（旧注释担心的正是这个，那个担心是对的，但与本修法不冲突）。
+ *
+ * ⚠️ `jwtExpiresAtMs` 对空串 / 非 JWT / 解析失败**都安全返回 `undefined`**
+ *（`src/buddy.ts:194`），故 api_key 形态的 `access_token` 不会误判。
  */
-export function astudioCredentialExpiresAtMs(_credential?: AstudioCredential): number | undefined {
-  return undefined
+export function astudioCredentialExpiresAtMs(credential?: AstudioCredential): number | undefined {
+  if (credential === undefined) return undefined
+  /**
+   * ① `model_bearer_token`：推理鉴权真正用的那份（`astudioChatHeaders` 优先取它）。
+   *    `account-backend` 形态下 `access_token` 是 api_key、只有它是 JWT。
+   */
+  const bearer = jwtExpiresAtMs(credential.model_bearer_token ?? '')
+  if (bearer !== undefined) return bearer
+  /**
+   * ② `access_token`：`session-file` 形态下它就是 `modelBearerToken` 本身
+   *    （`astudio.ts` 类型注释：「同一个值的插件内名称」）。
+   */
+  return jwtExpiresAtMs(credential.access_token ?? '')
 }
 
 /** 凭据是否可「刷新」——本家的刷新不需要额外材料（Cookie 在凭据里就算可刷）。 */

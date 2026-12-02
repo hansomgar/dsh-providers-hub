@@ -71,6 +71,7 @@ import { markLoginNeedsExternalAction } from './login-failure.js'
 import {
   astudioControlHeaders,
   astudioCookieHeader,
+  astudioCredentialExpiresAtMs,
   astudioCredentialFingerprint,
   astudioCredentialFromSessionFile,
   astudioDisplayNickname,
@@ -788,12 +789,23 @@ export class AstudioAuth extends Service {
   }
 
   /**
-   * 回写账号池的 `refreshable`。
+   * 回写账号池的 `refreshable` 与 `expiresAt`。
    *
-   * ⚠️ 本家**没有**可用的 `expiresAt`（磁盘无 TTL，`astudioCredentialExpiresAtMs`
-   * 恒 `undefined`）⇒ **绝不写 `expiresAt`**：把字段写成 `undefined` 落盘会被
-   * `JSON.stringify` 整个丢弃，UI 于是从「已过期」变成「未知」，反而抹掉了既有
-   * 信息（与 `src/expiry-sync.ts` 的同一约定，那里把这条列为硬规矩）。
+   * ## ★★★ 2026-12-02 修正：`expiresAt` 现在**能拿到真实值**
+   *
+   * 旧注释写「本家**没有**可用的 `expiresAt`（`astudioCredentialExpiresAtMs`
+   * 恒 `undefined`）⇒ 绝不写 `expiresAt`」。**那个前提已不成立**：该函数现在
+   * 会读 `model_bearer_token` 这个 JWT 的 `exp`（用户报障「有效期未知」后修）。
+   *
+   * ## 为什么续期后更要回写
+   *
+   * 续期 = 用登录会话 Cookie 重新要一份 `modelBearerToken` ⇒ **新 JWT 有新 `exp`**。
+   * 不回写 ⇒ 池条目的有效期永远停在上次登录那一刻的值（甚至一直是 `undefined`）。
+   *
+   * ⚠️ **仍有值才写**（`...cond ? {} : { expiresAt }` 展开）：
+   *   读不到时**不传这个键**，而不是传 `undefined`。理由：`updateAccount` 的
+   *   `undefined` 会被 `JSON.stringify` 丢弃 ⇒ 「清空」与「不写」语义混淆，
+   *   且会让「原本有值」的账号退化成「未知」（`src/expiry-sync.ts` 的硬规矩）。
    */
   private async syncExpiry(
     pool: AccountPool | undefined,
@@ -806,7 +818,11 @@ export class AstudioAuth extends Service {
         ? accountId
         : await pool.findAccountIdByCredential(this.product.id, credential.access_token)
       if (id === undefined || id.length === 0) return
-      await pool.updateAccount(id, { refreshable: isAstudioRefreshable(credential) })
+      const expiresAt = astudioCredentialExpiresAtMs(credential)
+      await pool.updateAccount(id, {
+        refreshable: isAstudioRefreshable(credential),
+        ...expiresAt === undefined ? {} : { expiresAt },
+      })
     } catch (error) {
       // 索引是展示层数据，不该反噬凭据本身（此时凭据已经刷新成功）。
       this.warn(`[astudio] 账号池对账失败（凭据已刷新，不影响本次调用）：${error instanceof Error ? error.message : String(error)}`)

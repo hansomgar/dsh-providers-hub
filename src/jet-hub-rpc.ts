@@ -217,7 +217,7 @@ import {
   parseMarvisCredential,
   type MarvisCredential,
 } from './marvis.js'
-import { isAstudioRefreshable, type AstudioCredential } from './astudio.js'
+import { astudioCredentialExpiresAtMs, isAstudioRefreshable, type AstudioCredential } from './astudio.js'
 import { loginNeedsExternalAction, markLoginNeedsExternalAction } from './login-failure.js'
 import {
   createAstudioWechatQrCode,
@@ -4704,9 +4704,30 @@ function registerJetHubEndpoints(
 
       pendingAstudioScanState.delete(accountId)
       try {
+        /**
+         * ★★★ **有效期必须写真实值**（2026-12-02 用户报障，原先是硬编码 `undefined`）。
+         *
+         * 用户原话：「查一下astudio为什么帐号凭据有效期未知」。
+         *
+         * ## 旧实现的缺陷
+         *
+         * 这里写死 `expiresAt: undefined` ⇒ 账号池条目的有效期恒为空
+         * ⇒ 面板「有效期」一栏恒显示「未知」，而真实到期时刻就写在
+         * `model_bearer_token` 这个 JWT 的 `exp` 里（实测 1096 天）。
+         *
+         * ## 修法
+         *
+         * 用 `astudioCredentialExpiresAtMs`（已改为能读 JWT `exp`）。
+         *
+         * ⚠️ **仍有值才写**（`...cond ? {} : { expiresAt }` 展开）：
+         *   老凭据 / 上游改形态时它回 `undefined`，此时**不传这个键**
+         *   —— 与 `src/expiry-sync.ts` 的硬规矩一致（写 `undefined` 会被
+         *   `JSON.stringify` 丢弃，但那会让「清空」与「不写」语义混淆）。
+         */
+        const expiresAt = astudioCredentialExpiresAtMs(credential)
         await pool.updateAccount(accountId, {
           nickname: astudioAccountNickname(credential, accountId),
-          expiresAt: undefined,
+          ...(expiresAt === undefined ? {} : { expiresAt }),
           refreshable: isAstudioRefreshable(credential),
         })
       } catch (error) {
