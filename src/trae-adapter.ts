@@ -943,6 +943,59 @@ export class TraeAdapter extends LlmAdapter {
   }
 
   /**
+   * ★★★ **供 `promotion.candidates` RPC 消费**（2026-12-03，让徽标上色）。
+   *
+   * ## 为什么必须实现这个方法
+   *
+   * 对话框模型选择器的徽标有**两条**渲染路径（`plugin-src/client/model-label.js`）：
+   *
+   * | 路径 | 触发条件 | 上色方式 | 现状 |
+   * |---|---|---|---|
+   * | **腿 1**（本插件有候选）| `promotionCandidates()` 返回非空 | `style: { color, borderColor }` 直接给 hex | **workbuddy 走这条，所以有颜色** |
+   * | **腿 2**（外来渠道）| 没有候选 | `data-tone` 靠宿主 CSS | **trae 走这条，所以是灰色** |
+   *
+   * `promotion.candidates` RPC 逐个问适配器要这个方法。**没有它 ⇒ 腿 2 ⇒ 灰**。
+   *
+   * ## 与 `rebuildPromotionIndex` 的差别
+   *
+   * - `promotionIndex`（`Map<modelId, promotion>`）**每个模型只放一条**（闲时折扣优先，
+   *   会员专属让位）—— 那是给 `toCatalogEntry` 用的（宿主徽标只有一个位置）。
+   * - **本方法**为每个模型返回**全部候选**（闲时 + 会员专属都列），
+   *   让 `ModelLabel` 的 `selectPromotionAt` **按此刻的窗口**自己挑：
+   *   闲时折扣只在窗口内出现，窗口外回落到常驻的会员专属。
+   *
+   * ⚠️ 这正是 workbuddy 的做法（`buddyPromotionCandidateRows` 把
+   *   `model.promos` **每条**都列出来，不按优先级裁剪）。
+   *
+   * ## 颜色来源
+   *
+   * `promotionChipColor(promotion)` 读 `promotion.badge.color`（hex）：
+   * - 闲时折扣 `BADGE_COLOR_DISCOUNT` = `#1E90FF`（蓝）
+   * - 会员专属 `BADGE_COLOR_TIER` = `#009273`（绿）
+   *
+   * ⇒ 腿 1 直接 `style: { color, borderColor }`，**不依赖宿主的 tone 配色**
+   *   （那套配色对 trae 一直没生效）。
+   */
+  promotionCandidates(): readonly { modelId: string; promotion: ModelPromotion }[] {
+    const rows: { modelId: string; promotion: ModelPromotion }[] = []
+    for (const model of this.remoteMeta.values()) {
+      /** ① 闲时折扣（`offPeakDiscount` 存在且折后 < 折前） */
+      if (model.offPeakDiscount !== undefined) {
+        const promotion = traePromotionCandidate(
+          model.offPeakDiscount,
+          model.id,
+          TRAE_PROMOTION_TIME_ZONE,
+        )
+        if (promotion !== undefined) rows.push({ modelId: model.id, promotion })
+      }
+      /** ② 会员专属（`identityList` 缺 `0`） */
+      const memberOnly = traeMemberOnlyCandidate(model.identityList, model.id, isTraeMemberOnly)
+      if (memberOnly !== undefined) rows.push({ modelId: model.id, promotion: memberOnly })
+    }
+    return rows
+  }
+
+  /**
    * 候选表里下一个会改变徽标的时刻（epoch 毫秒），没有则 undefined。
    *
    * 供全局活动边界播报器排程（src/index.ts 的 edgeSources）。闲时窗口是**墙钟**
