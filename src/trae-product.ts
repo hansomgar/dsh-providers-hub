@@ -41,6 +41,58 @@ export interface TraeFallbackModel {
   contextWindow: number
   /** 已知的上游内部/隐藏条目（远端不可用时也不该出现在目录里）。 */
   isHidden?: boolean
+  /**
+   * ★ **思考强度档位（静态兜底）**，2026-12-03 按上游真实返回值固化。
+   *
+   * ## 为什么需要它
+   *
+   * 档位本来**完全动态**（上游 `reasoning_effort_config` → `readReasoningEffortConfig`），
+   * 但 `reasoningFor()` 只查 `remoteMeta`：
+   *
+   * ```ts
+   * const config = this.remoteMeta.get(model)?.reasoningConfig
+   * if (config === undefined) return undefined   // ← 冷启动/离线时档位全没了
+   * ```
+   *
+   * ⇒ **冷缓存（首屏还没拉到目录）或离线**时，所有模型的思考强度选择器**消失**，
+   *   用户看到「这个模型不支持思考」。这与 `contextWindow` / `maxTokens` 走
+   *   兜底表是同一个缺口 —— 本字段就是补这一格。
+   *
+   * ## 数据来源（真机快照，2026-12-03）
+   *
+   * 拉 `batch_get_detail_param` 全量目录（609 条），取 `parseTraeBatchModelList`
+   * 的产物里带 `reasoningConfig` 的 **22 个模型**逐条落表。
+   *
+   * ⚠️ **`options` 的顺序 = 强度序（弱 → 强）**，与宿主 `reasoning.efforts` 的
+   *   展示约定一致。上游给的就是 `light → high → extra_high`，不要重排。
+   *
+   * ⚠️ **`supportThinking: false` 的模型也要落表**（`Doubao-Seed-Evolving` /
+   *   `mimo-v2.6-flash` / `mimo-v2.6-pro` / `minimax-m3` / `multimodal_image_kimi-k2.5`）：
+   *   它们的意思是「上游明确说不支持思考」，与「我们不知道」是**两件事** ——
+   *   落表后 `reasoningFor` 会正确返回 `undefined`（不画选择器），
+   *   而不落表也返回 `undefined`，两者在界面上同形但**语义不同**。
+   *   ⚠️ 这正是「不知道 ≠ 明确没有」那条纪律：将来上游改成支持思考时，
+   *      有表项才看得出「是我们没更新」还是「上游就没给」。
+   *
+   * ⚠️ **本表必然腐坏**（上游随时改档位）—— 它只在**远端不可用**时生效，
+   *   远端可用时逐字节以远端为准（见 `reasoningFor` 的三级查找）。
+   */
+  reasoning?: TraeFallbackReasoning
+}
+
+/**
+ * ★ 静态兜底表里的思考强度声明（2026-12-03 真机快照）。
+ *
+ * 形状与 `TraeReasoningConfig` **逐字同构**，但不复用那个类型是为了让
+ * 「兜底表的数据」与「上游解析的产物」在类型层面可分（后者带更多上游痕迹）。
+ */
+export interface TraeFallbackReasoning {
+  /** 档位 id 列表，**顺序 = 强度序（弱 → 强）**。 */
+  options: readonly string[]
+  /** 上游自己选的默认档。 */
+  defaultLevel?: string
+  /** 上游声明是否支持思考。`false` ⇒ 不画选择器。 */
+  supportThinking?: boolean
 }
 
 /**
@@ -226,38 +278,44 @@ export const TRAE_CONSOLE_HOST = 'https://www.trae.cn'
  * 顺序照抄 Go 端，不重排。远端可用时完全采信远端，本表只在远端整体失败时顶替。
  */
 const TRAE_FALLBACK_MODELS: readonly TraeFallbackModel[] = [
-  { id: 'DeepSeek-V4-Flash-Official', name: 'DeepSeek V4 Flash Official', contextWindow: 200_000 },
-  { id: 'Doubao-Seed-2.1-Pro', name: 'Doubao Seed 2.1 Pro', contextWindow: 200_000 },
-  { id: 'seed-code-pro-0430', name: 'Seed Code Pro 0430', contextWindow: 200_000 },
-  { id: 'Doubao-Seed-2.1-Turbo', name: 'Doubao Seed 2.1 Turbo', contextWindow: 200_000 },
-  { id: 'Doubao-Seed-2.0-Code', name: 'Doubao Seed 2.0 Code', contextWindow: 200_000 },
-  { id: 'browser_use_subagent', name: 'Browser Use Subagent', contextWindow: 200_000, isHidden: true },
-  { id: 'glm-5.2', name: 'GLM-5.2', contextWindow: 200_000 },
-  { id: 'glm-5-turbo', name: 'GLM-5 Turbo', contextWindow: 200_000 },
+  { id: 'code-review-judge', name: 'DeepSeek-V3.1-Terminus', contextWindow: 112_000 },
+  { id: 'deepseek-V3', name: 'DeepSeek-V3', contextWindow: 34_096 },
+  { id: 'deepseek-V3.1', name: 'DeepSeek-V3.1-Terminus', contextWindow: 136_192 },
+  { id: 'DeepSeek-V4-Flash', name: 'DeepSeek-V4-Flash', contextWindow: 200_000 },
+  { id: 'DeepSeek-V4-Pro', name: 'DeepSeek-V4-Pro', contextWindow: 200_000 },
+  { id: 'DeepSeek-V4-Pro-Official', name: 'DeepSeek-V4-Pro', contextWindow: 200_000, reasoning: { options: ['light', 'high', 'extra_high'], defaultLevel: 'high', supportThinking: true } },
+  { id: 'deepseek-v4.1-flash', name: 'DeepSeek-V4.1-Flash', contextWindow: 200_000, reasoning: { options: ['light', 'high', 'extra_high'], defaultLevel: 'high', supportThinking: true } },
+  { id: 'doubao-2.0-mini', name: 'doubao-2.0-mini', contextWindow: 34_096 },
+  { id: 'Doubao-Seed-2.0-Code', name: 'Doubao-Seed-2.0-Code', contextWindow: 184_000 },
+  { id: 'Doubao-Seed-2.1-Pro', name: 'Seed-2.1-Pro-0915', contextWindow: 256_000, reasoning: { options: ['light', 'high'], defaultLevel: 'high', supportThinking: true } },
+  { id: 'Doubao-Seed-2.1-Turbo', name: 'Seed-2.1-Turbo', contextWindow: 256_000, reasoning: { options: ['light', 'high'], defaultLevel: 'high', supportThinking: true } },
+  { id: 'Doubao-Seed-Code', name: 'Seed-Code', contextWindow: 256_000, reasoning: { options: ['light', 'high'], defaultLevel: 'high', supportThinking: true } },
+  { id: 'Doubao-Seed-Evolving', name: 'Seed-Evolving', contextWindow: 256_000, reasoning: { options: [], supportThinking: false } },
+  { id: 'glm-4.7', name: 'GLM-4.7', contextWindow: 116_000 },
   { id: 'glm-5', name: 'GLM-5', contextWindow: 200_000 },
-  { id: 'DeepSeek-V4-Pro', name: 'DeepSeek V4 Pro', contextWindow: 200_000 },
-  { id: 'DeepSeek-V4-Flash', name: 'DeepSeek V4 Flash', contextWindow: 200_000 },
-  { id: 'kimi-k3', name: 'Kimi K3', contextWindow: 200_000 },
-  { id: 'kimi-k2.7-code', name: 'Kimi K2.7 Code', contextWindow: 200_000 },
-  { id: 'kimi-k2.6', name: 'Kimi K2.6', contextWindow: 200_000 },
-  { id: 'minimax-m3', name: 'MiniMax M3', contextWindow: 200_000 },
-  { id: 'qwen-3.7-plus', name: 'Qwen 3.7 Plus', contextWindow: 200_000 },
-  { id: 'sagitta', name: 'Sagitta', contextWindow: 200_000 },
-  { id: 'aquila', name: 'Aquila', contextWindow: 200_000 },
-  { id: 'custom_model_gemini', name: 'Custom Gemini', contextWindow: 200_000 },
-  { id: 'custom_model_placeholder', name: 'Custom Placeholder', contextWindow: 200_000 },
-  { id: 'custom_model_1M_text', name: 'Custom 1M Text', contextWindow: 200_000 },
-  { id: 'custom_model_1M', name: 'Custom 1M', contextWindow: 200_000 },
-  { id: 'custom_model_kimi', name: 'Custom Kimi', contextWindow: 200_000 },
-  { id: 'custom_model_claude', name: 'Custom Claude', contextWindow: 200_000 },
-  { id: 'custom_model_gpt-5', name: 'Custom GPT-5', contextWindow: 200_000 },
-  { id: 'custom_model_no-fc', name: 'Custom No-FC', contextWindow: 200_000 },
-  { id: 'custom_model_deepseek_chat', name: 'Custom DeepSeek Chat', contextWindow: 200_000 },
-  { id: 'custom_model_deepseek_reasoner', name: 'Custom DeepSeek Reasoner', contextWindow: 200_000 },
-  { id: 'custom_model_deepseek_v4', name: 'Custom DeepSeek V4', contextWindow: 200_000 },
-  { id: 'explore_sub_agent_v13', name: 'Explore Sub Agent V13', contextWindow: 200_000, isHidden: true },
-  { id: 'explore_sub_agent_v2', name: 'Explore Sub Agent V2', contextWindow: 200_000, isHidden: true },
-  { id: 'summary', name: 'Summary', contextWindow: 200_000, isHidden: true },
+  { id: 'glm-5.1', name: 'GLM-5.1', contextWindow: 200_000 },
+  { id: 'glm-5.3', name: 'GLM-5.3', contextWindow: 200_000, reasoning: { options: ['light', 'high', 'extra_high'], defaultLevel: 'extra_high', supportThinking: true } },
+  { id: 'glm-5.3-flash', name: 'GLM-5.3-Flash', contextWindow: 200_000, reasoning: { options: ['light', 'high', 'extra_high'], defaultLevel: 'extra_high', supportThinking: true } },
+  { id: 'glm-5.3-flashx', name: 'GLM-5.3-FlashX', contextWindow: 200_000, reasoning: { options: ['light', 'high', 'extra_high'], defaultLevel: 'extra_high', supportThinking: true } },
+  { id: 'glm-5.4', name: 'GLM-5.4', contextWindow: 200_000, reasoning: { options: ['light', 'high', 'extra_high'], defaultLevel: 'extra_high', supportThinking: true } },
+  { id: 'glm-5v-turbo', name: 'GLM-5V-Turbo', contextWindow: 200_000 },
+  { id: 'kimi-k2.5', name: 'Kimi-K2.5', contextWindow: 200_000 },
+  { id: 'kimi-k2.6', name: 'Kimi-K2.6', contextWindow: 200_000 },
+  { id: 'kimi-k3', name: 'Kimi-K3', contextWindow: 200_000, reasoning: { options: ['light', 'high', 'extra_high'], defaultLevel: 'extra_high', supportThinking: true } },
+  { id: 'kimi-k3.1-pro', name: 'Kimi-K3.1-Pro', contextWindow: 200_000, reasoning: { options: ['light', 'high', 'extra_high'], defaultLevel: 'extra_high', supportThinking: true } },
+  { id: 'kimi-k3.1-pro-highspeed', name: 'Kimi-K3.1-Pro-Highspeed', contextWindow: 200_000, reasoning: { options: ['light', 'high', 'extra_high'], defaultLevel: 'extra_high', supportThinking: true } },
+  { id: 'mimo-v2.6-flash', name: 'MiMo-V2.6-Flash', contextWindow: 200_000, reasoning: { options: [], supportThinking: false } },
+  { id: 'mimo-v2.6-pro', name: 'MiMo-V2.6-Pro', contextWindow: 200_000, reasoning: { options: [], supportThinking: false } },
+  { id: 'minimax-m2.7', name: 'MiniMax-M2.7', contextWindow: 116_000 },
+  { id: 'minimax-m3', name: 'MiniMax-M3', contextWindow: 200_000, reasoning: { options: [], supportThinking: false } },
+  { id: 'minimax-m3.1-flash', name: 'MiniMax-M3.1-Flash', contextWindow: 200_000, reasoning: { options: ['light', 'high', 'extra_high'], defaultLevel: 'extra_high', supportThinking: true } },
+  { id: 'multimodal_image_kimi-k2.5', name: 'Kimi-K2.5', contextWindow: 200_000, reasoning: { options: [], supportThinking: false } },
+  { id: 'qwen-3.5', name: 'Qwen3.5-Plus', contextWindow: 200_000 },
+  { id: 'qwen-3.6-plus', name: 'Qwen3.6-Plus', contextWindow: 116_000 },
+  { id: 'qwen3.8-flash', name: 'Qwen3.8-Flash', contextWindow: 200_000, reasoning: { options: ['light', 'high', 'extra_high'], defaultLevel: 'high', supportThinking: true } },
+  { id: 'qwen3.8-max', name: 'Qwen3.8-Max', contextWindow: 200_000, reasoning: { options: ['light', 'high', 'extra_high'], defaultLevel: 'high', supportThinking: true } },
+  { id: 'qwen4-max', name: 'Qwen4-Max', contextWindow: 200_000, reasoning: { options: ['light', 'high', 'extra_high'], defaultLevel: 'high', supportThinking: true } },
+  { id: 'step-5-preview', name: 'Step-5', contextWindow: 200_000, reasoning: { options: ['light', 'high'], defaultLevel: 'high', supportThinking: true } },
 ]
 
 /**

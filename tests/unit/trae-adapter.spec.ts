@@ -523,9 +523,14 @@ describe('TRAE 适配器 · resolveModel', () => {
     expect(resolved.context).toEqual({ contextWindow: 1_000_000 })
   })
 
-  it('远端未声明时回退兜底表的 200000（实测值）', async () => {
+  it('★★ 远端未声明时回退兜底表的 200000（实测值）', async () => {
+    /**
+     * ⚠️ 本条原先用 `glm-5.2` —— 它已随 2026-12-03 的兜底表重建**移出**
+     * （上游现役目录里没有它）。改用表里现役的 `glm-5.4`（同样声明 200_000）。
+     * 测的仍是同一条腿：远端没给 `contextWindow` ⇒ 读兜底表。
+     */
     const { adapter } = makeAdapter()
-    const resolved = await adapter.resolveModel('trae', 'glm-5.2')
+    const resolved = await adapter.resolveModel('trae', 'glm-5.4')
     expect(resolved.context).toEqual({ contextWindow: 200_000 })
   })
 

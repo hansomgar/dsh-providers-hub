@@ -1168,27 +1168,46 @@ describe('★★★ 二轮审计的 8 个 🟡/⚪（行为级）', () => {
      * `loadCatalogEntries` 的 `if (slots.length === 0) return []` 那条。
      */
     let hasAccount = true
-    const ad = new QwenworkAdapter({
-      slots: async () => (hasAccount ? [{ id: 'x', accessToken: 'd' }] : []),
-      mintTicket: async () => ({
-        token: 't',
-        baseUrl: 'https://api1.example.fake',
-        expiresAtMs: Date.now() + 3_600_000,
-      }),
-    })
-    const before = ad.listAllModels().length
-    expect(before, '冷启动应回落到静态表').toBeGreaterThan(0)
-    // 先在有账号状态下读一次，把非空目录写进缓存
-    await ad.listModels('qwenworkintl')
-    expect(ad.listAllModels().length, '有账号时缓存应为非空').toBeGreaterThan(0)
-    // 模拟「账号被删光」⇒ 目录变成空
-    hasAccount = false
-    const listed = await ad.listModels('qwenworkintl')
-    expect(listed, '无账号时选择器应为空（目录门控）').toHaveLength(0)
-    expect(
-      ad.listAllModels().length,
-      '空目录覆盖了缓存 ⇒ 设置页拿不到任何模型、无法逐条打开',
-    ).toBe(before)
+    /**
+     * ⚠️⚠️ **必须桩掉 `fetch`**（2026-12-03 修）。
+     *
+     * 本用例的第 1182 / 1186 行会调 `ad.listModels(...)`，那**真的会发网络**
+     * （`mintTicket` 给了假 baseUrl，但没有 fetch 桩 ⇒ 走真实 `fetch`）
+     * ⇒ 在真实网络环境下**每次超时 5s 失败**（实测稳定复现）。
+     *
+     * 这与本文件 G-5 那条守的是同一件事（「单测不得真发网络」），
+     * 只是这条自己没做到。
+     */
+    const origFetch = globalThis.fetch
+    globalThis.fetch = (async () => new Response('{}', {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })) as typeof fetch
+    try {
+      const ad = new QwenworkAdapter({
+        slots: async () => (hasAccount ? [{ id: 'x', accessToken: 'd' }] : []),
+        mintTicket: async () => ({
+          token: 't',
+          baseUrl: 'https://api1.example.fake',
+          expiresAtMs: Date.now() + 3_600_000,
+        }),
+      })
+      const before = ad.listAllModels().length
+      expect(before, '冷启动应回落到静态表').toBeGreaterThan(0)
+      // 先在有账号状态下读一次，把非空目录写进缓存
+      await ad.listModels('qwenworkintl')
+      expect(ad.listAllModels().length, '有账号时缓存应为非空').toBeGreaterThan(0)
+      // 模拟「账号被删光」⇒ 目录变成空
+      hasAccount = false
+      const listed = await ad.listModels('qwenworkintl')
+      expect(listed, '无账号时选择器应为空（目录门控）').toHaveLength(0)
+      expect(
+        ad.listAllModels().length,
+        '空目录覆盖了缓存 ⇒ 设置页拿不到任何模型、无法逐条打开',
+      ).toBe(before)
+    } finally {
+      globalThis.fetch = origFetch
+    }
   })
 
   /**

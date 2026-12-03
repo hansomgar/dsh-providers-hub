@@ -1086,8 +1086,35 @@ export class TraeAdapter extends LlmAdapter {
    * `defaultEffort` 必须落在 `efforts` 内（DSH 会拿它直接发请求），远端数据
    * 不一致时退化为不声明默认值。
    */
+  /**
+   * 模型的思考强度档位：**远端 → 静态兜底表** 两级查找。
+   *
+   * ## ⚠️ 2026-12-03 新增静态兜底（用户要求）
+   *
+   * 改前**只查 `remoteMeta`** ⇒ 冷缓存（首屏还没拉到目录）或离线时，
+   * **所有模型的思考强度选择器都会消失**，用户会以为「这家不支持思考」。
+   * 这与 `contextWindow` / `maxTokens` 早已走兜底表是同一个缺口。
+   *
+   * ⇒ 现在两级：
+   * 1. **远端** `remoteMeta.get(model)?.reasoningConfig`（上游真实下发，权威）；
+   * 2. **静态** `fallbackIndex.get(model)?.reasoning`（真机快照，2026-12-03）。
+   *
+   * ⚠️ **远端优先是硬要求**：静态表必然腐坏（上游随时改档位），
+   *   只在远端不可用时才生效。远端给了 `reasoningConfig` 就**完全不看**静态表 ——
+   *   哪怕静态表有更多档位（那说明我们过时了，以远端为准）。
+   *
+   * ⚠️ **用于回落的判据是「远端有没有 `reasoningConfig`」，不是「远端 options 空不空」**：
+   *   上游对 `Doubao-Seed-Evolving` 下发 `{options: [], supportThinking: false}` ——
+   *   那是**明确说不支持**，若拿「options 为空」当回落条件，就会掉进静态表
+   *   把它重新画成可配置（除非静态表也声明 false，而那正是本表的用途之一）。
+   *
+   * ⚠️ **`supportThinking === false` 与「查不到」都返回 `undefined`**，
+   *   两者都表现为「不画选择器」，但语义不同（前者是上游明确说不支持，
+   *   后者是我们不知道）。静态表把前者也落表，正是为了让这条区分**可诊断**。
+   */
   private reasoningFor(model: string): LlmResolvedModelInfo['reasoning'] {
-    const config = this.remoteMeta.get(model)?.reasoningConfig
+    const remote = this.remoteMeta.get(model)?.reasoningConfig
+    const config: TraeReasoningConfig | undefined = remote ?? this.fallbackIndex.get(model)?.reasoning
     if (config === undefined) return undefined
     if (config.supportThinking === false) return undefined
     if (config.options.length === 0) return undefined
@@ -1101,7 +1128,7 @@ export class TraeAdapter extends LlmAdapter {
     // 实测 6 个模型里 4 个上游给的就是次高档 `high`，而 `glm-5.3` / `kimi-k3`
     // 上游自己选的是 `extra_high` —— 机械取「次高档」会把后两者无谓降档，
     // 故以**上游的判断**为准，而不是自己定一条规则。
-    const fallback = strongestTraeEffort(config.options)
+    const fallback = strongestTraeEffort([...config.options])
     const chosen = defaultTraeEffort(config, fallback)
     return {
       efforts,

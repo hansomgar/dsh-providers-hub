@@ -172,6 +172,26 @@ export interface QwenworkAdapterOptions {
     slot: QwenworkSlot,
     signal?: AbortSignal,
   ) => Promise<QwenworkMaasTicket>
+  /**
+   * ★★★ **`fetch` 注入点**（2026-12-03 修 —— 真实的可测试性缺陷）。
+   *
+   * ## 改前的问题
+   *
+   * 适配器内部两处（目录 `loadRemoteModels` 与推理）都直接调**全局 `fetch`**，
+   * 而 `QwenworkAdapterOptions` **根本没有 `fetchImpl` 字段** ⇒
+   * 单测里 `new QwenworkAdapter({ fetchImpl: ... })` 传进去的值**被静默丢弃**
+   * （TS 结构类型对多余属性在非字面量场景不报错），于是：
+   *
+   * - `qwenwork-lock-wiring.spec.ts` 的 G-4 用例**真的打外网**
+   *   （`https://qwenwork.ai/api/chat-modes`）⇒ 每次超时 5s 失败；
+   * - `model-catalog-parity.spec.ts` 的 `qwenworkintl` 那一格同理。
+   *
+   * ⚠️ 这正是本文件 G-5 那条守卫**守着**的形态（「单测不得真发网络」），
+   *   只是当时只守了那个 spec 文件、没修实现侧的注入点。
+   *
+   * ⚠️ 与 `mintTicket` 的注入理由完全相同（见上）。
+   */
+  readonly fetchImpl?: typeof fetch
   /** 读图片附件为 data URL（缺省时不支持图片）。 */
   readonly readImage?: (ref: unknown) => Promise<{ mediaType: string; data: Uint8Array } | undefined>
   /** 账号池（黑名单 / 关闭意图的唯一实现来源，**必须传真池**）。 */
@@ -495,7 +515,12 @@ export class QwenworkAdapter extends LlmAdapter {
 
     const task = (async (): Promise<readonly QwenworkFallbackModel[]> => {
       try {
-        const response = await fetch(`${this.product.webBase}${this.product.chatModesPath}`, {
+        /**
+         * ⚠️ **必须走 `this.options.fetchImpl`**（2026-12-03 修）。
+         * 改前这里是裸的全局 `fetch` ⇒ 注入的桩被静默忽略 ⇒ 单测真打外网。
+         */
+        const doFetch = this.options.fetchImpl ?? fetch
+        const response = await doFetch(`${this.product.webBase}${this.product.chatModesPath}`, {
           headers: qwenworkHeaders(slot.accessToken, 'application/json'),
           signal: AbortSignal.timeout(REMOTE_CATALOG_TIMEOUT_MS),
         })
@@ -1152,7 +1177,12 @@ export class QwenworkAdapter extends LlmAdapter {
     })
 
     const url = `${ticket.baseUrl.replace(/\/+$/, '')}/v1/chat/completions`
-    const response = await fetch(url, {
+    /**
+     * ⚠️ **推理腿同样走注入点**（2026-12-03）：理由与目录腿相同 ——
+     * 裸全局 `fetch` 让「单测不发网络」这条约定形同虚设。
+     */
+    const doFetch = this.options.fetchImpl ?? fetch
+    const response = await doFetch(url, {
       method: 'POST',
       // ⚠️ 这里用 **MaaS token**，不是登录 token —— 两者不可混用。
       headers: qwenworkHeaders(ticket.token, 'text/event-stream'),

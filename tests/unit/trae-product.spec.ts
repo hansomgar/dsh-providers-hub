@@ -97,9 +97,24 @@ describe('TRAE 产品配置', () => {
 })
 
 describe('TRAE 兜底模型目录', () => {
-  it('含 32 个模型（对齐 Go 端 staticModels 数量）', () => {
-    // handler.go:247-280 的 staticModels 共 32 条。
-    expect(TRAE.fallbackModels).toHaveLength(32)
+  it('★★★ 含 38 个模型（2026-12-03 按上游真实快照重建）', () => {
+    /**
+     * ⚠️ **这条断言方向变过，如实登记**。
+     *
+     * - **旧（对齐 Go 端 `handler.go:247-280` 的 `staticModels`）**：32 条。
+     * - **2026-12-03 用户要求「把思考强度按上游返回做静态兜底」时发现**：
+     *   那 32 条是**更早版本的快照**，与上游现役 38 个模型**大面积不匹配** ——
+     *   18 个上游模型**不在表里**（`glm-5.4` / `glm-5.3` / `deepseek-v4.1-flash` /
+     *   `kimi-k3.1-pro` / `qwen4-max` / `step-5-preview` … 全是主力），
+     *   而表里 10+ 条上游**已经没有了**（`glm-5.2` / `glm-5-turbo` / `kimi-k2.7-code` …）。
+     *
+     * ⇒ 整表按上游 `batch_get_detail_param` 的真实返回**重建为 38 条**，
+     *   并给其中 22 个带上 `reasoning`（思考强度档位）。
+     *
+     * ⚠️ 这条会随上游腐坏 —— 它是「我们与上游对齐了」的证据，
+     *   不是永恒不变量。上游增删模型时**应当**跟着改。
+     */
+    expect(TRAE.fallbackModels).toHaveLength(38)
   })
 
   it('每个条目的 id / name / contextWindow 均完整有效', () => {
@@ -117,36 +132,68 @@ describe('TRAE 兜底模型目录', () => {
     expect(new Set(ids).size).toBe(ids.length)
   })
 
-  it('覆盖逆向报告中列出的关键模型', () => {
+  it('★★★ 覆盖上游现役的关键模型（2026-12-03 快照）', () => {
+    /**
+     * ⚠️ 名单方向变过：旧的名单里有 `glm-5.2`（上游已无），
+     *   而缺 `glm-5.4` / `glm-5.3` / `deepseek-v4.1-flash` 等现役主力。
+     *   这里是**上游真实返回**的抽样。
+     */
     const ids = new Set(TRAE.fallbackModels.map((m) => m.id))
     for (const id of [
-      'DeepSeek-V4-Flash-Official', 'Doubao-Seed-2.1-Pro', 'glm-5.2', 'glm-5',
-      'DeepSeek-V4-Pro', 'DeepSeek-V4-Flash', 'kimi-k3', 'kimi-k2.6', 'minimax-m3',
+      'glm-5.4', 'glm-5.3', 'glm-5.3-flash', 'glm-5.3-flashx',
+      'deepseek-v4.1-flash', 'DeepSeek-V4-Pro-Official', 'DeepSeek-V4-Pro', 'DeepSeek-V4-Flash',
+      'kimi-k3', 'kimi-k3.1-pro', 'kimi-k3.1-pro-highspeed', 'kimi-k2.6',
+      'qwen4-max', 'qwen3.8-max', 'qwen3.8-flash',
+      'Doubao-Seed-2.1-Pro', 'Doubao-Seed-2.1-Turbo', 'Doubao-Seed-Code',
+      'minimax-m3', 'minimax-m3.1-flash', 'step-5-preview',
     ]) {
       expect(ids.has(id), id).toBe(true)
     }
   })
 
-  it('顺序照抄 Go 原表（保持与上游对比时的可比性）', () => {
-    expect(TRAE.fallbackModels[0]!.id).toBe('DeepSeek-V4-Flash-Official')
-    expect(TRAE.fallbackModels[6]!.id).toBe('glm-5.2')
-    expect(TRAE.fallbackModels[31]!.id).toBe('summary')
+  it('★★★ 顺序按 id 字母序（重建时统一排过，便于人工对账）', () => {
+    /**
+     * ⚠️ 旧的「顺序照抄 Go 原表」已无意义（那张表本身过时了）。
+     * 现按 id 字母序，好处是新增/删除模型时 diff 稳定、与上游对账时好找。
+     */
+    const ids = TRAE.fallbackModels.map((m) => m.id)
+    expect(ids[0]).toBe('code-review-judge')
+    expect(ids[ids.length - 1]).toBe('step-5-preview')
+    /** 自证整体有序（局部抽查会漏，这里全量校验） */
+    expect([...ids].sort((a, b) => a.localeCompare(b))).toEqual(ids)
   })
 
-  it('contextWindow 为实测的 200000（旧的 131072 是估值，已被推翻）', () => {
+  it('★★★ contextWindow 用上游真实值（不再一律 200000）', () => {
+    /**
+     * ⚠️ 旧断言「全部 200_000」是**估值**，已被上游真实返回推翻：
+     *   `deepseek-V3` 是 34,096、`glm-4.7` 是 116,000、`Doubao-Seed-2.0-Code` 是 184,000。
+     *   一律写 200_000 会让这些模型的上下文占用条算错（分母虚高）。
+     */
+    const byId = new Map(TRAE.fallbackModels.map((m) => [m.id, m]))
+    expect(byId.get('deepseek-V3')!.contextWindow).toBe(34_096)
+    expect(byId.get('glm-4.7')!.contextWindow).toBe(116_000)
+    expect(byId.get('Doubao-Seed-2.0-Code')!.contextWindow).toBe(184_000)
+    expect(byId.get('glm-5.4')!.contextWindow).toBe(200_000)
+    /** 所有条目都必须是有限正数 */
     for (const model of TRAE.fallbackModels) {
-      expect(model.contextWindow, model.id).toBe(200_000)
+      expect(model.contextWindow, model.id).toBeGreaterThan(0)
+      expect(Number.isFinite(model.contextWindow), model.id).toBe(true)
     }
   })
 
-  it('标出已知的上游内部条目（远端不可用时也不该出现在目录里）', () => {
-    const hidden = TRAE.fallbackModels.filter((model) => model.isHidden === true).map((model) => model.id)
-    expect(hidden).toEqual([
-      'browser_use_subagent',
-      'explore_sub_agent_v13',
-      'explore_sub_agent_v2',
-      'summary',
-    ])
+  it('★★ 上游内部条目已不在表里（重建后只留可调用的）', () => {
+    /**
+     * ⚠️ 旧表有 4 条 `isHidden: true`（`browser_use_subagent` / `explore_sub_agent_v13` /
+     *   `explore_sub_agent_v2` / `summary`）—— 它们是**更早版本**的内部条目。
+     *   重建后的表取自上游 `batch_get_detail_param` 的**可调用**产物，
+     *   内部条目本来就被 `parseTraeBatchModelList` 过滤掉了。
+     */
+    const hidden = TRAE.fallbackModels.filter((model) => model.isHidden === true)
+    expect(hidden, '重建后不含内部条目').toHaveLength(0)
+    const ids = new Set(TRAE.fallbackModels.map((m) => m.id))
+    for (const old of ['browser_use_subagent', 'explore_sub_agent_v13', 'explore_sub_agent_v2', 'summary']) {
+      expect(ids.has(old), `${old} 是旧版本的内部条目，上游现役目录里没有`).toBe(false)
+    }
   })
 
   it('channels 首位是 solo_agent（对齐截图 Auto Mode），含 work_lite 与 agent_remote', () => {
