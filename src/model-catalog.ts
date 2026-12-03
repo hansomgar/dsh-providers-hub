@@ -133,6 +133,40 @@ export interface CatalogEntry {
   readonly badge?: ModelPromotionBadgeValue
 }
 
+/**
+ * ★ **`listAllModels()` 的条目形状**（2026-12-03 新增，为修「设置页看不到徽标」）。
+ *
+ * ## 为什么单独定义，而不是继续用内联字面量
+ *
+ * 改前两处（接口声明 L566 与实现 L1007）都是内联的
+ * `readonly { id: string; name: string; isFree?: boolean }[]` ——
+ * **这个窄类型正是 `badge` 被丢弃的成因**：`CatalogEntry` 有 `badge`，
+ * 但映射时按这个窄类型只挑了 3 个字段，编译器不会报错（多出的字段被忽略）。
+ *
+ * ⇒ 抽成一个具名类型，让「有哪些字段」只有一处定义，
+ *   将来再加字段不可能只改一处（本仓「一份语义两处实现必然漂移」）。
+ *
+ * ## 与 `CatalogEntry` 的差别
+ *
+ * - **不含** `bareName` / `contextWindow` / `maxTokens` / `reasoning` / `inputModalities`：
+ *   设置页只画「名字 + 开关 + 徽标」，用不到这些；
+ * - **含** `badge`：就是本次修的那一格。
+ *
+ * ⚠️ 缺失一律**不落键**（`id` / `name` 除外，它们必填）。
+ */
+export interface ModelCatalogSyncEntry {
+  readonly id: string
+  readonly name: string
+  readonly isFree?: boolean
+  /**
+   * 活动/限制徽标（`闲时 5 折` / `会员专属` 等）。
+   *
+   * ⚠️ **缺失 = 此刻没有徽标**，不是「没有活动」—— 例如 TRAE 的闲时折扣
+   * 在窗口外也是缺失（见 `promotionBadgeFor` 的三态语义）。
+   */
+  readonly badge?: ModelPromotionBadgeValue
+}
+
 export interface ModelCatalogDeps {
   readonly accountPool?: AccountPool
 }
@@ -563,7 +597,7 @@ export interface ModelCatalog {
     signal?: AbortSignal,
   ): Promise<LlmResolvedModelInfo>
   /** 「显示列表」要的全量目录（**不套黑名单**）。 */
-  listAllModels(): readonly { id: string; name: string; isFree?: boolean }[]
+  listAllModels(): readonly ModelCatalogSyncEntry[]
   /**
    * ★ **强制重拉远端目录**（后台 20 分钟刷新器与「用户改设置」共用）。
    *
@@ -1004,12 +1038,43 @@ function createModelCatalogInner(
      * **不套黑名单** —— 设置页要能看到已关闭模型的倍率（用户报障：
      * 「关闭的就没有显示倍率」）。
      */
-    listAllModels(): readonly { id: string; name: string; isFree?: boolean }[] {
+    listAllModels(): readonly ModelCatalogSyncEntry[] {
       const source = cached ?? config.syncCatalog()
       return source.map((entry) => ({
         id: entry.id,
         name: entry.name,
         ...(entry.isFree === undefined ? {} : { isFree: entry.isFree }),
+        /**
+         * ★★★ **徽标必须透传**（2026-12-03 修的真实缺陷）。
+         *
+         * ## 改前的症状
+         *
+         * 设置页（`model.list` → `listAllModels()`）**一条徽标都看不到**，
+         * 而对话框模型选择器（`listModels()`）却正常显示。
+         *
+         * ## 根因：这一层 `.map()` 把它丢了
+         *
+         * 适配器在 `toCatalogEntry()` 里**已经算好** `badge`
+         * （如 `trae-adapter.ts` 的徽标求值、`buddy.ts` 的 `buddyModelBadge`），
+         * 而这里只挑了 `id` / `name` / `isFree` 三个字段 ⇒ **`badge` 被静默丢弃**。
+         *
+         * 真机实测（2026-12-03，trae）：
+         * ```
+         * listModels()    → 38 条，带 badge 5 条  ✅
+         * listAllModels() → 38 条，带 badge 0 条  ❌
+         * ```
+         *
+         * ⚠️ **这是「两个同源方法给出不同字段」的典型形态**：它们本该同源
+         * （`listAllModels` 只是「不套黑名单」的版本），却因为这一层手写映射
+         * 而分叉。本仓 `Issue IKJW33` 记录过同一类问题。
+         *
+         * ## 语义：**缺失不落键**（三态）
+         *
+         * 与 `description` / `isFree` 同一纪律：没有徽标时**整个键不写**，
+         * 绝不写 `badge: undefined` —— 那会让 `JSON.stringify` 丢键，
+         * 且与「明确没有」同形。
+         */
+        ...(entry.badge === undefined ? {} : { badge: entry.badge }),
       }))
     },
   }
