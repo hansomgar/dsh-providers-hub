@@ -133,17 +133,69 @@ describe('★★★ deepseek-v4.1-flash-1017 的档位必须与正牌一致', ()
     expect(efforts, '★★ defaultEffort 必须在 declared efforts 里').toContain(def)
   })
 
-  it('★★ 1017 不得声明 multimodal（没做过图片实测）', () => {
+  it('★★★ 1017 必须声明 multimodal（2026-12-03 实测支持）', () => {
     const entry = OFFICEACE_MODELS.find((m) => m.id === 'deepseek-v4.1-flash-1017')
     /**
-     * ⚠️ 正牌声明了 `multimodal: true`（实测能收图），但 `-1017`
-     *   **我没有做过图片实测** ⇒ 不复制该能力。
-     *   声明错会让图片在入库阶段被静默替换/拒绝，症状极难诊断。
+     * ⚠️ 这条断言**方向变过**（如实登记）：
+     *
+     * - 2026-12-03 上午：1017 刚进表时**没有**做过图片实测 ⇒ 断言「不得声明
+     *   multimodal」（未测就不复制正牌的能力）。
+     * - 2026-12-03 稍晚：用户要求「不清楚的默认写成支持」⇒ 我先实测，
+     *   1017 **返回 200 且正确答出「红色」**（探针已用正牌自证有效）
+     *   ⇒ 断言翻转为「**必须**声明」。
+     *
+     * ⇄ 翻转依据是**新增实测**，不是「用户说了算」—— 实测不支持的
+     *   `openpangu-2.1-pro` 至今仍未声明（见下一条用例）。
      */
     expect(
-      Object.hasOwn(entry as object, 'multimodal'),
-      '★★ 1017 未实测图片能力 ⇒ 不得声明 multimodal',
-    ).toBe(false)
+      (entry as { multimodal?: boolean }).multimodal,
+      '★★★ 1017 实测能识图 ⇒ 必须声明 multimodal（否则图片在入库阶段就被拒）',
+    ).toBe(true)
+  })
+
+  it('★★★ 实测支持图片的模型必须声明 multimodal', () => {
+    /**
+     * 2026-12-03 全量复测结果（探针用正牌自证有效：答「红色」、
+     * `prompt_tokens` 从 223 起跳说明图片真的编进去了）。
+     *
+     * ⚠️ `glm-5.3-flash` 是**同族里的例外**：`glm-5.3` / `5.2` / `5.1` 全 400，
+     *   只有 flash 支持。**不要因为「同族」就整组套用**。
+     */
+    const mustDeclare = [
+      'deepseek-v4.1-flash', // 2026-10-13 实测（正牌，探针基准）
+      'deepseek-v4.1-flash-1017', // 2026-12-03 实测
+      'glm-5.3-flash', // 2026-12-03 实测（同族唯一支持）
+      'kimi-k3', // 2026-12-03 实测
+      'kimi-k2.6', // 2026-10-13 实测
+    ]
+    for (const id of mustDeclare) {
+      const entry = OFFICEACE_MODELS.find((m) => m.id === id)
+      expect(entry, `${id} 必须在静态表里`).toBeDefined()
+      expect(
+        (entry as { multimodal?: boolean }).multimodal,
+        `★★★ ${id} 实测能识图 ⇒ 必须声明 multimodal（否则图片在入库阶段被拒）`,
+      ).toBe(true)
+    }
+  })
+
+  it('★★★ 实测不支持图片的模型仍然不得声明 multimodal', () => {
+    /**
+     * ⚠️⚠️ 这是与上一条**成对**的守卫：用户要求「不清楚的默认支持」，
+     *   但「实测明确不支持」不能跟着写支持 —— 那会让用户一发图就上游 400、
+     *   一轮对话报废（`officeace-product.ts` 的 multimodal 节红线）。
+     *
+     * `openpangu-2.1-pro` 实测**两种 part 形态都 400**：
+     * `content[1] has invalid field(s): text, type`
+     */
+    const mustNot = ['openpangu-2.1-pro', 'glm-5.3', 'glm-5.2', 'glm-5.1', 'qwen3-30b-a3b', 'deepseek-v4-flash']
+    for (const id of mustNot) {
+      const entry = OFFICEACE_MODELS.find((m) => m.id === id)
+      if (entry === undefined) continue
+      expect(
+        (entry as { multimodal?: boolean }).multimodal,
+        `★★★ ${id} 实测不支持图片 ⇒ 不得声明（否则含图请求必然 400）`,
+      ).not.toBe(true)
+    }
   })
 
   it('★★ 1017 的窗口用上游实测值 1000000', () => {

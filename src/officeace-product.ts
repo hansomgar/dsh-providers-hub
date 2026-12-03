@@ -70,23 +70,40 @@ export const OFFICEACE: OfficeAceProduct = {
  * ⚠️ 网关 `/v2/models` 返回的是平台目录，**不保证该账号已订阅**——但预置账号
  * 实测全目录可用（2026-10-12 仅测 glm-5.2，其余按目录暴露）。
  *
- * ## `multimodal`（2026-10-13 实测）
+ * ## `multimodal`（2026-10-13 首测，**2026-12-03 全量复测**）
  *
- * `/v2/models` **不返回任何能力元数据**（只有 id），故逐个用 1×1 红色 PNG 以
- * 标准 OpenAI `image_url` parts 实测（`probe-image.js` / `probe-image2.js`）：
+ * `/v2/models` **不返回任何能力元数据**（只有 id），故逐个用 PNG 以
+ * 标准 OpenAI `image_url` parts 实测（`probe-image.js` / `probe-image2.js`）。
+ *
+ * ### 2026-12-03 复测（用户要求「不清楚的默认写成支持」时做的）
+ *
+ * ⚠️ 先自证探针有效：正牌 `deepseek-v4.1-flash` 回「红色」、`prompt_tokens`
+ * 从 223 起跳（图片确实编进去了）⇒ 下面的否定结论不是探针坏了。
  *
  * | 模型 | 图片输入 | 证据 |
  * |---|---|---|
- * | `deepseek-v4.1-flash` | ✅ | HTTP 200，正常描述图片内容 |
- * | `kimi-k2.6` | ✅ | HTTP 200，正常描述图片内容 |
- * | `deepseek-v4-flash` | ❌ | 400 ModelArts.81001 参数校验失败 |
- * | `glm-5.3` / `5.2` / `5.1` | ❌ | 400 ModelArts.81001（content[1] 字段不认） |
- * | `qwen3-32b` / `30b-a3b` | ❌ | 400 「is not a multimodal model」（服务端明说） |
+ * | `deepseek-v4.1-flash` | ✅ | 200，答「红色」 |
+ * | `kimi-k2.6` | ✅ | 200（2026-10-13）|
+ * | **`glm-5.3-flash`** | ✅ | **2026-12-03 新增实测**：200，答「红色」 |
+ * | **`deepseek-v4.1-flash-1017`** | ✅ | **2026-12-03 新增实测**：200，答「红色」 |
+ * | **`kimi-k3`** | ✅ | **2026-12-03 新增实测**：200，答「红色」 |
+ * | `deepseek-v4-flash` | ❌ | 400 `ModelArts.81009` / `81001` |
+ * | `glm-5.3` / `5.2` / `5.1` | ❌ | 400 `ModelArts.81001`（`content[1]` 字段不认）|
+ * | `qwen3-32b` / `30b-a3b` | ❌ | 400「is not a multimodal model」（服务端明说）|
+ * | **`openpangu-2.1-pro`** | ❌ | **2026-12-03 实测**：400 `81001`
+ *   `content[1] has invalid field(s): text, type`。**`image_url` 与 `image`
+ *   两种 part 形态都试过，全 400** ⇒ 确定不支持，不是形态没猜对 |
  *
  * ⚠️ 此表是 **DSH 图片准入闸门**的依据（`listModels` 的 `inputModalities`）：
  * 不声明 `image` 时附件在入库阶段就被拒。漏报只是少个功能；**误报**会让
  * 用户选了不支持图片的模型却收到含图请求 —— 上游 400，一轮对话报废。
- * 故只登记**实测通过**的，未测的宁可漏报。
+ *
+ * ⚠️⚠️ **2026-12-03 用户要求「不清楚的默认写成支持」，但这一步之后
+ * 已经没有「不清楚」的了**（全量复测完毕）：原先「不清楚」的 4 个里
+ * 3 个实测支持（已补声明）、1 个（`openpangu-2.1-pro`）实测两种形态都 400。
+ * ⇒ 已支持的全登记，**实测不支持的仍然不登记** —— 那条红线的理由没有变。
+ *   若将来出现真正「没法测」的模型（如新上线但无凭据可调），按用户意图
+ *   应先测；测不了才按「默认支持」处理，并在注释里标明「未测」而不是「实测支持」。
  *
  * ## ⚠️⚠️ `contextWindow`：初版全是**估值**，2026-10-15 真机取证后逐项改正
  *
@@ -239,7 +256,14 @@ const DEEPSEEK_V41_FLASH_EFFORTS = ['none', 'low', 'medium', 'high', 'xhigh', 'm
  */
 export const OFFICEACE_MODELS = [
   { id: 'glm-5.3', name: 'GLM-5.3', contextWindow: 1_048_576, maxTokens: 131_072 },
-  { id: 'glm-5.3-flash', name: 'GLM-5.3-Flash', maxTokens: 131_072 },
+  /**
+   * ★ **2026-12-03 起声明 `multimodal`**（用户要求「不清楚的默认写成支持」时实测）。
+   *
+   * ⚠️ 注意它和同门 `glm-5.3` / `5.2` / `5.1` **不同**：那三个实测 400
+   *   （`content[1]` 字段不认），而 `glm-5.3-flash` 实测 **200 且正确答出「红色」**
+   *   ⇒ 这一族里只有 flash 支持图片。**不要因为「同族」就整组套用**。
+   */
+  { id: 'glm-5.3-flash', name: 'GLM-5.3-Flash', maxTokens: 131_072, multimodal: true },
   { id: 'glm-5.2', name: 'GLM-5.2', contextWindow: 1_044_480, maxTokens: 131_072 },
   { id: 'glm-5.1', name: 'GLM-5.1', contextWindow: 196_608, maxTokens: 131_072 },
   {
@@ -285,18 +309,25 @@ export const OFFICEACE_MODELS = [
      * - `contextWindow` 用上游实测值 **`1000000`**（`/v2/models` 的 `context_length`）。
      *   ⚠️ 与正牌的 `1_048_576`（1 MiB）**不同** —— 那是本表既有条目的人工校准值，
      *   这里是上游原始值。两者都不编造，各自有据。
-     * - ⚠️ **不声明 `multimodal`**：正牌声明了（实测能收图），但 `-1017`
-     *   **我没有做过图片实测** ⇒ 不复制该能力（声明错会让图片静默被拒或 400）。
+     * - ★ **2026-12-03 起声明 `multimodal`**：实测 200 且正确答出「红色」
+     *   （与正牌同法取证，探针已自证有效）。原先这里写「我没做过图片实测
+     *   ⇒ 不复制该能力」，现在测了，结论是**支持**。
      */
     id: 'deepseek-v4.1-flash-1017',
     name: 'DeepSeek-V4.1-Flash-1017',
     contextWindow: 1_000_000,
     maxTokens: 393_216,
+    multimodal: true,
     efforts: DEEPSEEK_V41_FLASH_EFFORTS,
     defaultEffort: 'high',
   },
   { id: 'deepseek-v4-flash', name: 'DeepSeek-V4-Flash', contextWindow: 1_044_480, maxTokens: 393_216 },
-  { id: 'kimi-k3', name: 'Kimi-K3', maxTokens: 131_072 },
+  /**
+   * ★ **2026-12-03 起声明 `multimodal`**：实测 200 且正确答出「红色」。
+   * ⚠️ 同门的 `kimi-k2.6` **早就声明了**（2026-10-13 实测），这里是把
+   *   `kimi-k3` 这个新一代补上 —— 两者都实测支持。
+   */
+  { id: 'kimi-k3', name: 'Kimi-K3', maxTokens: 131_072, multimodal: true },
   { id: 'kimi-k2.6', name: 'Kimi-K2.6', contextWindow: 262_144, maxTokens: 131_072, multimodal: true },
   {
     /** ★ 盘古 2.1-pro：实测 200，上游 `context_length` 给 `524288`。 */
