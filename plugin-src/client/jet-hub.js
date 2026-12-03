@@ -3103,8 +3103,8 @@ function ModelToggle({ provider, model, busy, onToggle, onRestore }) {
         const tone = typeof badge.tone === 'string' ? badge.tone : 'neutral';
         const color = typeof badge.color === 'string' ? badge.color : undefined;
         return [React.createElement('span', {
-          key: 'badge',
-          className: 'dim-jh-modelBadge',
+          key: 'promoBadge',
+          className: 'dim-jh-modelPromoBadge',
           'data-tone': tone,
           /** 上游给了颜色就照用（与宿主 `LlmModelBadge.color` 同语义）。 */
           ...(color === undefined ? {} : { style: { color } }),

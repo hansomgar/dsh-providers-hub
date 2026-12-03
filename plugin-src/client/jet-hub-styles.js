@@ -1120,7 +1120,7 @@ const STYLES = `
  *   success = 折扣/免费（好事）、warning = 会员专属/限制、
  *   info = 中性告知、neutral（缺省）= 兜底，未知 tone 一律落这里。
  */
-.dim-jh-modelBadge {
+.dim-jh-modelPromoBadge {
   flex: none;
   padding: 1px 6px;
   border-radius: 5px;
@@ -1130,15 +1130,15 @@ const STYLES = `
   color: var(--dsw-alias-label-tertiary, #8f959e);
   background: color-mix(in srgb, var(--dsw-alias-label-tertiary, #8f959e) 14%, transparent);
 }
-.dim-jh-modelBadge[data-tone="success"] {
+.dim-jh-modelPromoBadge[data-tone="success"] {
   color: #00a870;
   background: color-mix(in srgb, #00a870 14%, transparent);
 }
-.dim-jh-modelBadge[data-tone="warning"] {
+.dim-jh-modelPromoBadge[data-tone="warning"] {
   color: #fa8c16;
   background: color-mix(in srgb, #fa8c16 14%, transparent);
 }
-.dim-jh-modelBadge[data-tone="info"] {
+.dim-jh-modelPromoBadge[data-tone="info"] {
   color: #2f7cf6;
   background: color-mix(in srgb, #2f7cf6 14%, transparent);
 }

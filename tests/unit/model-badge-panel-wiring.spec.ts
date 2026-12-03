@@ -75,8 +75,8 @@ describe('★★★ 服务端：model.list 必须透传 badge', () => {
 })
 
 describe('★★★ 客户端：设置页必须渲染徽标', () => {
-  it('★★★ 模型行必须渲染 .dim-jh-modelBadge', () => {
-    expect(CLIENT, '★★★ 不渲染 ⇒ 用户看不到（正是本次报障）').toContain("className: 'dim-jh-modelBadge'")
+  it('★★★ 模型行必须渲染 .dim-jh-modelPromoBadge', () => {
+    expect(CLIENT, '★★★ 不渲染 ⇒ 用户看不到（正是本次报障）').toContain("className: 'dim-jh-modelPromoBadge'")
   })
 
   it('★★★ 文案两种形状都要认（string 与 { en, zh }）', () => {
@@ -102,7 +102,7 @@ describe('★★★ 客户端：设置页必须渲染徽标', () => {
   })
 
   it('★★ 徽标放在 id **之前**（避免被 ellipsis 裁掉）', () => {
-    const badgeAt = CLIENT.indexOf("className: 'dim-jh-modelBadge'")
+    const badgeAt = CLIENT.indexOf("className: 'dim-jh-modelPromoBadge'")
     const idAt = CLIENT.indexOf("className: 'dim-jh-modelId'", badgeAt - 2000)
     expect(badgeAt, '徽标必须在文件里').toBeGreaterThan(0)
     expect(idAt, '模型 id 也必须找到').toBeGreaterThan(0)
@@ -113,10 +113,57 @@ describe('★★★ 客户端：设置页必须渲染徽标', () => {
   })
 
   it('★★ tone 四种都要有对应样式（含兜底 neutral）', () => {
-    expect(STYLES, '★ 基础样式缺失').toContain('.dim-jh-modelBadge {')
+    expect(STYLES, '★ 基础样式缺失').toContain('.dim-jh-modelPromoBadge {')
     for (const tone of ['success', 'warning', 'info']) {
-      expect(STYLES, `★ tone=${tone} 需要专属配色`).toContain(`.dim-jh-modelBadge[data-tone="${tone}"]`)
+      expect(STYLES, `★ tone=${tone} 需要专属配色`).toContain(`.dim-jh-modelPromoBadge[data-tone="${tone}"]`)
     }
+  })
+
+  it('★★★ 类名必须与既有 `dim-jh-modelBadge` **区分开**（本轮真踩的坑）', () => {
+    /**
+     * ⚠️⚠️ **2026-12-03 实际踩到的坑，必须留守卫**。
+     *
+     * 我第一版把新徽标也叫 `.dim-jh-modelBadge` —— 而那个类名**早就被占用**：
+     * 网关弹窗用它画「图片能力 / 需对照」两枚标记（见 `jet-hub.js` 的
+     * `GatewayEffortRow` / 模型能力行）。
+     *
+     * 后果不是编译错，而是**更难查的形态**：
+     * - 用户看到「没微标」，而我查产物时 `dim-jh-modelBadge` **出现 6 次** ——
+     *   全是旧用途，看上去「类名在、样式在」，实际新代码**一根都没进去**；
+     * - 即便新代码进去了，旧规则（`background: success-light`）也会
+     *   **覆盖**新规则配色 ⇒ 徽标画成错误颜色。
+     *
+     * ## ⚠️ 断言必须锚到 `key: 'promoBadge'`（变异 M1 第一版无牙）
+     *
+     * 只查 `className: 'dim-jh-modelBadge'` 会**误命中旧用途那两处**
+     * （它们本来就是那个类名）⇒ 把新代码改回旧类名，用例照样全绿。
+     * ⇒ 必须用**新代码独有的 `key`** 做锚点，再判它旁边的 className。
+     */
+    const promoBlock = CLIENT.match(/key: 'promoBadge',\s*\n\s*className: '([^']+)'/)
+    expect(
+      promoBlock,
+      '★★★ 找不到 key=promoBadge 的渲染块 —— 新徽标的锚点丢了',
+    ).not.toBeNull()
+    expect(
+      promoBlock![1],
+      '★★★ 新徽标必须用独立类名 dim-jh-modelPromoBadge（撞用旧名会被旧样式覆盖且产物里难分辨）',
+    ).toBe('dim-jh-modelPromoBadge')
+  })
+
+  it('★★★ 样式表里两套类名并存（旧用途不能被改名误伤）', () => {
+    /**
+     * ⚠️ 反向守卫：改名时**不能**把旧的 `.dim-jh-modelBadge` 规则一起改掉 ——
+     * 那会让网关弹窗的「图片能力 / 需对照」标记失去样式。
+     *
+     * ⚠️ **必须锚到带旧用色的那条规则**（变异 M3 第一版无牙）：
+     * 只查 `.dim-jh-modelBadge {` 字样会命中断言文件自身的字符串，
+     * 或被新规则误命中 ⇒ 改成锚「旧规则特有的 success-light 背景」。
+     */
+    expect(
+      STYLES,
+      '★ 旧类名规则必须仍在，且保留它原有的 success-light 背景（网关弹窗用）',
+    ).toMatch(/\.dim-jh-modelBadge \{[\s\S]{0,300}success-light/)
+    expect(STYLES, '★★ 新类名规则也必须在').toContain('.dim-jh-modelPromoBadge {')
   })
 
   it('★★★ 样式块不得引入反引号（仓内红线）', () => {
