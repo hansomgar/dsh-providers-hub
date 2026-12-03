@@ -55,15 +55,18 @@ describe('★★★ OfficeAce deepseek-v4.1-flash 思考档位', () => {
   it('★★★ 未实测的模型不得声明 efforts（不猜）', () => {
     /**
      * 声明错的档位 ⇒ 用户选中后收到 400，比「没有选择器」糟糕得多。
-     * 只有 deepseek-v4.1-flash 做过真机实测。
+     *
+     * ★ 2026-12-03 更新：`deepseek-v4.1-flash-1017` 也进了这份名单 ——
+     *   用户要求「给 1017 也加上思考强度」，我**逐格实测过**它与正牌完全一致
+     *   （6 档全 200、边界全 400、非法值报错文案逐字相同）才加。
      */
     const withEfforts = OFFICEACE_MODELS
       .filter((m) => Array.isArray((m as { efforts?: unknown }).efforts))
       .map((m) => m.id)
     expect(
       withEfforts,
-      '★★ 目前只有 deepseek-v4.1-flash 实测过档位',
-    ).toEqual(['deepseek-v4.1-flash'])
+      '★★ 只有这两款做过档位真机实测（正牌 + 1017 快照版）',
+    ).toEqual(['deepseek-v4.1-flash', 'deepseek-v4.1-flash-1017'])
   })
 
   it('★★ defaultEffort 必须在声明的档位内', () => {
@@ -82,6 +85,77 @@ describe('★★★ OfficeAce deepseek-v4.1-flash 思考档位', () => {
      *（`none` 125.5 > `high` 113.5 是采样噪声）。上游的枚举顺序才是权威。
      */
     expect(efforts).toEqual(['none', 'low', 'medium', 'high', 'xhigh', 'max'])
+  })
+})
+
+describe('★★★ deepseek-v4.1-flash-1017 的档位必须与正牌一致', () => {
+  /**
+   * ★ 2026-12-03 用户要求：「给 1017 也加上思考强度」。
+   *
+   * ## 加它的依据：逐格实测两者完全一致
+   *
+   * | 输入 | 正牌 | `-1017` |
+   * |---|---|---|
+   * | `none` / `low` / `medium` / `high` / `xhigh` / `max` | ✅ 200 | ✅ 200 |
+   * | 不传 | ✅ 200 | ✅ 200 |
+   * | 空串 / `HIGH` / `"high "` | ❌ 400 | ❌ 400 |
+   *
+   * **最硬的证据**是非法值的报错文案**逐字相同**（枚举由上游同一份代码校验）：
+   * `reasoning_effort must be none or low or medium or high or xhigh or max`
+   */
+  it('★★★ 1017 必须在静态表里且声明了 efforts', () => {
+    const entry = OFFICEACE_MODELS.find((m) => m.id === 'deepseek-v4.1-flash-1017')
+    expect(entry, '★★★ 1017 必须在静态垫底表里').toBeDefined()
+    expect(
+      (entry as { efforts?: readonly string[] }).efforts,
+      '★★★ 1017 必须声明 6 档（实测与正牌逐格一致）',
+    ).toEqual(['none', 'low', 'medium', 'high', 'xhigh', 'max'])
+  })
+
+  it('★★★ 1017 与正牌必须共用同一份 efforts（不新造第二份）', () => {
+    const base = OFFICEACE_MODELS.find((m) => m.id === 'deepseek-v4.1-flash')
+    const v1017 = OFFICEACE_MODELS.find((m) => m.id === 'deepseek-v4.1-flash-1017')
+    const a = (base as { efforts?: readonly string[] }).efforts
+    const b = (v1017 as { efforts?: readonly string[] }).efforts
+    /**
+     * ⚠️ 必须是**同一个数组引用**（`toBe` 不是 `toEqual`）：
+     *   上游枚举只有一份，本仓「一份语义两处实现」是红线。
+     *   写成两份一模一样的字面量 ⇒ 将来上游改枚举必然只改一处。
+     */
+    expect(b, '★★★ 必须复用 `DEEPSEEK_V41_FLASH_EFFORTS` 同一个常量').toBe(a)
+  })
+
+  it('★★ 1017 的 defaultEffort 也必须在声明的档位内', () => {
+    const entry = OFFICEACE_MODELS.find((m) => m.id === 'deepseek-v4.1-flash-1017')
+    const efforts = (entry as { efforts?: readonly string[] }).efforts ?? []
+    const def = (entry as { defaultEffort?: string }).defaultEffort
+    expect(def, '★ 1017 必须有 defaultEffort').toBeDefined()
+    expect(efforts, '★★ defaultEffort 必须在 declared efforts 里').toContain(def)
+  })
+
+  it('★★ 1017 不得声明 multimodal（没做过图片实测）', () => {
+    const entry = OFFICEACE_MODELS.find((m) => m.id === 'deepseek-v4.1-flash-1017')
+    /**
+     * ⚠️ 正牌声明了 `multimodal: true`（实测能收图），但 `-1017`
+     *   **我没有做过图片实测** ⇒ 不复制该能力。
+     *   声明错会让图片在入库阶段被静默替换/拒绝，症状极难诊断。
+     */
+    expect(
+      Object.hasOwn(entry as object, 'multimodal'),
+      '★★ 1017 未实测图片能力 ⇒ 不得声明 multimodal',
+    ).toBe(false)
+  })
+
+  it('★★ 1017 的窗口用上游实测值 1000000', () => {
+    const entry = OFFICEACE_MODELS.find((m) => m.id === 'deepseek-v4.1-flash-1017')
+    /**
+     * ⚠️ 与正牌的 `1_048_576`（1 MiB，人工校准值）**不同** —— 这里用上游
+     *   `/v2/models` 的 `context_length` 原始值 `1000000`。两者都不编造。
+     */
+    expect(
+      (entry as { contextWindow?: number }).contextWindow,
+      '★ 1017 窗口 = 上游 context_length',
+    ).toBe(1_000_000)
   })
 })
 

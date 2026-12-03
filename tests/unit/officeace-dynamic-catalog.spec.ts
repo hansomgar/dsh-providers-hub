@@ -280,51 +280,103 @@ describe('★★★ 静态垫底表（2026-12-03 补充的有价值条目）', (
    * 而本表原先只有 8 个。本次补的是**明确有价值**的几个（用户要求
    * 「先加上几个有价值的静态」）。
    */
-  it('★★★ 必须包含这几个有价值的静态条目', () => {
+  it('★★★ 必须包含这几个有价值的静态条目（且必须实测 200）', () => {
     const ids = new Set(OFFICEACE_MODELS.map((m) => m.id))
+    /**
+     * ★ 2026-12-03 逐条实测后修正：原来这份清单里的 `deepseek-v4-pro` /
+     *   `openpangu-2.0-pro` / `openpangu-2.0-flash` **实测全是 404**
+     *   （`ModelArts.81009` / `81004`），不该出现在推荐表里。
+     *   ⇒ 换成实测 200 的那几个，并加上 `-1017`。
+     */
     const required = [
-      'glm-5.3-flash', // GLM flash 档（原表只有非 flash）
-      'kimi-k3', // Kimi 最新代（原表只有 k2.6）
-      'kimi-k3.1-pro', // Kimi 高端档
-      'deepseek-v4-pro', // DeepSeek pro 档（原表只有两个 flash）
-      'openpangu-2.0-pro', // 盘古系列（原表完全没有这一族）
-      'openpangu-2.1-pro',
-      'openpangu-2.0-flash',
+      'glm-5.3-flash', // GLM flash 档（实测 200）
+      'kimi-k3', // Kimi 最新代（实测 200）
+      'deepseek-v4.1-flash-1017', // ★ 1017 快照版（实测 200，档位与正牌一致）
+      'openpangu-2.1-pro', // 盘古系列（实测 200）
     ]
     for (const id of required) {
-      expect(ids, `★★★ 静态垫底必须含 ${id}（2026-12-03 用户要求补的有价值条目）`).toContain(id)
+      expect(ids, `★★★ 静态垫底必须含 ${id}（逐条实测 200 的才有资格进表）`).toContain(id)
     }
   })
 
-  it('★★ 不得收录内部版本别名（那些走动态拉取即可）', () => {
+  it('★★★ 实测 404 的模型不得进静态推荐表', () => {
     const ids = new Set(OFFICEACE_MODELS.map((m) => m.id))
     /**
-     * ⚠️ `-router` / `-test-*` / `-qianfan` / `-bnt` / `-1017-host` 等是
-     * **内部版本别名**，用户不该直接选。它们仍会经动态拉取出现 —— 那是诚实的：
-     * 上游确实报了它们，但静态垫底表不该主动推荐。
+     * ⚠️⚠️ 这份清单是**逐条调用实测**得出的（不是看目录元数据猜的）：
+     *   它们都回 `ModelArts.81009`「模型不存在」，选中只会让会话直接失败。
+     *
+     * 教训：上一版我按「三连 null ∧ version===id」猜死活，判死 17 条、
+     *   真 404 也恰好 17 条 —— **数字对、集合错**，误杀 5 个能用的。
+     *   ⇒ 「能不能用」只能靠**真发一个请求**确认。
      */
-    const banned = ['glm-5.2-router', 'glm-5.3-router', 'kimi-k3-test-1009',
-      'deepseek-v4.1-flash-0930', 'deepseek-v4.1-flash-qianfan', 'deepseek-v4.1-flash-bnt']
-    for (const id of banned) {
-      expect(ids, `★★ 内部别名 ${id} 不该进静态推荐表`).not.toContain(id)
+    const must404 = [
+      'deepseek-v4-pro',
+      'openpangu-2.0-pro',
+      'openpangu-2.0-flash',
+      'qwen3-32b',
+      'deepseek-v4.1-flash-qianfan',
+      'deepseek-v4.1-flash-bnt',
+      'deepseek-v4.1-flash-1017-host',
+      'glm-5.2-router',
+      'glm-5.3-router',
+      'kimi-k3-test-1009',
+      'kimi-k3.1-pro',
+    ]
+    for (const id of must404) {
+      expect(
+        ids,
+        `★★★ ${id} 实测 404（ModelArts.81009）—— 不得进静态推荐表`,
+      ).not.toContain(id)
     }
   })
 
-  it('★★ 新增静态条目不得编造 contextWindow（上游全 null）', () => {
+  it('★★ 未实测过窗口的条目不得编造 contextWindow', () => {
     /**
-     * ⚠️ 红线：上游 `/v2/models` 的 `context_length` / `max_input_tokens` /
-     *   `max_output_tokens` **全是 `null`**（实测）⇒ 编一个数会让自动压缩
-     *   按错误阈值决策。新增条目一律**不声明** `contextWindow`。
+     * ⚠️ 红线：上游 `context_length` 为 `null` 时**不填**（不编造）。
+     *   已实测有窗口的那几个照填（`1017` = 1000000、`openpangu-2.1-pro` = 524288）。
+     *
+     * ⚠️ 上一版这条写的是「上游全 null」—— **已证伪**：
+     *   `deepseek-v4.1-flash` / `-1017` 实测给 `1000000`。
      */
-    const noWindow = ['glm-5.3-flash', 'deepseek-v4-pro', 'kimi-k3', 'kimi-k3.1-pro',
-      'openpangu-2.0-pro', 'openpangu-2.1-pro', 'openpangu-2.0-flash']
+    const noWindow = [
+      'glm-5.3-flash', // 实测 ctx=null
+      'kimi-k3', // 实测 ctx=null
+    ]
     for (const id of noWindow) {
       const entry = OFFICEACE_MODELS.find((m) => m.id === id)
       expect(entry, `${id} 必须在表里`).toBeDefined()
       expect(
         Object.hasOwn(entry as object, 'contextWindow'),
-        `★★ ${id} 不得编造 contextWindow（上游恒 null）`,
+        `★★ ${id} 上游没给窗口，不得编造`,
       ).toBe(false)
+    }
+    /** 反向对照：实测有窗口的必须填上。 */
+    const withWindows: Array<[string, number]> = [
+      ['deepseek-v4.1-flash-1017', 1_000_000],
+      ['openpangu-2.1-pro', 524_288],
+    ]
+    for (const [id, win] of withWindows) {
+      const entry = OFFICEACE_MODELS.find((m) => m.id === id)
+      expect(
+        (entry as { contextWindow?: number } | undefined)?.contextWindow,
+        `★★ ${id} 上游实测给了 ${win}，必须照填`,
+      ).toBe(win)
+    }
+  })
+
+  it('★★ 不得收录内部版本别名', () => {
+    const ids = new Set(OFFICEACE_MODELS.map((m) => m.id))
+    /**
+     * ⚠️ `-router` / `-test-*` / `-qianfan` / `-bnt` / `-1017-host` 等是
+     * **内部版本别名**，用户不该直接选（且实测全是 404）。
+     * 它们仍会经动态拉取出现 —— 那是诚实的：上游确实报了它们，但静态垫底表
+     * 不该主动推荐。
+     */
+    const banned = ['glm-5.2-router', 'glm-5.3-router', 'kimi-k3-test-1009',
+      'deepseek-v4.1-flash-0930', 'deepseek-v4.1-flash-qianfan', 'deepseek-v4.1-flash-bnt',
+      'deepseek-v4.1-flash-1017-host']
+    for (const id of banned) {
+      expect(ids, `★★ 内部别名 ${id} 不该进静态推荐表`).not.toContain(id)
     }
   })
 })
