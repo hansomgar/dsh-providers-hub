@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { isTraeMemberOnly, readIdentityList, TRAE_FREE_IDENTITY } from '../../src/trae.js'
-import { traeMemberOnlyCandidate } from '../../src/model-promotions.js'
+import { traeMemberOnlyCandidate, traePromotionCandidate, BADGE_COLOR_DISCOUNT, BADGE_COLOR_FREE, BADGE_COLOR_TIER, promotionTone } from '../../src/model-promotions.js'
 
 /**
  * ★★★ **TRAE「会员专属」徽标**（2026-12-03）。
@@ -101,11 +101,76 @@ describe('★★★ isTraeMemberOnly 判据', () => {
 })
 
 describe('★★★ traeMemberOnlyCandidate 徽标', () => {
-  it('★★★ 会员专属产出 warning 味徽标', () => {
+  it('★★★ 会员专属产出徽标且 tone 必须是 success（绿）', () => {
+    /**
+     * ★ 用户 2026-12-03 指定：「会员专属就用绿色」。
+     *
+     * ⚠️ 宿主 `LlmModelBadge` **只有 text + tone，没有 color** ⇒ 颜色完全由
+     *   tone 决定（实测：workbuddy 上游 `Pro Only` = `#009273` → `success` → 绿；
+     *   `Free now` = `#FF0000` → `warning` → 红）。
+     *   **没有橙色档位** —— 我原先用 `#FA8C16` 被判成 warning，显示成红色，与免费撞色。
+     */
     const p = traeMemberOnlyCandidate([5, 1, 2, 3, 100], 'kimi-k3.1-pro', isTraeMemberOnly)
     expect(p).toBeDefined()
     expect(p!.badge.label).toBe('会员专属')
     expect(p!.modelIds).toEqual(['kimi-k3.1-pro'])
+    expect(
+      promotionTone(p!),
+      '★★★ 会员专属必须是 success（绿）—— 用户指定，且与上游 Pro Only 同色',
+    ).toBe('success')
+  })
+
+  it('★★★ 配色方案四档必须按用户指定（绿/红/蓝/灰）', () => {
+    /**
+     * 用户原话：
+     * > 「会员专属就用绿色，免费的就用红色，其他如闲时折扣用蓝色，一般的用灰色」
+     */
+    const map: Record<string, string> = { success: '绿', warning: '红', info: '蓝', neutral: '灰' }
+    expect(
+      promotionTone({ badge: { label: 'x', color: BADGE_COLOR_TIER } }),
+      '★★★ 会员专属/等级 → 绿',
+    ).toBe('success')
+    expect(
+      promotionTone({ badge: { label: 'x', color: BADGE_COLOR_FREE } }),
+      '★★★ 免费 → 红',
+    ).toBe('warning')
+    expect(
+      promotionTone({ badge: { label: 'x', color: BADGE_COLOR_DISCOUNT } }),
+      '★★★ 折扣 → 蓝',
+    ).toBe('info')
+    expect(
+      promotionTone({ badge: { label: 'x' } }),
+      '★★★ 一般（无 color）→ 灰',
+    ).toBe('neutral')
+    /** 自证四个 tone 都在映射表里 */
+    for (const t of ['success', 'warning', 'info', 'neutral']) expect(map[t]).toBeDefined()
+  })
+
+  it('★★★ 闲时折扣的真实候选必须产 info（蓝）—— 不得回退成无 color（灰）', () => {
+    /**
+     * ⚠️ 变异 M4 第一版无牙（如实登记）：把 `traePromotionCandidate` 里的
+     *   `color: BADGE_COLOR_DISCOUNT` 删掉后**没有任何用例变红** ——
+     *   因为上一条只测**常量本身**，没测**真实候选的产出**。
+     *
+     * ⇒ 必须跑真实生成器，用它的产物断言 tone。
+     */
+    const cand = traePromotionCandidate(
+      {
+        beforeRate: 0.12,
+        rate: 0.06,
+        discountPercent: 50,
+        timeZone: 'Asia/Shanghai',
+        windows: [{ startMinute: 0, endMinute: 540, weekdays: [1, 2, 3, 4, 5] }],
+        windowsDeclared: true,
+      },
+      'deepseek-v4.1-flash',
+      'Asia/Shanghai',
+    )
+    expect(cand, '闲时折扣候选必须生成').toBeDefined()
+    expect(
+      promotionTone(cand!),
+      '★★★ 闲时折扣必须是 info（蓝）—— 不给 color 会落灰，与「一般」撞色',
+    ).toBe('info')
   })
 
   it('★★★ hover 不得出现具体会员等级名（映射未取证）', () => {

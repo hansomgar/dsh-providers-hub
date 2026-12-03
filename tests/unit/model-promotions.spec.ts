@@ -1096,7 +1096,7 @@ describe('traePromotionCandidate：TRAE 闲时折扣 → 候选', () => {
     const OUTSIDE = at('2026-11-17T02:00:00Z') // 周二 10:00 Asia/Shanghai
     expect(promotionBadgeFor([promotion], INSIDE)).toEqual({
       text: { en: 'Off-peak 50% off', zh: '闲时 5 折' },
-      tone: 'neutral',
+      tone: 'info',
     })
     // ⚠️ 必须是 undefined 而不是 badge: undefined —— 宿主判的是 badge === void 0。
     expect(promotionBadgeFor([promotion], OUTSIDE)).toBeUndefined()

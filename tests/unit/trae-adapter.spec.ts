@@ -2285,7 +2285,7 @@ describe('TRAE 适配器 · 闲时折扣徽标（装配时刻求值）', () => {
     const inside = withBadge(() => INSIDE)
     await inside.adapter.listModels('trae')
     const shown = (await inside.adapter.listModels('trae'))[0] as Record<string, unknown>
-    expect(shown.badge).toEqual({ text: { en: 'Off-peak 50% off', zh: '闲时 5 折' }, tone: 'neutral' })
+    expect(shown.badge).toEqual({ text: { en: 'Off-peak 50% off', zh: '闲时 5 折' }, tone: 'info' })
 
     const outside = withBadge(() => OUTSIDE)
     await outside.adapter.listModels('trae')

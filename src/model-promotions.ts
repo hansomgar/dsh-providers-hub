@@ -223,6 +223,58 @@ export interface ModelPromotion {
  * @param isMemberOnly 判据函数（由调用方注入 `isTraeMemberOnly`，避免本文件
  *   反向依赖 `trae.ts` —— 该模块只放**纯数据/纯规则**，这是既有分层约定）
  */
+/**
+ * ★ **徽标配色方案**（2026-12-03 用户指定）。
+ *
+ * ## ⚠️⚠️ 宿主的 `color` 是**装饰性的**，真正决定颜色的是 `tone`
+ *
+ * 宿主 `LlmModelBadge` 类型（`@deepseek-ai/dsh-llm`）**只有两个字段**：
+ *
+ * ```ts
+ * interface LlmModelBadge {
+ *   text: LocalizedText
+ *   tone: 'neutral' | 'info' | 'success' | 'warning'
+ * }
+ * ```
+ *
+ * **没有 `color`** —— 我们内部的 `ModelPromotionBadge.color` 只用来**推导 tone**
+ *（`promotionTone()` 按 RGB 比重分类），下发给宿主时会被丢掉。
+ *
+ * ## 实测的 tone → 颜色（workbuddy 上游真实数据对拍，2026-12-03）
+ *
+ * | 上游徽标 | 上游 `color` | 推导 tone | 用户截图里的实际颜色 |
+ * |---|---|---|---|
+ * | `Free now` | `#FF0000` | `warning` | **红** |
+ * | `Pro Only` | `#009273` | `success` | **绿** |
+ *
+ * ⇒ **只有 4 档，没有橙色**。想让某个徽标变绿/红/蓝/灰，
+ *   必须给它一个能被 `promotionTone` 判成对应 tone 的 color。
+ *
+ * ## 用户指定的语义（原话）
+ *
+ * > 「会员专属就用绿色，免费的就用红色，其他如闲时折扣用蓝色，一般的用灰色」
+ *
+ * | 语义 | tone | 本仓规定的 color | 理由 |
+ * |---|---|---|---|
+ * | **会员专属** | `success`（绿）| `#009273` | 与上游 `Pro Only` 同色（同语义）|
+ * | **免费 / 限时免费** | `warning`（红）| `#FF0000` | 与上游 `Free now` 同色（同语义）|
+ * | **闲时折扣** | `info`（蓝）| `#1E90FF` | 与「等级」区分开（折扣是价格事件）|
+ * | **一般 / 中性** | `neutral`（灰）| **不设 color** | 无 color ⇒ `promotionTone` 回 neutral |
+ *
+ * ⚠️ **不要给中性徽标填灰色 hex**：`#808080` 的 r/g/b 相近，
+ *   `promotionTone` 三条规则都不命中 ⇒ 也是 `neutral`，但**多写一个假 color
+ *   会让下游误以为上游真下发过颜色**。缺省即灰，这是最诚实的写法。
+ */
+
+/** 会员专属 / 等级门槛 → **绿**（与上游 `Pro Only` 同语义同色）。 */
+export const BADGE_COLOR_TIER = '#009273'
+
+/** 免费 / 限时免费 → **红**（与上游 `Free now` 同语义同色）。 */
+export const BADGE_COLOR_FREE = '#FF0000'
+
+/** 闲时 / 限时折扣 → **蓝**（价格事件，与等级标记区分）。 */
+export const BADGE_COLOR_DISCOUNT = '#1E90FF'
+
 export function traeMemberOnlyCandidate(
   identityList: readonly number[] | undefined,
   modelId: string,
@@ -235,7 +287,14 @@ export function traeMemberOnlyCandidate(
     id: `trae:member-only:${modelId}`,
     source: 'tier',
     modelIds: [modelId],
-    badge: { label: '会员专属', color: '#FA8C16' },
+    /**
+     * ★ 用户指定：**会员专属 = 绿色**（2026-12-03）。
+     *
+     * ⚠️ 原先用 `#FA8C16`（橙）—— 但宿主**没有橙色档位**，
+     *   `promotionTone` 把橙判成 `warning` ⇒ 显示成红色，与「免费」撞色。
+     *   ⇒ 改用与上游 `Pro Only` 同色的绿（`#009273`），语义与视觉都一致。
+     */
+    badge: { label: '会员专属', color: BADGE_COLOR_TIER },
     /**
      * ⚠️ hover **只陈述判据本身**（「当前身份不含免费用户」），
      * 不写任何具体会员等级名（映射未取证）。
@@ -1185,7 +1244,14 @@ export function traePromotionCandidate(
     id: 'off_peak:' + (offPeak.subKey === undefined ? modelId : offPeak.subKey) + ':' + modelId,
     source: 'promotion',
     modelIds: [modelId],
-    badge: { label: copy.label, labelEn: copy.labelEn },
+    /**
+     * ★ 用户指定：**闲时折扣 = 蓝色**（2026-12-03）。
+     *
+     * ⚠️ 原先**不给 color** ⇒ `promotionTone` 回 `neutral`（灰），
+     *   与「会员专属」「免费」都撞不出区分度。
+     *   `#1E90FF` 的 b 明显压过 r/g ⇒ 判成 `info`（蓝）。
+     */
+    badge: { label: copy.label, labelEn: copy.labelEn, color: BADGE_COLOR_DISCOUNT },
     schedule,
     timeDeclared: true,
     // 取舍 4：窗口外不画「还没到点」。
@@ -1310,7 +1376,11 @@ export function lobsteraiLimitedFreeCandidate(
     id: 'lobsterai_limited_free:' + modelId,
     source: 'promotion',
     modelIds: [modelId],
-    badge: { label: '限时免费', labelEn: 'Limited-time free', display: 'activeOnly' },
+    /**
+     * ★ 用户指定：**免费类 = 红色**（2026-12-03）。
+     * 与 workbuddy 上游 `Free now`（`#FF0000` → warning）同语义同色。
+     */
+    badge: { label: '限时免费', labelEn: 'Limited-time free', color: BADGE_COLOR_FREE, display: 'activeOnly' },
     schedule,
     // 读不懂的窗口同样算「声明了时间」（否则会落回快照那一支，等于替上游背书）。
     timeDeclared: windowed || unusable,

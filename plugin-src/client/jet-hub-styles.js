@@ -1131,12 +1131,14 @@ const STYLES = `
   background: color-mix(in srgb, var(--dsw-alias-label-tertiary, #8f959e) 14%, transparent);
 }
 .dim-jh-modelPromoBadge[data-tone="success"] {
-  color: #00a870;
-  background: color-mix(in srgb, #00a870 14%, transparent);
+  /* 用户指定：会员专属 = 绿（与宿主 tone=success 一致） */
+  color: #009273;
+  background: color-mix(in srgb, #009273 14%, transparent);
 }
 .dim-jh-modelPromoBadge[data-tone="warning"] {
-  color: #fa8c16;
-  background: color-mix(in srgb, #fa8c16 14%, transparent);
+  /* 用户指定：免费类 = 红（与宿主 tone=warning 一致） */
+  color: #d93026;
+  background: color-mix(in srgb, #d93026 14%, transparent);
 }
 .dim-jh-modelPromoBadge[data-tone="info"] {
   color: #2f7cf6;
