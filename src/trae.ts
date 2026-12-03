@@ -748,6 +748,41 @@ export interface TraeRemoteModel {
    */
   offPeakDiscount?: TraeOffPeakDiscount
   /**
+   * ★ **可访问的身份标签列表**（`display_contact_config.access.data.identity_list`）。
+   *
+   * ## 这是「会员专属」徽标的**唯一判据**（2026-12-03 真机取证）
+   *
+   * 实测本机目录（609 条 / 114 个不同 `config_name`）只有三种取值：
+   *
+   * | `identity_list` | 条目数 | 客户端表现 |
+   * |---|---|---|
+   * | `[0,5,1,2,3,100]` | **582** | 普通模型，无锁 |
+   * | `[5,1,2,3,100]` | **26** | **带🔒「会员专属」** |
+   * | `[1,2,3,100]` | 1 | （样本不足）|
+   *
+   * ## 判据：**缺 `0` ⇒ 会员专属**
+   *
+   * `0` 是「免费/普通用户」身份 —— 官方桌面端上带锁的模型
+   * （`kimi-k3.1-pro` / `kimi-k3.1-pro-highspeed` / `glm-5.4` / `qwen4-max`）
+   * **全部**是 `[5,1,2,3,100]`，一个不落；不带锁的 582 条**全部**含 `0`。
+   * ⇒ 26/26 + 582/582 双向成立。
+   *
+   * ## ⚠️⚠️ **其余数字到会员等级的映射「未取证」，本插件刻意不猜**
+   *
+   * 官网定价页（`https://www.trae.cn/pricing` 的 schema.org 数据）确认付费档**只有四个**：
+   * 免费 ¥0 / Lite ¥39 / Pro ¥69 / Pro+ ¥219 / Ultra ¥629
+   * （⚠️ 报障截图里出现的 `Express` **在官网上不存在**，来源不明）。
+   *
+   * 数字 `1` / `2` / `3` / `5` / `100` 与上面四档的对应关系**我没有权威证据**：
+   * - 3 个同源 GitHub 项目（`TRAE2API` / `trae-local-api` /
+   *   `trae-credential-reverse-engineering`）**都没解析这个字段**；
+   * - 上游目录里**没有** id→名称的映射表（全 3.3 MB 搜 `identity` 只有这三组数字）。
+   *
+   * ⇒ 徽标只写「**会员专属**」，**不编造**「仅限 Lite/Pro/Ultra」这类具体等级。
+   *   用户若要查具体门槛，官方客户端会显示原文，本插件不替它猜。
+   */
+  identityList?: readonly number[]
+  /**
    * 用途（`usage`），如 `"chat_completion"`、`"multimodal"` 等。
    *
    * `batch_get_detail_param` 响应的每条 `config_info_list` 条目都有该字段，
@@ -1017,6 +1052,65 @@ export function readConsumptionRate(entry: Record<string, unknown>): number | un
 }
 
 /**
+ * ★ 解析 `display_contact_config.access.data.identity_list`（2026-12-03）。
+ *
+ * 返回**可访问的身份标签列表**（如 `[0,5,1,2,3,100]`）。
+ *
+ * ## 解析纪律
+ *
+ * - 只认 `access.data.identity_list` 为**数组**的形态；缺失 / 非数组 ⇒ `undefined`
+ *   （「上游没声明」与「声明了但为空」是两件事，调用方据此决定画不画徽标）。
+ * - 元素只收**有限整数**（`Number.isInteger`），非整数 / NaN / 字符串一律剔除。
+ *   ⚠️ 剔除后若数组为空 ⇒ 仍返回 `[]`（不是 `undefined`）—— 上游确实声明了
+ *   「谁都不给」，那与「没声明」语义不同。
+ * - **不做去重以外的一切加工**：本函数不解释数字含义（映射未取证，见
+ *   `TraeRemoteModel.identityList` 的长注释）。
+ *
+ * @returns `undefined` = 上游没给这个字段；数组 = 上游给的原始值（已过滤非法项）
+ */
+export function readIdentityList(entry: Record<string, unknown>): readonly number[] | undefined {
+  const raw = entry.display_contact_config ?? entry.DisplayContactConfig
+  if (typeof raw !== 'string' || raw.length === 0) return undefined
+  const config = parseJsonObject(raw)
+  if (config === undefined) return undefined
+  const access = config.access ?? config.Access
+  if (typeof access !== 'object' || access === null) return undefined
+  const data = (access as Record<string, unknown>).data ?? (access as Record<string, unknown>).Data
+  if (typeof data !== 'object' || data === null) return undefined
+  const list = (data as Record<string, unknown>).identity_list ?? (data as Record<string, unknown>).identityList
+  if (!Array.isArray(list)) return undefined
+  const out: number[] = []
+  for (const item of list) {
+    if (typeof item !== 'number' || !Number.isInteger(item)) continue
+    if (!out.includes(item)) out.push(item)
+  }
+  return out
+}
+
+/**
+ * ★ **免费/普通用户身份标签**（2026-12-03 真机取证）。
+ *
+ * 判据：`identity_list` 含它就代表「免费用户可用」⇒ 不是会员专属。
+ * 实测 582 条普通模型全含 `0`、26 条带锁模型全不含 ⇒ 双向成立。
+ */
+export const TRAE_FREE_IDENTITY = 0
+
+/**
+ * ★ 该模型是否**会员专属**（免费身份不在可访问列表里）。
+ *
+ * ⚠️ **`undefined`（上游没声明）⇒ 返回 `false`**（不画徽标）：
+ *   缺字段是「不知道」，按「不知道就不要说」处理；把未知画成「会员专属」
+ *   会误导免费用户放弃一个本来能用的模型。
+ *
+ * ⚠️ **`[]`（声明了但一个身份都不给）⇒ 返回 `true`**：那是上游明确说
+ *   「谁都不给」（异常形态，但语义清楚）。
+ */
+export function isTraeMemberOnly(identityList: readonly number[] | undefined): boolean {
+  if (identityList === undefined) return false
+  return !identityList.includes(TRAE_FREE_IDENTITY)
+}
+
+/**
  * 解析 `activity_discount` —— 只在**当前确实生效**时返回原价与截止时间。
  *
  * ## 为什么不能只看 `enable: true`
@@ -1154,12 +1248,31 @@ export function readTraeOffPeakDiscount(
   // **永远走不到**（本 PR 返工时被 `sub_key` 那条用例咬出来，两种写法都实测见过）。
   const subKeyCamel = readStringField(discountRecord, 'subKey')
   const subKey = subKeyCamel.length > 0 ? subKeyCamel : readStringField(discountRecord, 'sub_key')
-  // ⚠️ 会员 / 补贴子键是**另一条付费路径**，不是闲时折扣：真机
-  // `off_peak_member_discount_18_9` 的两条路**不叠加**（会员全天 0.06、免费闲时 0.06），
-  // 当折扣并排画会凭空多打一折。文档与模块注释一直这么写，而实现原先**只看
-  // `data.off_peak` 这一支存在与否**、从不看子键 ⇒ 真机 6/32 条会员行照样产候选
-  // （PR #106 对抗审计 P1）。未知子键放行：上游新增形态时宁可多画也不要静默丢。
-  if (subKey !== undefined && /member|subsidy/i.test(subKey)) return undefined
+  // ⚠️⚠️ **2026-12-03 起不再屏蔽 member / subsidy 子键**（原先这里 `return undefined`）。
+  //
+  // ## 改前为什么屏蔽
+  //
+  // 旧注释的理由是：会员/补贴是**另一条付费路径**，与闲时折扣不叠加
+  //（真机 `off_peak_member_discount_18_9`：会员全天 0.06、免费闲时 0.06），
+  // 「当折扣并排画会凭空多打一折」。
+  //
+  // ## 改的依据（官方客户端的实际行为）
+  //
+  // 官方桌面端**会显示**这类模型的折扣徽标 —— 用户实测截图里
+  // `DeepSeek-V4.1-Flash` 正常显示「闲时折扣 0.06x」，而该模型在本机目录里
+  // 正是 `off_peak_member_discount_18_9` 这一支（6 条之一）。
+  // ⇒ 屏蔽掉的结果是「上游/官方有、我们少画一个」，与「多画一折」相比
+  //   前者是**确定的信息缺失**，后者只是**文案可能不够精确**。
+  //
+  // ## 现在的做法：**放行，但把它标成会员专属折扣**
+  //
+  // `subKey` 会原样进候选的 `subKey` 字段（`traePromotionCandidate` 已支持），
+  // 展示层据此可区分文案；去重仍由 `sortPromotions` / `promotionBadgeFor` 负责，
+  // 同一模型不会因此出现两条徽标（候选表本就是 `Map<modelId, promotion>`）。
+  //
+  // ⚠️ **未知子键一律放行**（旧实现也是这个方向）：上游新增形态时宁可多画
+  //    也不要静默丢 —— 这条原则不变，本次只是把 member/subsidy 从未知态
+  //    改成「已知但放行」。
   const data = asRecordObject(discountRecord.data ?? discountRecord.Data)
   const offPeak = data === undefined ? undefined : asRecordObject(data.off_peak ?? data.OffPeak)
   if (offPeak === undefined) return undefined
@@ -1275,6 +1388,8 @@ function parseTraeConfigEntry(
   const discount = readActivityDiscount(entry)
   // 闲时折扣：与上一条**互不重叠**的两支（见 readTraeOffPeakDiscount 的说明）。
   const offPeakDiscount = readTraeOffPeakDiscount(entry)
+  // ★ 「会员专属」判据（2026-12-03）：可访问身份列表，缺 `0` 即免费用户不可用。
+  const identityList = readIdentityList(entry)
   return {
     id,
     name,
@@ -1295,6 +1410,7 @@ function parseTraeConfigEntry(
     ...discount === undefined ? {} : { originalCreditsRate: discount.originalRate },
     ...discount?.endsAtSec === undefined ? {} : { discountEndsAtSec: discount.endsAtSec },
     ...offPeakDiscount === undefined ? {} : { offPeakDiscount },
+    ...identityList === undefined ? {} : { identityList },
   }
 }
 

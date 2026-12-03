@@ -31,6 +31,7 @@ import {
   TRAE_MAX_CONTEXT_TOKENS,
   clampTraeMaxTokens,
   isTraeExpired,
+  isTraeMemberOnly,
   parseTraeSSELine,
   isTraeModelCallable,
   traeMaxModeFields,
@@ -45,6 +46,7 @@ import { TRAE, type TraeFallbackModel, type TraeProduct } from './trae-product.j
 import {
   nextPromotionEdgeMs,
   promotionBadgeFor,
+  traeMemberOnlyCandidate,
   traePromotionCandidate,
   type ModelPromotion,
 } from './model-promotions.js'
@@ -899,21 +901,43 @@ export class TraeAdapter extends LlmAdapter {
   /**
    * 远端目录落地时重建候选表（**每次读取一遍**，渲染路径零解析、零日志）。
    *
-   * 兜底表没有 `offPeakDiscount` ⇒ 索引为空 ⇒ 离线路径不画徽标（与「上游没有
-   * 活动」同形，如实；不编）。
+   * 兜底表没有 `offPeakDiscount` / `identityList` ⇒ 索引为空 ⇒ 离线路径不画徽标
+   * （与「上游没有活动 / 没声明身份」同形，如实；不编）。
+   *
+   * ## ★ 2026-12-03：两类徽标共用这一张表
+   *
+   * | 徽标 | 判据 | tone |
+   * |---|---|---|
+   * | 闲时折扣 | `offPeakDiscount` 存在且折后 < 折前 | `success` |
+   * | **会员专属** | **`identityList` 缺 `0`** | `warning` |
+   *
+   * ⚠️ **两者可以同时存在**（既有会员专属又是闲时折扣的模型确实存在）——
+   *   但 `Map<string, ModelPromotion>` 每个模型只放一条。
+   *   ⇒ **优先级：闲时折扣优先**（它是「现在能省多少」的实际利益，
+   *   会员专属是「你能不能进门」的前置条件，两条同时出现时用户更关心前者；
+   *   且折扣徽标有时效性，挂错会被 issue #101 点名的「过期徽标」咬到）。
+   *   ⚠️ **这是有意的取舍，不是漏写** —— 宿主徽标只有一个位置，
+   *   两条并存时必然选一条；选「有时效的」而不是「常驻的」是因为前者更难补救。
    */
   private rebuildPromotionIndex(models: readonly TraeRemoteModel[]): void {
     const next = new Map<string, ModelPromotion>()
     let warned = false
     for (const model of models) {
-      if (model.offPeakDiscount === undefined) continue
-      const promotion = traePromotionCandidate(
-        model.offPeakDiscount,
-        model.id,
-        TRAE_PROMOTION_TIME_ZONE,
-        warned ? undefined : (message) => { warned = true; console.warn('[jet-hub] ' + message) },
-      )
-      if (promotion !== undefined) next.set(model.id, promotion)
+      if (model.offPeakDiscount !== undefined) {
+        const promotion = traePromotionCandidate(
+          model.offPeakDiscount,
+          model.id,
+          TRAE_PROMOTION_TIME_ZONE,
+          warned ? undefined : (message) => { warned = true; console.warn('[jet-hub] ' + message) },
+        )
+        if (promotion !== undefined) {
+          next.set(model.id, promotion)
+          /** 折扣已占位 ⇒ 会员专属让位（理由见上方注释）。 */
+          continue
+        }
+      }
+      const memberOnly = traeMemberOnlyCandidate(model.identityList, model.id, isTraeMemberOnly)
+      if (memberOnly !== undefined) next.set(model.id, memberOnly)
     }
     this.promotionIndex = next
   }

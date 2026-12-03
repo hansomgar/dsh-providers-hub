@@ -189,6 +189,65 @@ export interface ModelPromotion {
 }
 
 /**
+ * ★ **TRAE「会员专属」候选生成器**（2026-12-03）。
+ *
+ * ## 判据（真机取证，26/26 + 582/582 双向成立）
+ *
+ * 上游 `display_contact_config.access.data.identity_list` 是「哪些身份能用」：
+ *
+ * | 取值 | 条目数 | 客户端 |
+ * |---|---|---|
+ * | `[0,5,1,2,3,100]` | 582 | 普通，无锁 |
+ * | `[5,1,2,3,100]` | 26 | **带🔒会员专属** |
+ *
+ * `0` = 免费/普通用户 ⇒ **缺 `0` 即会员专属**。
+ *
+ * ## ⚠️⚠️ 文案只写「会员专属」，**不编造具体等级**
+ *
+ * 官网定价页确认付费档是 Lite ¥39 / Pro ¥69 / Pro+ ¥219 / Ultra ¥629，
+ * 但 `identity_list` 里 `1/2/3/5/100` 与这几档的**映射关系未取证**：
+ * 3 个同源 GitHub 项目都没解析该字段，上游目录里也没有 id→名称的映射表。
+ *
+ * ⇒ 官方客户端会写「仅限会员 Lite/Pro/Ultra/Express」，**我们只写「会员专属」**。
+ *   编一个错的等级门槛比不写更糟（用户会照着去升级错档位）。
+ *
+ * ## 徽标形态
+ *
+ * - `tone: 'warning'` —— 与「限时/闲时折扣」（success）区分开：
+ *   折扣是**好事**，会员专属是**限制**。
+ * - `timeDeclared: false` / `standingEligible: true` —— 这是**常驻属性**，
+ *   不是时间窗口活动（会员专属不会 22:59 就消失）。
+ *
+ * @param identityList 上游原始身份列表（`undefined` = 没声明 ⇒ 不产候选）
+ * @param modelId 模型 id
+ * @param isMemberOnly 判据函数（由调用方注入 `isTraeMemberOnly`，避免本文件
+ *   反向依赖 `trae.ts` —— 该模块只放**纯数据/纯规则**，这是既有分层约定）
+ */
+export function traeMemberOnlyCandidate(
+  identityList: readonly number[] | undefined,
+  modelId: string,
+  isMemberOnly: (list: readonly number[] | undefined) => boolean,
+): ModelPromotion | undefined {
+  if (typeof modelId !== 'string' || modelId.length === 0) return undefined
+  if (identityList === undefined) return undefined
+  if (!isMemberOnly(identityList)) return undefined
+  return {
+    id: `trae:member-only:${modelId}`,
+    source: 'tier',
+    modelIds: [modelId],
+    badge: { label: '会员专属', color: '#FA8C16' },
+    /**
+     * ⚠️ hover **只陈述判据本身**（「当前身份不含免费用户」），
+     * 不写任何具体会员等级名（映射未取证）。
+     */
+    hover: { zh: '该模型不对免费用户开放，需会员身份才能使用。' },
+    timeDeclared: false,
+    standingEligible: true,
+    priority: 10,
+  }
+}
+
+/**
  * 宿主 LlmModelBadge.text 的形状（本地声明）。
  *
  * ⚠️ 表形态**必须显式写出 en**：宿主类型是

@@ -1468,10 +1468,22 @@ describe('TRAE 计费字段解析（display_contact_config）', () => {
       expect(parsed.windows[1]).not.toHaveProperty('weekdays')
     })
 
-    it('★ 会员 / 补贴子键一律不产规则（真机 6/32 条是会员行，当折扣画就多打一折）', () => {
-      // PR #106 对抗审计 P1：模块注释与文档都写「member / subsidy 不产候选」，
-      // 而实现原先只看 `data.off_peak` 存在与否、**从不看子键** ⇒ 真机那 6 条
-      // `off_peak_member_discount_18_9` 照样产候选。判据必须打在子键上。
+    it('★★★ 会员 / 补贴子键**必须产规则**（2026-12-03 反向：官方客户端会显示这类折扣）', () => {
+      /**
+       * ⚠️⚠️ **这条断言方向翻转过**（如实登记）。
+       *
+       * - **2026-11-17（PR #106 对抗审计 P1）**：断言「member / subsidy 一律不产规则」。
+       *   理由：会员/补贴是另一条付费路径，与闲时折扣不叠加，并排画会「凭空多打一折」。
+       * - **2026-12-03（用户实测截图）**：官方桌面端**正常显示**
+       *   `DeepSeek-V4.1-Flash 闲时折扣 0.06x`，而该模型在本机目录里**正是**
+       *   `off_peak_member_discount_18_9` 这一支（6 条之一）。
+       *
+       * ⇒ 屏蔽的结果是「官方有、我们少画」= **确定的信息缺失**；
+       *   而不屏蔽最坏只是「文案不够精确」。两害相权，改为**放行**。
+       *
+       * ⚠️ 放行后同一模型**不会**出现两条徽标：候选表本就是
+       *   `Map<modelId, promotion>`，一模型一条。
+       */
       for (const subKey of [
         'off_peak_member_discount_18_9',
         'subsidy_member_discount',
@@ -1480,14 +1492,19 @@ describe('TRAE 计费字段解析（display_contact_config）', () => {
         'Subsidy',
       ]) {
         // ⚠️ 子键在 `activity_discount` 这一层（= REAL 自己），**不在** `off_peak` 下。
-        expect(readTraeOffPeakDiscount(entry({ ...REAL, subKey })), subKey + ' 必须不产规则').toBeUndefined()
+        const parsed = readTraeOffPeakDiscount(entry({ ...REAL, subKey }))
+        expect(parsed, subKey + ' 必须产规则（官方客户端会显示这类折扣）').toBeDefined()
+        /** 子键要**原样带出**，供展示层区分文案（会员闲时 / 普通闲时）。 */
+        expect(parsed!.subKey, '★★ 子键必须原样保留').toBe(subKey)
       }
       // 上游也可能把子键写在 `sub_key` 下（两种写法都实测见过）。
       // ⚠️ `REAL` 自带 camelCase 的 `subKey`，而实现是 `subKey ?? sub_key` ⇒ 先摘掉它，
       // 否则命中的是那条已知子键，测不到 snake_case 那一支（我第一版就这么写错了）。
       const { subKey: camelSubKey, ...withoutSubKey } = REAL
       void camelSubKey
-      expect(readTraeOffPeakDiscount(entry({ ...withoutSubKey, sub_key: 'off_peak_member_discount_18_9' }))).toBeUndefined()
+      const snake = readTraeOffPeakDiscount(entry({ ...withoutSubKey, sub_key: 'off_peak_member_discount_18_9' }))
+      expect(snake, '★★ snake_case 形态同样必须产规则').toBeDefined()
+      expect(snake!.subKey).toBe('off_peak_member_discount_18_9')
     })
 
     it('未知子键放行：上游新增形态时宁可多画，也不要静默吞掉', () => {
