@@ -11369,7 +11369,21 @@ function registerJetHubEndpoints(
         if (llm === undefined) {
           return { ok: false, error: { code: 'bad-request', message: 'llm 服务不可用' } }
         }
-        let models: Array<{ id: string; name: string; description?: string }>
+        let models: Array<{
+          id: string
+          name: string
+          description?: string
+          /**
+           * ★ 徽标（2026-12-03）。`llm.listModels()` 返回的条目本就带它
+           * （`LlmModelInfo.badge`，宿主类型里有），这里补进局部类型标注
+           * 才能透传到设置页。
+           */
+          badge?: {
+            text?: string | ({ en: string } & Record<string, string>)
+            tone?: string
+            color?: string
+          }
+        }>
         try {
           models = await llm.listModels(req.provider)
         } catch (error) {
@@ -11483,7 +11497,25 @@ function registerJetHubEndpoints(
           ? new Set([...models.map((model) => model.id), ...all.map((model) => model.id)])
           : undefined
         const stillOnSale = (id: string): boolean => onSale === undefined || onSale.has(id)
-        let catalog: Array<{ id: string; name: string; description?: string; isFree?: boolean }>
+        let catalog: Array<{
+          id: string
+          name: string
+          description?: string
+          isFree?: boolean
+          /**
+           * ★ 活动/限制徽标（2026-12-03）。形状与 `RpcModelListEntry.badge` /
+           * 宿主 `LlmModelInfo.badge` 三处逐字相同。
+           *
+           * ⚠️ 这里是**中间载体**：上游是适配器 `toCatalogEntry` 算好的，
+           * 下游原样进 `RpcModelListEntry`。中间这一层必须带着类型，
+           * 否则 `model.badge` 读不到（TS 会按结构类型拒绝）。
+           */
+          badge?: {
+            text?: string | ({ en: string } & Record<string, string>)
+            tone?: string
+            color?: string
+          }
+        }>
         if (all !== undefined) {
           catalog = [...all]
           // ⚠️⚠️ **介绍必须在这里按 id 从 `listModels()` 补回来**（2026-11-18 双审计 + 真机复核，GitHub PR #115）。
@@ -11535,6 +11567,8 @@ function registerJetHubEndpoints(
               //    只能靠 `listModels()` 的条目，而它同样带 `description`
               //    （见 `model-catalog.ts` 的 `toModelInfo`）。
               ...model.description === undefined ? {} : { description: model.description },
+              // ★ 徽标同样原样透传（2026-12-03，缺失不落键 —— 「此刻没有徽标」）。
+              ...model.badge === undefined ? {} : { badge: model.badge },
             })),
             // 这些模型已被适配器过滤掉，拿不到原始 name，回退为 id。
             ...filteredOut.map((id) => ({ id, name: id })),
@@ -11596,6 +11630,15 @@ function registerJetHubEndpoints(
             //    缺失时不落键 ⇒ 客户端保持旧布局（不画空的第二行）。
             //    ⚠️ 文案不改写，也不据它推断活动（见 `types.ts` 的字段注释）。
             ...model.description === undefined ? {} : { description: model.description },
+            // ★ **活动/限制徽标照实透传**（2026-12-03，全 provider 接入设置页）。
+            //
+            // 适配器在 `toCatalogEntry` 里已用 `promotionBadgeFor(...)` 现算过
+            // （时钟与目录同一次快照），这里**原样搬**，不重算、不改写。
+            //
+            // ⚠️ 缺失时不落键 ⇒「此刻没有徽标」。绝不写 `badge: undefined`：
+            //    那会让 `JSON.stringify` 丢键、与「明确没有」同形
+            //    （`lobsterai-adapter.ts:1253` 记过同一个坑）。
+            ...model.badge === undefined ? {} : { badge: model.badge },
             // ⚠️⚠️ **「供应商整体关闭」意图为真 ⇒ 每条都显示为已关闭**（IKP8OF）。
             // 否则设置页与 `provider.status` 自相矛盾：分组说「已关闭」，
             // 而这里每条开关都显示「已打开」（意图关闭的模型**不在**黑名单里，

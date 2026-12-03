@@ -1617,6 +1617,43 @@ export interface RpcModelListEntry {
   id: string
   name: string
   /**
+   * ★ **活动/限制徽标**（2026-12-03，全 provider 接入）。
+   *
+   * 形状与宿主 `LlmModelInfo.badge` **逐字相同**（`{ text, tone }`），
+   * 由各适配器在 `toCatalogEntry` 里用 `promotionBadgeFor(...)` 现算
+   * （见 `model-promotions.ts` 的「装配时刻求值」取舍）。
+   *
+   * 现已知的产出者：
+   * - `trae`：`闲时 5 折`（success）/ `会员专属`（warning）
+   * - `qoder` / `raccoon` / `buddy`：各家的活动与免费标记
+   * - `lobsterai`：限时免费
+   *
+   * ## ⚠️⚠️ **缺失 = 此刻没有徽标**（不是「没有活动」）
+   *
+   * 三态语义与宿主侧一致：
+   * - **有值** ⇒ 画徽标；
+   * - **键缺席** ⇒ 此刻没有可画的徽标（可能是没活动、也可能是活动此刻不在窗口内）；
+   * - 绝**不写** `badge: undefined` —— 那会让 `JSON.stringify` 丢键、
+   *   且与「明确没有」同形（仓内 `lobsterai-adapter.ts:1253` 记过同一个坑）。
+   *
+   * ## ⚠️ 为什么必须由服务端给、客户端不能自己算
+   *
+   * 徽标依赖**上游活动数据 + 当前时钟**（如 trae 的闲时窗口 `12:00–14:00`）。
+   * 客户端没有上游数据，自己算只能瞎猜；而服务端每次 `model.list` 都现读
+   * 适配器的目录（那时才求值），时钟与列表**同一次快照**。
+   */
+  badge?: {
+    /**
+     * 徽标文案。字符串 = 单语；对象 = 分语（`{ en, zh }`）。
+     * ⚠️ 与宿主 `LlmModelBadge.text` 同形，客户端**两种都要认**。
+     */
+    text?: string | ({ en: string } & Record<string, string>)
+    /** 语义色（宿主 `LlmModelBadge.tone`）。 */
+    tone?: string
+    /** 上游给的颜色（hex）；缺失 ⇒ 客户端按 `tone` 落中性色。 */
+    color?: string
+  }
+  /**
    * 模型介绍（适配器从远端读到的原文，如 CodeArts 的
    * `【限时体验】许愿式编程一键成真`）。
    *

@@ -1110,6 +1110,38 @@ const STYLES = `
   color: var(--dsw-alias-label-tertiary, #8f959e);
   background: color-mix(in srgb, var(--dsw-alias-label-tertiary, #8f959e) 14%, transparent);
 }
+/*
+ * 活动/限制徽标（2026-12-03）—— trae 的「闲时 5 折」/「会员专属」等。
+ *
+ * 与「需福利包」视觉同级但**语义色不同**（那枚恒灰、这枚按 tone 上色），
+ * 因为它代表上游的活动/权限，是有信息量的状态而不是提示。
+ *
+ * tone 只有四种（与宿主 LlmModelBadge.tone 同集合）：
+ *   success = 折扣/免费（好事）、warning = 会员专属/限制、
+ *   info = 中性告知、neutral（缺省）= 兜底，未知 tone 一律落这里。
+ */
+.dim-jh-modelBadge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  line-height: 16px;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-tertiary, #8f959e);
+  background: color-mix(in srgb, var(--dsw-alias-label-tertiary, #8f959e) 14%, transparent);
+}
+.dim-jh-modelBadge[data-tone="success"] {
+  color: #00a870;
+  background: color-mix(in srgb, #00a870 14%, transparent);
+}
+.dim-jh-modelBadge[data-tone="warning"] {
+  color: #fa8c16;
+  background: color-mix(in srgb, #fa8c16 14%, transparent);
+}
+.dim-jh-modelBadge[data-tone="info"] {
+  color: #2f7cf6;
+  background: color-mix(in srgb, #2f7cf6 14%, transparent);
+}
 .dim-jh-modelRestore {
   flex: none;
   padding: 2px 10px;

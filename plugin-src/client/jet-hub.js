@@ -3056,6 +3056,61 @@ function ModelToggle({ provider, model, busy, onToggle, onRestore }) {
             + '纯积分制账号通常属于这种情况；换一个有福利包的账号即可。',
         }, '需福利包')
         : null,
+      /**
+       * ★ **活动/限制徽标**（2026-12-03，如 trae 的「闲时 5 折」/「会员专属」）。
+       *
+       * ## 数据来源
+       *
+       * 服务端 `RpcModelListEntry.badge`（见 `types.ts`），由适配器在
+       * `toCatalogEntry` 里用 `promotionBadgeFor(...)` **现算**（时钟与目录同一次快照）。
+       * 客户端**不重算** —— 没有上游活动数据，自己算只能瞎猜。
+       *
+       * ## ⚠️ 与「需福利包」不是一件事
+       *
+       * - `benefitOnly` 是**请求形态**要求（必须带 `maas_type: benefit`）；
+       * - `badge` 是**上游活动/权限**（折扣、会员专属）。
+       * 两者可以同时出现，故各画一枚，不合并。
+       *
+       * ## ⚠️ 位置与可读性
+       *
+       * 与「需福利包」同样放在 id **之前**：`dim-jh-modelId` 有 `max-width: 46%`
+       * 与 ellipsis，挂后面会被挤到行尾、窄面板下先被裁掉 —— 而徽标的全部价值
+       * 就是「一眼看见」。
+       *
+       * ⚠️ **文案两种形状都要认**：宿主 `LlmModelBadge.text` 可能是
+       *   `string`（单语）或 `{ en, zh, ... }`（分语）。取 `zh` 优先，
+       *   回退 `en`，再回退到第一个字符串值 —— 都不行就**不画**
+       *   （画一个 `[object Object]` 比不画糟得多）。
+       */
+      ...(() => {
+        const badge = model.badge;
+        if (badge === null || typeof badge !== 'object') return [];
+        const raw = badge.text;
+        let text = '';
+        if (typeof raw === 'string') text = raw;
+        else if (raw !== null && typeof raw === 'object') {
+          const obj = raw;
+          if (typeof obj.zh === 'string' && obj.zh.length > 0) text = obj.zh;
+          else if (typeof obj.en === 'string' && obj.en.length > 0) text = obj.en;
+          else {
+            for (const v of Object.values(obj)) {
+              if (typeof v === 'string' && v.length > 0) { text = v; break }
+            }
+          }
+        }
+        const trimmed = text.trim();
+        if (trimmed.length === 0) return [];
+        const tone = typeof badge.tone === 'string' ? badge.tone : 'neutral';
+        const color = typeof badge.color === 'string' ? badge.color : undefined;
+        return [React.createElement('span', {
+          key: 'badge',
+          className: 'dim-jh-modelBadge',
+          'data-tone': tone,
+          /** 上游给了颜色就照用（与宿主 `LlmModelBadge.color` 同语义）。 */
+          ...(color === undefined ? {} : { style: { color } }),
+          title: trimmed,
+        }, trimmed)];
+      })(),
       React.createElement('code', { className: 'dim-jh-modelId' }, model.id),
       /**
        * 模型介绍（**第二行**，2026-11-17）。
