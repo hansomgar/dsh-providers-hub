@@ -103,6 +103,18 @@ interface Envelope {
   code: number
   message: string
   data: Record<string, unknown> | undefined
+  /**
+   * ★ **HTTP 状态码**（2026-12-03 补，为账单退避重试所需）。
+   *
+   * ⚠️ 与 `code` 是**两件事**，不得混用：
+   * - `code` 是**业务码**（上游信封里的 `code`，`0` = 成功）；
+   * - `status` 是**传输层状态码**（200 / 500 / …；`-1` = 没拿到响应）。
+   *
+   * 缺了它就无法区分「上游 500 瞬时故障（该重试）」与
+   * 「404 请求写错（重试只会白打）」—— 这两者在旧结构里**同形**
+   * （都是 `ok: false` + 一个大数字）。
+   */
+  status: number
 }
 
 /** 解析信封；`code === 0` 为成功。 */
@@ -117,7 +129,7 @@ function parseEnvelope(payload: unknown, status: number): Envelope {
   const data = typeof record.data === 'object' && record.data !== null && !Array.isArray(record.data)
     ? record.data as Record<string, unknown>
     : undefined
-  return { ok: code === 0, code, message, data }
+  return { ok: code === 0, code, message, data, status }
 }
 
 /** 读成有限数字；非法返回 undefined（**不编造 0**）。 */
@@ -169,8 +181,116 @@ async function requestJson(
       code: -1,
       message: error instanceof Error ? error.message : String(error),
       data: undefined,
+      /** ★ `-1` = **没拿到响应**（网络/超时）。重试判据把它当瞬时故障。 */
+      status: -1,
     }
   }
+}
+
+/**
+ * ★ **账单接口的退避重试参数**（2026-12-03 用户要求）。
+ *
+ * ⚠️ **常量必须声明在 `requestJsonWithRetry` 之前**：那是 `const`（不提升），
+ *   而函数体内直接读它们。虽然函数在模块初始化后才被调用（不会真触发 TDZ），
+ *   但把常量放在使用点**之后**是纯陷阱 —— 本仓记录过 TDZ 白屏事故
+ *   （`renderSplitNote` 那次），同类形态一律按「声明在使用之前」写。
+ *
+ * ## 为什么需要重试（真机取证）
+ *
+ * 上游账单端点（`/api/web/points/v2/bills`）的 ClickHouse 后端会**间歇性**
+ * 内存超限。同一个账号在不同时刻打，会交替拿到：
+ *
+ * ```
+ * HTTP 500 {"biz_code":"COMMON_INTERNAL_ERROR","code":999999,
+ *   "details":"... Memory limit (for user) exceeded: would use 2.20 TiB,
+ *              maximum: 9.10 GiB ... table sensecode.point_bills_local ...
+ *              SQLSTATE: 53000"}
+ * ```
+ *
+ * 也见过另一种形态（ClickHouse 节点拒绝连接）：
+ * `dial tcp 192.18.0.20:9000: connect: connection refused`
+ *
+ * ⇒ 瞬时服务端故障，隔一两秒重发通常就好。不重试的后果：那一次查询
+ *   直接降级成「每日积分（到期未知）」—— 而**积分总额仍准**（走 `/balance`），
+ *   用户会以为「到期日丢了」。
+ *
+ * ## 判据（**只重试服务端瞬时故障**）
+ *
+ * | 情形 | 重试？ | 理由 |
+ * |---|---|---|
+ * | HTTP **5xx** | ✅ | 服务端故障，重发可能成功 |
+ * | HTTP **429** | ✅ | 限流，退避后可能放行 |
+ * | 传输异常（`status: -1`）| ✅ | 网络/超时，同上 |
+ * | HTTP **4xx**（401/403/404…）| ❌ | **确定性**拒绝，重试只会白打 |
+ * | 业务码非 0 且 HTTP 2xx | ❌ | 业务层明确表态 |
+ *
+ * ⚠️ **不带 `type=income` 时上游回 `404 page not found`**（实测）——
+ *   那是请求写错，不是上游故障。按 4xx 不重试 ⇒ 配置错误不会变成
+ *   「重试 3 次再失败」，诊断信息不丢。
+ *
+ * ## 退避量
+ *
+ * 基数 300ms、指数翻倍（300 / 600），共 **3 次尝试**（2 次重试）。
+ * 最坏额外延时 `300 + 600 = 900ms`（不含请求本身耗时）。
+ * ⚠️ 面板打开是**同步等待**路径，不允许无限拖；取 3 次是因为上游故障
+ *   要么一两秒内恢复、要么持续很久（持续时重试 10 次只是让面板卡 5 秒）。
+ */
+const RACCOON_BILLS_RETRY_BASE_MS = 300
+const RACCOON_BILLS_ATTEMPTS = 3
+
+/** 该 HTTP 状态 / 传输异常是否属于「值得重试的瞬时故障」。 */
+function isRaccoonBillsTransient(status: number): boolean {
+  /** `status < 0` = 传输异常（`requestJson` 用 `status: -1` 表示）。 */
+  if (status < 0) return true
+  if (status === 429) return true
+  return status >= 500 && status <= 599
+}
+
+/** 可注入的睡眠（单测靠它跳过真实等待）。 */
+type RaccoonSleep = (ms: number) => Promise<void>
+
+const raccoonDefaultSleep: RaccoonSleep = (ms) => new Promise((resolve) => {
+  setTimeout(resolve, ms)
+})
+
+/**
+ * ★ **带退避重试的 `requestJson`**（2026-12-03，目前只给账单端点用）。
+ *
+ * ## 为什么不直接改 `requestJson`
+ *
+ * 其余端点（`/balance`、签到、登录奖励、onboarding）**实测稳定**，
+ * 给它们加重试是纯粹的额外往返与延迟。上游那个间歇性故障**只出现在账单**上
+ * （ClickHouse 的 `point_bills_local` 表内存超限）。
+ *
+ * ⚠️ 但要留一条后路：若哪天别的端点也开始抖，判据与循环可直接复用，
+ *    只需把调用点换成这个函数。
+ *
+ * ## 为什么在**每一页**都重试，而不是只重试第一页
+ *
+ * 翻页途中某一页失败时，原实现返回「已拿到的部分」。那对「判定奖励是否已领」
+ * 够用，但对**逐笔到期**是错的：少一页就少几笔批次 ⇒ 金额算少 ⇒
+ * 差额落进「到期未知」包（正是用户报障的形态）。
+ * 每一页各自重试能把这类**静默少算**压到最低。
+ */
+async function requestJsonWithRetry(
+  url: string,
+  credential: RaccoonCredential,
+  product: RaccoonProduct,
+  init: { method: string; body?: string },
+  fetcher: typeof fetch,
+  sleep: RaccoonSleep,
+): Promise<Envelope> {
+  let last: Envelope = { ok: false, code: -1, message: '未发起请求', data: undefined, status: -1 }
+  for (let attempt = 0; attempt < RACCOON_BILLS_ATTEMPTS; attempt += 1) {
+    last = await requestJson(url, credential, product, init, fetcher)
+    if (last.ok) return last
+    /** 非瞬时故障 ⇒ **立刻返回**（4xx / 业务码拒绝，重试只会白打）。 */
+    if (!isRaccoonBillsTransient(last.status)) return last
+    /** 已是最后一次 ⇒ 不再睡（省掉最后一次无意义的等待）。 */
+    if (attempt === RACCOON_BILLS_ATTEMPTS - 1) break
+    await sleep(RACCOON_BILLS_RETRY_BASE_MS * 2 ** attempt)
+  }
+  return last
 }
 
 /** 构造一个资源包条目。 */
@@ -529,15 +649,6 @@ interface RaccoonBillItem {
  * v1 的前 50 条实测已被 `daily_grant` + `desktop` 占满，
  * `reward_grant` 零命中 ⇒ 领过的账号也会被判成「未领取」。
  *
- * @returns `null` 表示查不到（调用方不得编造 0）。
- */
-/**
- * 拉「收入」账单（只含发放记录，不含消耗）。
- *
- * ⚠️ **必须走 v2 + `type=income`**，理由见 {@link RACCOON_POINTS_V2_PREFIX}：
- * v1 的前 50 条实测已被 `daily_grant` + `desktop` 占满，
- * `reward_grant` 零命中 ⇒ 领过的账号也会被判成「未领取」。
- *
  * ## ★ 2026-12-01：补**游标翻页**
  *
  * 上游响应带 `has_more` + `next_cursor`（真机实测）。原先只取第一页
@@ -556,18 +667,20 @@ async function fetchRaccoonIncomeBills(
   product: RaccoonProduct,
   credential: RaccoonCredential,
   fetcher: typeof fetch,
+  sleep: RaccoonSleep = raccoonDefaultSleep,
 ): Promise<RaccoonBillItem[] | null> {
   const items: RaccoonBillItem[] = []
   let cursor: string | undefined
   for (let page = 0; page < RACCOON_BILLS_MAX_PAGES; page += 1) {
     const query = `${RACCOON_POINTS_V2_PREFIX}/bills?paging.limit=100&type=income`
       + (cursor === undefined ? '' : `&cursor=${encodeURIComponent(cursor)}`)
-    const envelope = await requestJson(
+    const envelope = await requestJsonWithRetry(
       `${product.apiBase}${query}`,
       credential,
       product,
       { method: 'GET' },
       fetcher,
+      sleep,
     )
     if (!envelope.ok || envelope.data === undefined) {
       /** 第一页就失败 ⇒ 查不到；后续页失败 ⇒ 保留已拿到的（部分数据仍可用）。 */
