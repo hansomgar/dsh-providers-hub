@@ -1315,7 +1315,7 @@ describe('供应商开关的样式约束（源码级回归）', () => {
     expect(styles).not.toMatch(/\.dim-jh-brand\s*\{/)
     expect(styles).not.toMatch(/\.dim-jh-brandName\s*\{/)
     // 语义兜底必须还在：删了标题不能把可访问名一起删掉。
-    expect(source).toContain("'aria-label': 'Jet Hub Provider 设置'")
+    expect(source).toContain("'aria-label': 'JetHub Provider 设置'")
   })
 })
 

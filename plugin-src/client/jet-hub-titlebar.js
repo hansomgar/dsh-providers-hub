@@ -50,7 +50,7 @@
 const TITLEBAR_ATTR = 'data-jet-hub-titlebar';
 
 /** 菜单项文案（与侧栏行、设置节保持同一个名字）。 */
-const TITLEBAR_LABEL = 'Jet Hub';
+const TITLEBAR_LABEL = 'JetHub';
 
 /** 注入项的模块级状态。 */
 const state = {

@@ -40,7 +40,7 @@ const STYLES = `
    ② 副标题「提供商凭据与多账号管理」（.dim-jh-brandDesc）—— 2026-10-06，
       按钮太多，副标题既显示不全又挤占页头高度。
    ⚠️ **两者都不要加回来**：设置页语义由 .dim-jh-page 的 aria-label
-   「Jet Hub Provider 设置」与宿主左侧「Jet Hub」导航项承担，不丢。 */
+   「JetHub Provider 设置」与宿主左侧「JetHub」导航项承担，不丢。 */
 
 /* 布局：对齐 dsh-im 的两栏 */
 .dim-jh-layout { display: flex; flex: 1; overflow: hidden; }

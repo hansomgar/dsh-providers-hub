@@ -429,7 +429,7 @@ export function planGroupsOf(rows) {
  *     空串表示完整 —— 渲染层据此决定要不要在胶囊上挂一个警示标记。
  */
 export function badgeView(input) {
-  const providerLabel = String(input?.providerLabel ?? 'Jet Hub');
+  const providerLabel = String(input?.providerLabel ?? 'JetHub');
   const preference = normalizeBadgePreference(input?.preference);
   const accounts = Array.isArray(input?.accounts) ? input.accounts : [];
   const subscription = input?.subscription;

@@ -57,7 +57,7 @@ import {
  * ⚠️ **模块级常量**而不是每次注册时新建：组件身份必须稳定。槽位每次重渲染若拿到
  * 一个新组件类型，React 会卸载重挂整棵子树（页面里所有本地状态丢失）。
  */
-const JetHubPageForSettings = withErrorBoundary(JetHubPage, { label: 'Jet Hub 设置页' });
+const JetHubPageForSettings = withErrorBoundary(JetHubPage, { label: 'JetHub 设置页' });
 
 /**
  * `main` 槽（中央主面板）里渲染的 `JetHubPage`。
@@ -65,7 +65,7 @@ const JetHubPageForSettings = withErrorBoundary(JetHubPage, { label: 'Jet Hub �
  * ⚠️ 与设置页那条**分开两个常量**：`withErrorBoundary` 的 `label` 要能区分
  * 「哪块坏了」（fallback 文案直接读它），而组件身份仍各自稳定。
  */
-const JetHubPageForMain = withErrorBoundary(JetHubPage, { label: 'Jet Hub 面板' });
+const JetHubPageForMain = withErrorBoundary(JetHubPage, { label: 'JetHub 面板' });
 
 /**
  * ★ **模块级的「打开 Jet Hub 面板」句柄**（2026-12-04）。
@@ -226,7 +226,7 @@ export function registerJetHubPanelEntries(ctx, rpcCall) {
           name: 'sidebar.panellist',
           id: JET_HUB_PANEL_KEY,
           order: JET_HUB_SIDEBAR_ORDER,
-          label: () => 'Jet Hub',
+          label: () => 'JetHub',
         }, JetHubSidebarIcon);
         return;
       }
@@ -307,7 +307,7 @@ export function registerJetHubPanelEntries(ctx, rpcCall) {
           name: 'settings.section',
           id: JET_HUB_PANEL_KEY,
           order: 50,
-          label: () => 'Jet Hub',
+          label: () => 'JetHub',
           inject: () => ({ rpcCall }),
         }, JetHubPageForSettings);
         return;

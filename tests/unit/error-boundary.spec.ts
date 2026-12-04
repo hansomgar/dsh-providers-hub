@@ -211,8 +211,8 @@ describe('withErrorBoundary', () => {
     const Boom = () => {
       throw new Error('x')
     }
-    const a = withErrorBoundary(Boom, { label: 'Jet Hub 设置页' })
-    const b = withErrorBoundary(Boom, { label: 'Jet Hub 面板' })
+    const a = withErrorBoundary(Boom, { label: 'JetHub 设置页' })
+    const b = withErrorBoundary(Boom, { label: 'JetHub 面板' })
 
     const renderFallback = (Guarded) => {
       const inst = new Guarded({})
@@ -220,8 +220,8 @@ describe('withErrorBoundary', () => {
       return collectText(inst.render()).join(' | ')
     }
 
-    expect(renderFallback(a)).toContain('Jet Hub 设置页')
-    expect(renderFallback(b)).toContain('Jet Hub 面板')
+    expect(renderFallback(a)).toContain('JetHub 设置页')
+    expect(renderFallback(b)).toContain('JetHub 面板')
     expect(renderFallback(a)).not.toBe(renderFallback(b))
   })
 

@@ -202,7 +202,7 @@ describe('panel-entry 接线（行为级）', () => {
 
     const component = mainSlotComponent(main.component)
     const text = assertIsBoundary(component, 'main 槽渲染的组件')
-    expect(text, "main 槽的 label 必须是「Jet Hub 面板」").toContain('Jet Hub 面板')
+    expect(text, "main 槽的 label 必须是「JetHub 面板」").toContain('JetHub 面板')
   })
 
   /**
@@ -228,7 +228,7 @@ describe('panel-entry 接线（行为级）', () => {
     expect(settings, 'settings.section 没有注册').toBeTruthy()
 
     const text = assertIsBoundary(settings.component, 'settings.section 注册的组件')
-    expect(text, "settings.section 的 label 必须是「Jet Hub 设置页」").toContain('Jet Hub 设置页')
+    expect(text, "settings.section 的 label 必须是「JetHub 设置页」").toContain('JetHub 设置页')
   })
 
   /**
@@ -247,7 +247,7 @@ describe('panel-entry 接线（行为级）', () => {
     const mainText = assertIsBoundary(mainSlotComponent(main.component), 'main')
     const settingsText = assertIsBoundary(settings.component, 'settings')
 
-    expect(mainText, 'main 槽自称了设置页').not.toContain('Jet Hub 设置页')
-    expect(settingsText, 'settings.section 自称了面板').not.toContain('Jet Hub 面板')
+    expect(mainText, 'main 槽自称了设置页').not.toContain('JetHub 设置页')
+    expect(settingsText, 'settings.section 自称了面板').not.toContain('JetHub 面板')
   })
 })

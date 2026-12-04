@@ -37,7 +37,7 @@ export function callManagementRpc(connection, channel, method, payload, signal) 
 export function unwrapRpcResult(result) {
   if (result?.ok === true) return result.value
   if (result?.ok === false) {
-    const error = new Error(result.error?.message || 'Jet Hub API 请求失败')
+    const error = new Error(result.error?.message || 'JetHub API 请求失败')
     error.code = result.error?.code
     throw error
   }

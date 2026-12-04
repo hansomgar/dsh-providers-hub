@@ -52,7 +52,7 @@ const OPTIONS = [
 const CARD_TITLE = '面板入口';
 
 /** 正常态描述：一句话讲清互斥语义。 */
-const CARD_DESC = '决定 Jet Hub 出现在哪里。两个入口是同一个页面，任一时刻只保留一个。';
+const CARD_DESC = '决定 JetHub 出现在哪里。两个入口是同一个页面，任一时刻只保留一个。';
 
 /**
  * 读取失败时的描述。

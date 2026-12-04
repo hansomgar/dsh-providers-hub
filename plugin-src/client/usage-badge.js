@@ -3444,7 +3444,7 @@ function UsageBadgeActive(props) {
         className: 'dim-jh-badgeScroll',
       }, accounts.length === 0
         ? [React.createElement('div', { key: 'empty', className: 'dim-jh-badgeNote' },
-          value?.disabledCount > 0 ? '该渠道的账号全部已停用' : '该渠道还没有账号（可在 Jet Hub 设置页添加）')]
+          value?.disabledCount > 0 ? '该渠道的账号全部已停用' : '该渠道还没有账号（可在 JetHub 设置页添加）')]
         : shown.map((row) => {
           /**
            * ★ **每个账号只占一行**（2026-11-18 用户要求「两行合并成一行」）。

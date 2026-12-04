@@ -14491,7 +14491,7 @@ export function JetHubPage({ rpcCall }) {
         className: 'dim-jh-modal dim-jh-settingsModal',
         role: 'dialog',
         'aria-modal': 'true',
-        'aria-label': 'Jet Hub 设置',
+        'aria-label': 'JetHub 设置',
       },
         React.createElement('div', { className: 'dim-jh-modalHead' },
           React.createElement('div', { className: 'dim-jh-modalTitle' }, '设置'),
@@ -15010,7 +15010,7 @@ export function JetHubPage({ rpcCall }) {
         : React.createElement('div', null, `上次：${a.lastResult}`));
   }
 
-  return React.createElement('section', { className: 'dim-jh-page', 'aria-label': 'Jet Hub Provider 设置' },
+  return React.createElement('section', { className: 'dim-jh-page', 'aria-label': 'JetHub Provider 设置' },
     // ⚠️⚠️ **整个页头已删除**（用户 2026-11-06 要求：「将顶部的按钮功能移动
     //     侧边栏底部单独一行，增加设置按钮将备份/恢复/渠道原生搜索归到设置里」；
     //     随后追加「将供应商也放入设置」）。
