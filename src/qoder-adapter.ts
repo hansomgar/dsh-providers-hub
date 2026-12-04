@@ -819,6 +819,38 @@ function resolveChunkTimeoutMs(): number {
 }
 
 /**
+ * ★★★ **等响应头**的超时（毫秒），可用 `DSH_QODER_HEADER_TIMEOUT_MS` 覆盖。
+ *
+ * ## 为什么必须单独一格（上游 `18f254dd` 修的正是这里，本 fork 原缺）
+ *
+ * 我们的三个超时预算**全部作用在拿到 `Response` 之后**：
+ *
+ * | 阶段 | 修前 | 现在 |
+ * |---|---|---|
+ * | 建连 / 发请求 | 无 | —（由 `options.signal` 兜）|
+ * | **等响应头** | **无** ← 缺陷 | **本常量** |
+ * | 读到第一帧 | `firstTokenTimeoutMs`（120s）| 同 |
+ * | 后续帧 | `chunkTimeoutMs`（120s）| 同 |
+ *
+ * ⇒ 上游**收下请求但不回响应头**时，`await fetcher(...)` 永久挂住，
+ * 而首字计时器**根本没启动**（还没进读取循环）。界面表现就是
+ * 「深度求索中……x 分 x 秒」一直数下去，**零错误**。
+ *
+ * ⚠️ 这与 issue #191 报障的「无限转圈且无任何报错」**逐字吻合** ——
+ *   当时被误判成「上游排队」，实际是卡在这一格没有任何预算。
+ *
+ * ⚠️ 默认取 **120s**，与首字超时同值：两者都是「上游已接受请求但没吐东西」，
+ *   给同一个耐心更符合直觉，也避免出现「头等 60s 就放弃、首字却能等 120s」的怪现象。
+ */
+function resolveHeaderTimeoutMs(): number {
+  const raw = process.env.DSH_QODER_HEADER_TIMEOUT_MS
+  if (raw === undefined || raw.length === 0) return 120_000
+  const parsed = Number.parseInt(raw, 10)
+  /** ⚠️ 与 `resolveQueueTimeoutMs` 同口径：`0` 是**合法**配置（= 关掉本超时）。 */
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 120_000
+}
+
+/**
  * 单次原生搜索请求的预算（毫秒）。
  *
  * ⚠️ **与 `buddy-adapter.ts` 的 `NATIVE_SEARCH_TIMEOUT_MS` 同值同义**（两边各写
@@ -3011,14 +3043,52 @@ export class QoderAdapter extends LlmAdapter {
     //    载荷里（签名覆盖 payload + key + date + body + path），且只补缺失，
     //    所以不会碰 `Authorization` 里的 `Bearer COSY.<载荷>.<签名>`。
     applyQoderAlignmentHeaders(headers)
+    /**
+     * ★★★ **等响应头必须有预算**（本 fork 补齐上游 `18f254dd`）。
+     *
+     * 修前这里只透传 `options.signal` ⇒ 上游收下请求却不回响应头时
+     * `await` 永久挂住，而首字/分片两个超时**都还没开始计时**
+     * （它们作用在 `response.body` 的读取上）⇒ 界面无限「深度求索中」、零报错。
+     *
+     * ⚠️ **必须能区分「用户取消」与「本超时」**：两者都会让 fetch 抛 `AbortError`。
+     *   用 `timedOut` 标志在 catch 里分流，否则用户主动停止会被报成「超时」。
+     */
+    const headerTimeoutMs = resolveHeaderTimeoutMs()
+    const controller = new AbortController()
+    let timedOut = false
+    /** 把宿主的取消信号**接进来**（不替换它，两路都能中止）。 */
+    const forwardAbort = (): void => controller.abort(options.signal?.reason)
+    if (options.signal?.aborted === true) controller.abort(options.signal.reason)
+    else options.signal?.addEventListener('abort', forwardAbort, { once: true })
+    /**
+     * ⚠️ `headerTimeoutMs === 0` 是合法配置 = **关掉本超时**（回到旧行为）。
+     *   此时不建定时器。
+     */
+    const headerTimer = headerTimeoutMs > 0
+      ? setTimeout(() => { timedOut = true; controller.abort() }, headerTimeoutMs)
+      : undefined
+    headerTimer?.unref?.()
     try {
       return await fetcher(request.url, {
         method: 'POST',
         headers,
         body: request.body,
-        signal: options.signal,
+        signal: controller.signal,
       })
     } catch (error) {
+      /**
+       * ★ 本超时命中：给一条**可操作**的错误，而不是让它默默挂着。
+       * ⚠️ 码必须是 `TIMEOUT`（宿主 `DEFAULT_RETRYABLE_CODES` 里的可重试档），
+       *   不能归 `AUTH` / `QUOTA` —— 那两个会被宿主换成固定文案，把线索吞掉。
+       */
+      if (timedOut) {
+        throw new LlmError(
+          `qoder: 等待响应头超时（${Math.round(headerTimeoutMs / 1000)}s 内未收到任何响应头）`
+          + '；上游可能正把请求排进队列（issue #191），或连接已被对端静默丢弃',
+          'TIMEOUT',
+          { cause: error as Error },
+        )
+      }
       if (options.signal?.aborted) throw error
       if (isTransportError(error)) {
         /**
@@ -3033,6 +3103,14 @@ export class QoderAdapter extends LlmAdapter {
           'TRANSPORT', { cause: error as Error })
       }
       throw error
+    } finally {
+      /**
+       * ⚠️ **必须清理**（否则每次请求都留一个已触发的 setTimeout 与一个
+       *   挂在宿主 signal 上的监听器）：长会话里 `MaxListenersExceededWarning`
+       *   会把日志刷满，而那条警告指向的是宿主的 signal、看不出根因。
+       */
+      if (headerTimer !== undefined) clearTimeout(headerTimer)
+      options.signal?.removeEventListener('abort', forwardAbort)
     }
   }
 }
