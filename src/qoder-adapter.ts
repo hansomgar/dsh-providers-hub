@@ -94,7 +94,7 @@ import {
  * ★ 身份串剥离（issue #191）：Qoder 会把「system prompt 里含非 Qoder Harness
  * 自述」的请求丢进一条永不返回的队列 ⇒ 发请求前删掉那句。
  */
-import { stripQoderBlockedIdentity, stripQoderSystemIdentity } from './qoder-identity.js'
+import { rewriteQoderBlockedIdentity, rewriteQoderSystemIdentity } from './qoder-identity.js'
 
 /**
  * 本模块内使用的别名（`export { … as …
@@ -1929,7 +1929,7 @@ export class QoderAdapter extends LlmAdapter {
      * ⚠️ 与本仓 marvis 的取证同源：「上游准入扫描**只看 `messages[]` 内的
      *   system 块**」（见 `marvis-identity.ts`）。
      */
-    const messages = stripQoderSystemIdentity(serializeMessages(options.messages, imageUrls))
+    const messages = rewriteQoderSystemIdentity(serializeMessages(options.messages, imageUrls))
     /**
      * ★★★ **剥离会让上游无尽排队的身份串**（本仓 issue #191）。
      *
@@ -1945,7 +1945,7 @@ export class QoderAdapter extends LlmAdapter {
      * ⚠️ 只在 `options.system` 非空时才过一遍（空串没东西可剥，省一次正则）。
      */
     const systemText = options.system !== undefined && options.system.length > 0
-      ? stripQoderBlockedIdentity(options.system)
+      ? rewriteQoderBlockedIdentity(options.system)
       : undefined
 
     /** 最后一条 user 消息即本轮提问；其余作为历史。 */
