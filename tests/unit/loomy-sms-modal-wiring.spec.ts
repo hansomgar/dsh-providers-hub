@@ -95,8 +95,51 @@ describe('★★★ 短信登录弹窗组件', () => {
 
 describe('★★★ 接入 createAccount（默认弹短信窗）', () => {
   it('★★★ 点新建账号必须先弹短信窗，且不发 RPC', () => {
-    const at = HUB.indexOf("if (provider === 'loomy' && options !== undefined && options.skipSmsModal !== true)")
-    expect(at, '★★★ Loomy 必须有专属分支').toBeGreaterThan(0)
+    /**
+     * ⚠️⚠️ **这条用例第一版是「无牙的假绿」**（真实缺陷，2026-12-04 用户报障
+     * 「内联短信弹窗怎么没见有生效」）。
+     *
+     * 第一版写法：
+     * ```ts
+     * const at = HUB.indexOf("if (provider === 'loomy' && options !== undefined && options.skipSmsModal !== true")
+     * ```
+     * 它把**当时的错误条件**当成锚点。而那个条件在 `createAccount()` 无参调用时
+     * `options === undefined` ⇒ `options !== undefined` 恒 false ⇒ **整个判断恒假**
+     * ⇒ 弹窗永远不打开。用例却因为「字面量存在」而全绿。
+     *
+     * ⇒ 改成**行为级**：把条件本身抽出来做真值表断言，而不是查它是否存在。
+     */
+    /**
+     * ⚠️ 条件里含**嵌套括号**（`!(options !== undefined && ...)`），
+     *   `[^)]+?` 那种正则会提前截断 ⇒ 必须按**行**取，再整体求值。
+     */
+    const line = HUB.split('\n').find((l) => l.includes("if (provider === 'loomy' && "))
+    expect(line, '★★★ 必须找得到 loomy 的早退闸门').toBeDefined()
+    /** 从整行里取出 `&&` 之后、末尾 `) {` 之前的条件表达式。 */
+    const cond = line.slice(line.indexOf('&&') + 2, line.lastIndexOf(') {'))
+    /**
+     * 逐条核对真值（这是本条用例的核心）：
+     * - `options === undefined`（点「+ 新建账号」的**默认路径**）⇒ 必须**进**弹窗
+     * - `options.skipSmsModal === true`（「其他方式」）⇒ 必须**不进**弹窗
+     */
+    const entersModal = (options) => {
+      // eslint-disable-next-line no-new-func
+      return new Function('options', `return (${cond});`)(options)
+    }
+    expect(
+      entersModal(undefined),
+      '★★★ 默认路径（无参调用）必须进弹窗 —— 第一版恒假就是在这里翻的车',
+    ).toBe(true)
+    expect(
+      entersModal({ skipSmsModal: false }),
+      '★★ 显式 false 也要进弹窗',
+    ).toBe(true)
+    expect(
+      entersModal({ skipSmsModal: true }),
+      '★★★ 「其他方式」必须**不进**弹窗（否则死循环弹回）',
+    ).toBe(false)
+
+    const at = HUB.indexOf(line)
     const block = HUB.slice(at, at + 300)
     expect(block, '★★ 必须开弹窗').toContain('setLoomySmsModal(')
     expect(
@@ -146,6 +189,129 @@ describe('★★★ 接入 createAccount（默认弹短信窗）', () => {
     const doneAt = block.indexOf('res.done === true')
     const closeAt = block.indexOf('setLoomySmsModal(null)')
     expect(closeAt, '★ 成功时才关').toBeGreaterThan(doneAt)
+  })
+})
+
+describe('★★★ 右上角按钮必须是白底（用户要求）', () => {
+  const STYLES = readFileSync(resolve(process.cwd(), 'plugin-src/client/jet-hub-styles.js'), 'utf8')
+
+  it('★★★ 必须用专属白底类，不能复用灰底的 modelRestore', () => {
+    /**
+     * ⚠️ 用户原话：「其他方式按钮不需要做成灰色，现在它是灰色的，
+     *   鼠标移动过去才变成白色的，你直接做成白色的就行」。
+     *
+     * ⚠️ **不能直接改 `.dim-jh-modelRestore`**：它还被模型列表的
+     *   「重新显示」用着（jet-hub.js:3157），改它会波及那张表。
+     */
+    expect(MODAL, '★★★ 必须用独立类').toContain("className: 'dim-jh-modalGhostAction'")
+    expect(MODAL, '★★★ 不得再用灰底那个类').not.toContain("className: 'dim-jh-modelRestore'")
+  })
+
+  it('★★★ 常态必须是白底（不是 hover 才白）', () => {
+    const rule = /\.dim-jh-modalGhostAction \{([\s\S]*?)\}/u.exec(STYLES)
+    expect(rule, '★★★ 必须存在该类的规则').not.toBeNull()
+    const body = rule[1]
+    expect(
+      body,
+      '★★★ 背景必须是 bg-layer-1（白），且**写在基础规则里**（不是只在 :hover 里）',
+    ).toMatch(/background:\s*var\(--dsw-alias-bg-layer-1/u)
+    /** 反向：基础规则里不得出现灰底 token */
+    expect(
+      body,
+      '★★★ 基础规则不得用 bg-layer-2（那是灰底，正是用户要改掉的）',
+    ).not.toMatch(/--dsw-alias-bg-layer-2/u)
+  })
+
+  it('★★★ 白底按钮必须有可见边框（否则同色背景下等于没有按钮）', () => {
+    /**
+     * ⚠️ 实测：浅色主题下 `bg-layer-1/2/3` **全部等于同一个白**
+     *   （`--dsw-static-neutral-bluish-00`）⇒ 白底按钮放在白底弹窗里
+     *   **只能靠边框区分**。没有边框 = 用户看不到按钮。
+     */
+    const rule = /\.dim-jh-modalGhostAction \{([\s\S]*?)\}/u.exec(STYLES)
+    expect(
+      rule[1],
+      '★★★ 必须有 border',
+    ).toMatch(/border:\s*1px solid var\(--dsw-alias-border-l4/u)
+  })
+
+  it('★★★ 样式块不得引入反引号（仓内红线）', () => {
+    /**
+     * ⚠️ 我第一版在注释里写了反引号 ⇒ 反引号从 2 变 18 ⇒
+     *   **模板字符串提前闭合、构建直接崩**（实测 build.mjs 报错退出）。
+     *   本条是这条红线的守卫。
+     */
+    const count = (STYLES.match(/\x60/g) ?? []).length
+    expect(count, '★★★ jet-hub-styles.js 只允许 STYLES 首尾 2 个反引号').toBe(2)
+  })
+})
+
+describe('★★★ 焦点流转与回车提交（用户要求）', () => {
+  it('★★★ 弹窗打开必须自动聚焦手机号框', () => {
+    /**
+     * ⚠️ 依赖数组必须是 []：写成 [phone] 会在**每敲一个字符**时重新聚焦，
+     *   光标跳走、输入体验直接崩。这条锁的就是它。
+     */
+    expect(MODAL, '★★ 必须有 phoneRef').toMatch(/const phoneRef = React\.useRef\(null\)/u)
+    expect(MODAL, '★★ 挂载即聚焦').toMatch(/phoneRef\.current\?\.focus\(\)/u)
+    expect(
+      MODAL,
+      '★★★ 聚焦 effect 的依赖必须是空数组（写成 [phone] 会每键重聚焦）',
+    ).toMatch(/React\.useEffect\(\(\) => \{\s*phoneRef\.current\?\.focus\(\);\s*\}, \[\]\)/u)
+  })
+
+  it('★★★ 发码成功后必须把焦点移到验证码框', () => {
+    expect(MODAL, '★★ 必须有 codeRef').toMatch(/const codeRef = React\.useRef\(null\)/u)
+    /** 焦点切换必须在 handleSend 的**成功分支**里 */
+    const at = MODAL.indexOf('const handleSend = async')
+    const block = MODAL.slice(at, at + 1600)
+    expect(block, '★★ 成功分支要聚焦验证码框').toMatch(/codeRef\.current\?\.focus\(\)/u)
+    /**
+     * ⚠️ 顺序：必须在 setCountdown(60)（= 确认成功）**之后**，
+     *   不能在发请求之前 —— 失败时用户多半要改手机号，抢焦点反而碍事。
+     */
+    const okAt = block.indexOf('setCountdown(60)')
+    const focusAt = block.indexOf('codeRef.current?.focus()')
+    expect(focusAt, '★★★ 聚焦必须在确认成功之后').toBeGreaterThan(okAt)
+  })
+
+  it('★★★ 两个输入框都必须挂 ref', () => {
+    expect(MODAL, '★★ 手机号框').toMatch(/ref: phoneRef/u)
+    expect(MODAL, '★★ 验证码框').toMatch(/ref: codeRef/u)
+  })
+
+  it('★★★ 回车必须能提交（手机号→发码 / 验证码→登录）', () => {
+    /** 两个输入框各一个 onKeyDown，共 2 处 Enter 判断 */
+    const enters = MODAL.match(/event\.key !== 'Enter'/g) ?? []
+    expect(enters.length, '★★★ 必须是 2 处（手机号 + 验证码）').toBe(2)
+    const at = MODAL.indexOf('const handleSend = async')
+    const sendBlock = MODAL.slice(Math.max(0, at - 500), at + 200)
+    void sendBlock
+    /** 手机号框的回车走 handleSend */
+    const phoneInput = MODAL.slice(MODAL.indexOf('ref: phoneRef'), MODAL.indexOf("placeholder: '6 位验证码'"))
+    expect(phoneInput, '★★ 手机号框回车 → 发码').toMatch(/void handleSend\(\)/u)
+    /** 验证码框的回车走 handleSubmit */
+    const codeInput = MODAL.slice(MODAL.indexOf('ref: codeRef'))
+    expect(codeInput.slice(0, 900), '★★ 验证码框回车 → 登录').toMatch(/void handleSubmit\(\)/u)
+  })
+
+  it('★★★ 回车必须 preventDefault（否则将来包一层 form 就变整页刷新）', () => {
+    const prevents = MODAL.match(/event\.preventDefault\(\)/g) ?? []
+    expect(prevents.length, '★★★ 两处回车都要 preventDefault').toBeGreaterThanOrEqual(2)
+  })
+
+  it('★★ 验证码框的回车不得自带「是否已填」判据（会与 handleSubmit 重复）', () => {
+    /**
+     * ⚠️ handleSubmit 内部已有「请输入短信验证码」的判据。
+     *   在 onKeyDown 里再判一次就是**两份同义判据**（本仓红线）。
+     */
+    const at = MODAL.indexOf('ref: codeRef')
+    const block = MODAL.slice(at, at + 900)
+    expect(block, '★★ 直接调 handleSubmit 即可').toContain('handleSubmit()')
+    expect(
+      block,
+      '★★ 不得在 onKeyDown 里再判 code.length',
+    ).not.toMatch(/onKeyDown[\s\S]{0,400}code\.length/u)
   })
 })
 

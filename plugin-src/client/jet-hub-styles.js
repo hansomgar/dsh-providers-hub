@@ -1159,6 +1159,46 @@ const STYLES = `
   border-color: color-mix(in srgb, var(--dsw-alias-brand-primary, #1677ff) 40%, var(--dsw-alias-border-l2, #dfe1e5));
 }
 .dim-jh-modelRestore:disabled { opacity: 0.5; cursor: default; }
+/*
+ * ★ 弹窗右上角的「其他方式」按钮（2026-12-04 用户要求）。
+ *
+ * ⚠️ **为什么另起一个类而不是改上面那个 「.dim-jh-modelRestore」**：
+ *   那个类还被模型列表的「重新显示」用着（「jet-hub.js」 的 ModelToggle）。
+ *   改它会把那张表的按钮一起变样 —— 两处语义不同（一个是行内工具、
+ *   一个是弹窗头部的次级动作），不该共用一套观感。
+ *
+ * ⚠️ **用户原话**：
+ *   「其他方式按钮不需要做成灰色，现在它是灰色的，鼠标移动过去才变成白色的，
+ *    你直接做成白色的就行」
+ *   ⇒ 常态就是**白底**（不是 hover 才白），hover 只加深边框与文字。
+ *
+ * ⚠️ 白底用 「--dsw-alias-bg-layer-1」（内容层底色，浅色主题下即白），
+ *   不写死 「#fff」 —— 深色主题下会变成一块刺眼的白斑。
+ *
+ * ⚠️⚠️ **三层 bg 在浅色主题下是同一个白**（实测：
+ *   「bg-layer-1/2/3」 全部 = 「--dsw-static-neutral-bluish-00」）⇒
+ *   白底按钮放在白底弹窗里**会看不见边界**。故必须靠**边框**区分，
+ *   并且比常态按钮的 「border-l2」 再深一档（「border-l4」，摸不到时退回 l2）。
+ */
+.dim-jh-modalGhostAction {
+  flex: none;
+  padding: 2px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--dsw-alias-label-primary, #1f2329);
+  background: var(--dsw-alias-bg-layer-1, #fff);
+  /*
+   * ⚠️ 边框是白底按钮**唯一**的可见边界（同底色时没有它等于没有按钮）。
+   *   取 l4（比常态 l2 深一档）；老宿主没有 l4 时退回 l2，仍可见。
+   */
+  border: 1px solid var(--dsw-alias-border-l4, var(--dsw-alias-border-l2, #d0d3d9));
+  cursor: pointer;
+}
+.dim-jh-modalGhostAction:hover:not(:disabled) {
+  color: var(--dsw-alias-brand-primary, #1677ff);
+  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary, #1677ff) 40%, var(--dsw-alias-border-l2, #dfe1e5));
+}
+.dim-jh-modalGhostAction:disabled { opacity: 0.5; cursor: default; }
 /* 顶部批量恢复条 */
 .dim-jh-modelDeadBar {
   display: flex;

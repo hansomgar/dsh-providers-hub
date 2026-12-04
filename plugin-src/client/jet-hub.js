@@ -7755,7 +7755,7 @@ function ProviderPanel({
      *
      * @param {{ skipSmsModal?: boolean }} [options]
      */
-    if (provider === 'loomy' && options !== undefined && options.skipSmsModal !== true) {
+    if (provider === 'loomy' && !(options !== undefined && options.skipSmsModal === true)) {
       setLoomySmsModal({ accountId: '', error: '' });
       return;
     }

@@ -63,6 +63,26 @@ export function LoomySmsModal({
   const [sending, setSending] = React.useState(false);
   /** 倒计时秒数（发码成功后禁止立刻重发）。 */
   const [countdown, setCountdown] = React.useState(0);
+  /**
+   * ★ 两个输入框的 ref（2026-12-04 用户要求焦点流转）。
+   *
+   * ⚠️ 用 ref 而不是 `document.querySelector`：本弹窗可能同时存在多个实例
+   *   （虽然当前不会），查全局 DOM 会摸到别人的输入框。
+   */
+  const phoneRef = React.useRef(null);
+  const codeRef = React.useRef(null);
+
+  /**
+   * ★★★ **弹窗打开即聚焦手机号输入框**（用户要求）。
+   *
+   * ⚠️ 依赖数组必须是 `[]`（只在挂载时跑一次）。写成 `[phone]` 会在用户
+   *   每敲一个字符时重新聚焦 —— 光标跳到开头或选中全部，输入体验直接崩。
+   * ⚠️ `?.focus()` 而不是 `ref.current.focus()`：React 的 ref 在首次 effect
+   *   里可能还没挂上（受 StrictMode / 条件渲染影响），可选链避免首屏报错。
+   */
+  React.useEffect(() => {
+    phoneRef.current?.focus();
+  }, []);
 
   /**
    * 倒计时。
@@ -92,6 +112,14 @@ export function LoomySmsModal({
         say('验证码已发送，请查收短信', 'ok');
         /** 60 秒冷却：与讯飞侧 300 秒有效期相比留足重发余量。 */
         setCountdown(60);
+        /**
+         * ★★★ **发码成功后自动把焦点移到验证码框**（用户要求）。
+         *
+         * ⚠️ 放在 `await` **之后**（即确认发送成功才跳）：
+         *   发送失败时用户多半要改手机号，这时把焦点抢走反而碍事。
+         * ⚠️ 用 `?.` 防御：极端时序下 ref 可能已卸载（用户点了取消）。
+         */
+        codeRef.current?.focus();
       } else {
         say((res !== null && res !== undefined && res.message) || '发送失败，请重试', 'error');
       }
@@ -145,7 +173,12 @@ export function LoomySmsModal({
          */
         React.createElement('button', {
           type: 'button',
-          className: 'dim-jh-modelRestore',
+          /**
+           * ⚠️ **不能复用 `.dim-jh-modelRestore`**：那个类是灰底的（`bg-layer-2`），
+           *   而用户要求「直接做成白色」。它还被模型列表的「重新显示」复用，
+           *   改它会波及那张表 ⇒ 用本弹窗专属的 `.dim-jh-modalGhostAction`。
+           */
+          className: 'dim-jh-modalGhostAction',
           style: { marginLeft: 'auto' },
           title: '改用微信扫码登录（会打开一个登录窗口）',
           onClick: onUseOtherMethod,
@@ -166,6 +199,20 @@ export function LoomySmsModal({
             value: phone,
             disabled: busy,
             style: { flex: '1 1 auto' },
+            /** ★ 挂 ref：弹窗打开时自动聚焦它（见上方 effect）。 */
+            ref: phoneRef,
+            /**
+             * ★★★ **手机号框按回车 = 发验证码**（用户要求）。
+             *
+             * ⚠️ 必须 `preventDefault()`：否则在 `<form>` 上下文里会触发表单提交
+             *   （本弹窗没有 form，但这个习惯要保住 —— 否则将来有人包一层 form
+             *   就会变成「回车刷新整页」）。
+             */
+            onKeyDown: (event) => {
+              if (event.key !== 'Enter') return;
+              event.preventDefault();
+              void handleSend();
+            },
             onChange: (event) => setPhone(event.target.value),
           }),
           React.createElement('button', {
@@ -185,6 +232,21 @@ export function LoomySmsModal({
           value: code,
           disabled: busy,
           style: { width: '100%', boxSizing: 'border-box', marginBottom: '12px' },
+          /** ★ 挂 ref：发码成功后自动聚焦它（见 handleSend）。 */
+          ref: codeRef,
+          /**
+           * ★★★ **验证码框按回车 = 登录**（用户要求）。
+           *
+           * ⚠️ 同样 `preventDefault()`，理由同上。
+           * ⚠️ 直接 `handleSubmit()` 而不判「验证码是否已填」——
+           *   `handleSubmit` 内部已有该判据（会就地提示「请输入短信验证码」），
+           *   在这里再判一次就是**两份同义判据**（本仓红线）。
+           */
+          onKeyDown: (event) => {
+            if (event.key !== 'Enter') return;
+            event.preventDefault();
+            void handleSubmit();
+          },
           onChange: (event) => setCode(event.target.value),
         }),
 
