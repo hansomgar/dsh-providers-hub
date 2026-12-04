@@ -2315,3 +2315,65 @@ e2e 规格（`buddy-fingerprint-roles.e2e.spec.ts` / `buddy-first-message-role.e
   —— 该渠道**关不掉**思考：不下发时服务端 `reasoning_tokens` **8/8 无一次为 0**（中位 172）。
 - 它真正的可用性风险是同源的 `MAX_TOKENS_FLOOR`（小预算被思考烧光）。
 - 错误码两套：OfficeAce `ModelArts.81001`，workbuddy `11150`。
+
+
+## ⚠️⚠️ 「改标点」这类花招在本家**无效**，别照抄 qoder 的做法（2026-12-04 实测定案）
+
+起因：qoder / qodercn 那边的 DSH 身份句可以用「**句末句号换成感叹号**」绕过
+（那边指纹**含句号**，实测 0/5 被拦）。有人会想当然地把同一招搬到本家 ——
+**实测不行**，本节的三个数字就是为了挡住这次重复劳动。
+
+### 一、为什么本家不行（根因在表里，一行就够）
+
+`src/openai-gateway/tencent-fingerprint.ts` 那条 DSH 身份句规则：
+
+```js
+// `find` 刻意不带尾句点：一条同时覆盖带句点与不带句点两种形态。
+find: 'You are an AI agent powered by DeepSeek Harness',
+findRegex: 'You\\s+are\\s+an?\\s+AI\\s+(?:coding\\s+)?agent\\s*,?\\s*powered\\s+by\\s+(?:the\\s+)?DeepSeek\\s+Harness',
+```
+
+⇒ `find` **不含句号**、`findRegex` 也**不要求句号** ⇒ 改句号 / 去句号后
+「`powered by DeepSeek Harness`」这个相邻关系**仍然成立** ⇒ 照样 400/11128。
+
+⚠️ 与 qoder 的**本质差异**就在这里：qoder 的指纹把句号也纳入子串（所以极脆），
+   而本家**刻意去掉了句号**（所以标点花招无效）。
+
+### 二、实测（buddy / `copilot.tencent.com` / `deepseek-v4.1-flash` / 账号 `buddy-53b8288f`）
+
+| system 内容 | 结果 |
+|---|---|
+| 中性句 `You are a helpful assistant.` | ✅ 200 |
+| 原文 `…DeepSeek Harness.` | ⛔ **400/11128** |
+| **句号换感叹号** `…DeepSeek Harness!` | ⛔ **400/11128** |
+| **去掉句号** `…DeepSeek Harness` | ⛔ **400/11128** |
+| **方括号** `…powered by [DeepSeek Harness].` | ✅ **200** |
+| 圆括号 `…(DeepSeek Harness).` | ✅ 200 |
+| 全角 `…【DeepSeek Harness】.` | ✅ 200 |
+| 现用改写值（官方同形句） | ✅ 200 |
+
+### 三、方括号实测能过，但**决定不采用**（取舍已定，别再改）
+
+方括号能过是因为它把 `[` 插在 `DeepSeek` **前面**，打断了 `by\\s+DeepSeek` 的相邻关系。
+
+⚠️ 但那条规则的 `note` 早就预言过这个弱点了：
+
+> 而原来的等义改写把 `DeepSeek Harness` 这个 token **原样留着**，属于
+> 「只躲开了字面量、没解决身份」：上游一旦把名单从「整句逐字符」放宽成
+> **关键词/正则**，这一条立刻失效。
+
+⇒ **方括号 = 把 token 留在出站 system 里**，与当初被否掉的等义改写同一个弱点。
+   现用值**彻底不含该 token**，所以上游无论收窄还是放宽都不受影响。
+
+**定案（用户 2026-12-04 决定）：buddy / workbuddy 保持现用改写值不动。**
+不要为了「与 qoder 统一」改成感叹号或方括号 —— 前者实测 400，后者留 token。
+
+### 四、workbuddy 那句话本身**不拦**
+
+`note` 里已实测记录：该句在 `www.workbuddy.ai` 两模型**均不拦**（站点相关）
+⇒ 本表对 workbuddy 是**预先防御**，真实收益在 buddy 站。
+
+⚠️ 另记一条探针陷阱（本次新踩）：给 workbuddy 只发 `content-type/authorization/accept`
+   三个头会被判成「未批准渠道」⇒ **连中性对照都 400/11128 `request illegal`**；
+   补全 `X-Domain` / `X-Product-Code` / `X-Product` / `X-IDE-*` / `User-Agent` 后变 403（账号门控）。
+   ⇒ **基线不通就不能用来判内容判据**（与本仓「先筛基线放行账号」那条纪律同源）。
