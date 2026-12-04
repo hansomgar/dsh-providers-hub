@@ -90,6 +90,11 @@ import {
   type QueueInfo,
   type QueueStallTracker,
 } from './model-queue.js'
+/**
+ * ★ 身份串剥离（issue #191）：Qoder 会把「system prompt 里含非 Qoder Harness
+ * 自述」的请求丢进一条永不返回的队列 ⇒ 发请求前删掉那句。
+ */
+import { stripQoderBlockedIdentity } from './qoder-identity.js'
 
 /**
  * 本模块内使用的别名（`export { … as …
@@ -1876,8 +1881,22 @@ export class QoderAdapter extends LlmAdapter {
     //
     // 目录 key（`qfmodel` 等）只有这条路能用；公开端点是另一套通用名。
     const messages = serializeMessages(options.messages, imageUrls)
+    /**
+     * ★★★ **剥离会让上游无尽排队的身份串**（本仓 issue #191）。
+     *
+     * Qoder 的后台按 **system prompt 里的身份串** 路由：只要出现非 Qoder 的
+     * Harness 自述（DSH 默认注入 `You are an AI agent powered by DeepSeek Harness.`），
+     * 请求就被丢进一条**永不返回**的等待队列 —— HTTP 200 + 只有 keepalive，
+     * 零内容、零错误，界面上一直「深度求索中」。
+     *
+     * 报障者实测：关掉身份注入后**所有模型都可用**（issue #191 评论 12）。
+     * 这里做的是同一件事的**按渠道收窄版** —— 只影响 qoder / qodercn，
+     * 其它 provider 的 system 逐字节不变。
+     *
+     * ⚠️ 只在 `options.system` 非空时才过一遍（空串没东西可剥，省一次正则）。
+     */
     const systemText = options.system !== undefined && options.system.length > 0
-      ? options.system
+      ? stripQoderBlockedIdentity(options.system)
       : undefined
 
     /** 最后一条 user 消息即本轮提问；其余作为历史。 */
