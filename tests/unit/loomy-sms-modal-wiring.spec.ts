@@ -315,6 +315,85 @@ describe('★★★ 焦点流转与回车提交（用户要求）', () => {
   })
 })
 
+describe('★★★ 输入约束与关闭方式（用户要求）', () => {
+  it('★★★ 手机号框只允许输入数字', () => {
+    /**
+     * 用户原话：「手机号框只允许输入数字」
+     *
+     * ⚠️ 三层防护缺一不可：`type="tel"` / `inputMode="numeric"` 只管**软键盘**，
+     *   桌面端仍能敲字母、粘贴 `abc123` 也会原样留下。
+     *   真正丢弃非数字的是 onChange 里的 `replace(/\D/gu, '')`。
+     */
+    const at = MODAL.indexOf("placeholder: '11 位手机号'")
+    expect(at, '找得到手机号框').toBeGreaterThan(0)
+    const block = MODAL.slice(at, at + 1600)
+    expect(
+      block,
+      '★★★ onChange 必须过滤非数字',
+    ).toMatch(/replace\(\/\\D\/gu, ''\)/u)
+    expect(block, '★★ 必须仍走受控 setPhone').toContain('setPhone(next)')
+    /**
+     * ⚠️ 反向：不得改成 `type="number"` —— 它会带上下箭头、允许 `e`/`-`，
+     *   且非法输入时 `value` 取到空串（用户看不出为什么打不进去）。
+     */
+    expect(block, '★★ 不得用 type="number"').not.toContain("type: 'number'")
+  })
+
+  it('★★★ 手机号框必须同时限制长度（粘贴不走 maxLength）', () => {
+    /**
+     * ⚠️ `maxLength` 对**粘贴**不可靠（部分浏览器粘贴超长文本时它不生效）
+     *   ⇒ onChange 里要再 `slice(0, 11)`。
+     */
+    const at = MODAL.indexOf("placeholder: '11 位手机号'")
+    expect(
+      MODAL.slice(at, at + 1600),
+      '★★ onChange 里必须有 slice(0, 11)',
+    ).toMatch(/\.slice\(0, 11\)/u)
+  })
+
+  it('★★★ 点遮罩**不得**关闭弹窗', () => {
+    /**
+     * 用户原话：「弹窗不允许点其他地方关闭，只允许点取消和右上角的X」
+     *
+     * ⚠️ 这是**刻意与其余弹窗不一致**：`TodayCookieModal` / `DoubaoCookieModal`
+     *   都是「点遮罩即关闭」。本弹窗不照抄，因为它有半成品状态（已发码、倒计时在跑），
+     *   误点会让用户丢掉刚收到的验证码，而短信有频控、重发要等。
+     */
+    const at = MODAL.indexOf('dim-jh-modalOverlay')
+    expect(at, '找得到遮罩').toBeGreaterThan(0)
+    const block = MODAL.slice(at, at + 900)
+    expect(
+      block,
+      '★★★ 遮罩 onClick 里不得调 onClose',
+    ).not.toMatch(/event\.target === event\.currentTarget\)\s*onClose/u)
+    expect(block, '★★ 必须显式说明为什么不关').toMatch(/stopPropagation/u)
+  })
+
+  it('★★★ 右上角必须有 × 关闭按钮', () => {
+    /**
+     * ⚠️ 关掉遮罩关闭之后**必须补**这个出口 —— 否则用户只能滚到底部找「取消」。
+     */
+    const head = MODAL.slice(MODAL.indexOf('dim-jh-modalHead'), MODAL.indexOf('dim-jh-modalBody'))
+    expect(head, '★★ X 必须在 head 区（右上角）').toContain('dim-jh-modalCloseAction')
+    expect(head, '★★★ 必须调 onClose').toMatch(/onClick: onClose/u)
+    expect(head, '★★ 符号是 ×').toMatch(/\}, '×'\)/u)
+    /**
+     * ⚠️ `aria-label` 不可省：按钮文字是符号 `×`，屏幕阅读器会念成「乘号」
+     *   而不是「关闭」（与 `usage-badge.js` 同款处理）。
+     */
+    expect(head, '★★ 必须有 aria-label').toMatch(/aria-label': '关闭'/u)
+  })
+
+  it('★★ 弹窗必须保留两个明确出口（取消 + ×）', () => {
+    /** 用户原话：「只允许点取消和右上角的X」 */
+    expect(MODAL, '★★ 底部取消').toMatch(/\}, '取消'\)/u)
+    expect(MODAL, '★★ 右上角 ×').toMatch(/\}, '×'\)/u)
+    /** 两个都调 onClose */
+    const onCloses = MODAL.match(/onClick: onClose/g) ?? []
+    expect(onCloses.length, '★★ 两处 onClose').toBeGreaterThanOrEqual(2)
+  })
+})
+
 describe('★★★ 弹窗渲染与导入', () => {
   it('★★★ 必须 import 并渲染 LoomySmsModal', () => {
     expect(HUB, '★★ 导入').toContain("from './loomy-sms-modal.js'")

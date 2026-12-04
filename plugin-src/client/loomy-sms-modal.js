@@ -157,9 +157,24 @@ export function LoomySmsModal({
 
   return React.createElement('div', {
     className: 'dim-jh-modalOverlay',
+    /**
+     * ★★★ **点遮罩不关闭**（2026-12-04 用户要求）。
+     *
+     * 用户原话：
+     * > 「弹窗不允许点其他地方关闭，只允许点取消和右上角的X」
+     *
+     * ⚠️ 这是**刻意的例外**：本仓其余弹窗一律「点遮罩即关闭」
+     *   （`TodayCookieModal` / `DoubaoCookieModal` 都是）。
+     *   本弹窗不照抄，是因为它**有半成品状态**（已发码、倒计时在跑）：
+     *   误点遮罩会让用户丢掉刚收到的验证码，而短信有频控、重发要等。
+     *
+     * ⇒ 只留两个明确出口：**底部「取消」** 与 **右上角 ×**。
+     * ⚠️ 不写 `onClick` 即可 —— 但**必须显式写出这条注释**，
+     *   否则下次有人「统一成与其余弹窗一致」时会把误关改回来。
+     */
     onClick: (event) => {
-      /** 点遮罩关闭（与其余弹窗一致）。 */
-      if (event.target === event.currentTarget) onClose();
+      /** 点遮罩**什么都不做**（连冒泡都不必拦，遮罩是最外层）。 */
+      event.stopPropagation();
     },
   },
     React.createElement('div', { className: 'dim-jh-modal', style: { width: '420px' } },
@@ -183,6 +198,25 @@ export function LoomySmsModal({
           title: '改用微信扫码登录（会打开一个登录窗口）',
           onClick: onUseOtherMethod,
         }, '其他方式'),
+        /**
+         * ★★★ **右上角 ×**（2026-12-04 用户要求）。
+         *
+         * 用户原话：
+         * > 「弹窗不允许点其他地方关闭，只允许点取消和右上角的X」
+         *
+         * ⚠️ 这是关掉遮罩关闭之后**必须补上**的出口 —— 否则用户只能滚到
+         *   底部找「取消」（弹窗内容一长就要滚），体验反而更差。
+         *
+         * ⚠️ `aria-label` 不可省：按钮文字是符号 `×`，屏幕阅读器会念成
+         *   「乘号」而不是「关闭」（与 `usage-badge.js:4009` 同款处理）。
+         */
+        React.createElement('button', {
+          type: 'button',
+          className: 'dim-jh-modalCloseAction',
+          'aria-label': '关闭',
+          title: '关闭',
+          onClick: onClose,
+        }, '×'),
       ),
 
       React.createElement('div', { className: 'dim-jh-modalBody', style: { textAlign: 'left' } },
@@ -213,7 +247,28 @@ export function LoomySmsModal({
               event.preventDefault();
               void handleSend();
             },
-            onChange: (event) => setPhone(event.target.value),
+            onChange: (event) => {
+              /**
+               * ★★★ **手机号框只允许输入数字**（2026-12-04 用户要求）。
+               *
+               * ⚠️ 三层防护缺一不可，**只做其中一层都不够**：
+               *
+               * | 层 | 作用 | 只做这一层会怎样 |
+               * |---|---|---|
+               * | `type="tel"` | 移动端弹数字键盘 | 桌面端仍能敲字母 |
+               * | `inputMode="numeric"` | 同上（更广的软键盘支持）| 同上 |
+               * | **本处 `replace`** | **真正丢弃非数字字符** | 粘贴 `abc123` 会留下 `abc123` |
+               *
+               * ⚠️ 用 `replace(/\D/gu, '')` 而不是 `type="number"`：
+               *   `number` 会带上下箭头、允许 `-`/`e`/`.`，且 `value` 取到的是
+               *   空串（非法输入时）—— 那比过滤更糟，用户看不出为什么打不进去。
+               *
+               * ⚠️ 同时 `slice(0, 11)`：`maxLength` 对**粘贴**不可靠
+               *   （部分浏览器粘贴超长文本时 maxLength 不生效）。
+               */
+              const next = String(event.target.value ?? '').replace(/\D/gu, '').slice(0, 11);
+              setPhone(next);
+            },
           }),
           React.createElement('button', {
             type: 'button',

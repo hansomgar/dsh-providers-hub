@@ -1199,6 +1199,37 @@ const STYLES = `
   border-color: color-mix(in srgb, var(--dsw-alias-brand-primary, #1677ff) 40%, var(--dsw-alias-border-l2, #dfe1e5));
 }
 .dim-jh-modalGhostAction:disabled { opacity: 0.5; cursor: default; }
+/*
+ * ★ 弹窗右上角的 × 关闭按钮（2026-12-04）。
+ *
+ * ⚠️ 存在理由：该弹窗**刻意取消了「点遮罩关闭」**（用户要求「只允许点取消
+ *   和右上角的 X」）⇒ 必须补一个**不用滚动就能摸到**的出口。
+ *   底部「取消」在长弹窗里要滚到底才有，单靠它体验更差。
+ *
+ * ⚠️ 尺寸 24×24 是为了满足最小点按区（同类「纯符号按钮」在
+ *   「.dim-jh-quotaArrow」 也是 24×24，视觉一致）。
+ * ⚠️ 「line-height: 1」 + 「font-size: 16px」：「×」 是符号不是文字，
+ *   行高继承会让它在按钮里偏上。
+ */
+.dim-jh-modalCloseAction {
+  flex: none;
+  box-sizing: border-box;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary, #8f959e);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.dim-jh-modalCloseAction:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover, rgba(0, 0, 0, 0.06));
+  color: var(--dsw-alias-label-primary, #1f2329);
+}
+.dim-jh-modalCloseAction:disabled { opacity: 0.5; cursor: default; }
 /* 顶部批量恢复条 */
 .dim-jh-modelDeadBar {
   display: flex;
