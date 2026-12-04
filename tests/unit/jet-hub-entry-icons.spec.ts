@@ -3,25 +3,17 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 /**
- * ★★★ **两处入口的图标**（2026-12-04 用户要求）。
+ * ★★★ **Windows 标题栏菜单项**（2026-12-04）。
  *
- * ## 用户要求
+ * ## 用户要求（最终版）
  *
- * > 「图一是本插件在左侧栏的图标及菜单按钮，你帮我把这个图标做到图二中红框位置」
  * > 「图三是 dsh 的顶部菜单栏，你帮我把本插件的 JetHub 按钮及图标做到图三的红框位置」
+ * > 「你把改图标的地方撤销回退，前面一轮你只需要改顶部菜单插入就行」
  *
- * ## ① 图二 = 设置页左栏的图标 → `settings.section.icon`
+ * ⇒ 本轮**只保留标题栏插入**；设置页左栏图标已按用户要求**回退**
+ *   （那部分断言在下面的「①」组里，方向是「**不得**注册」）。
  *
- * 宿主 `dsh-client-ui-settings-general` 的渲染点：
- *
- * ```js
- * renderSlot('settings.section.icon', { size: 16, active }, { only: row.id, fallback: navIcon(row.id) })
- * ```
- *
- * ⚠️ **`only: row.id`** ⇒ 图标条目**必须与 `settings.section` 用同一个 id**，
- *   否则不是报错，是**静默不显示**（落回宿主的方块 fallback）。
- *
- * ## ② 图三 = Windows 标题栏菜单 → **DOM 注入**（没有官方槽位）
+ * ## 图三 = Windows 标题栏菜单 → **DOM 注入**（没有官方槽位）
  *
  * 那排「应用 / 编辑 / 重启」是 Electron 原生菜单在渲染进程里的 Shadow DOM 投影：
  *
@@ -40,53 +32,35 @@ const PANEL_ENTRY = readFileSync(resolve(process.cwd(), 'plugin-src/client/panel
 const TITLEBAR = readFileSync(resolve(process.cwd(), 'plugin-src/client/jet-hub-titlebar.js'), 'utf8')
 const INDEX = readFileSync(resolve(process.cwd(), 'plugin-src/client/index.js'), 'utf8')
 
-describe('★★★ ① 设置页图标（settings.section.icon）', () => {
-  it('★★★ 必须注册 settings.section.icon', () => {
-    expect(
-      PANEL_ENTRY,
-      '★★★ 不注册 ⇒ 设置左栏显示宿主的方块 fallback（正是用户看到的现象）',
-    ).toContain("name: 'settings.section.icon'")
-  })
-
-  it('★★★ 必须与 settings.section 用**同一个 id**', () => {
+describe('★★★ ① 设置页图标已**按用户要求回退**（不再注册）', () => {
+  it('★★★ 不得再注册 settings.section.icon', () => {
     /**
-     * ⚠️ 宿主按 `only: row.id` 精确匹配。id 不一致时**静默不显示**，
-     *   不是报错 —— 这种形态最难查。
-     */
-    const sectionId = /name: 'settings\.section',\s*\n\s*id: (\w+),/.exec(PANEL_ENTRY)
-    const iconId = /name: 'settings\.section\.icon',\s*\n\s*id: (\w+),/.exec(PANEL_ENTRY)
-    expect(sectionId, 'settings.section 的 id').not.toBeNull()
-    expect(iconId, 'settings.section.icon 的 id').not.toBeNull()
-    expect(
-      iconId![1],
-      '★★★ 两者必须同一个 id 常量（宿主按 id 精确匹配，不一致就静默不显示）',
-    ).toBe(sectionId![1])
-  })
-
-  it('★★★ 图标必须与设置节同生共死（节撤了图标也要撤）', () => {
-    /**
-     * ⚠️ 否则会出现「设置里没有 Jet Hub」却还挂着它的图标 —— 与
-     *   `panel-entry.js` 里「入口互斥」那条既有纪律同源。
+     * ⚠️ **方向变更，如实登记**（2026-12-04）。
+     *
+     * - 上一轮我加了 `settings.section.icon` 注册（让设置页左栏显示六边形图标）。
+     * - 用户随后要求：「你把改图标的地方撤销回退，前面一轮你只需要改顶部菜单插入就行」
+     *   ⇒ 本断言从「必须注册」**翻转为「不得注册」**。
+     *
+     * ⚠️ 这是**用户的产品决定**，不是缺陷：设置页左栏继续用宿主的 fallback 方块图标。
+     *   保留这条断言是为了防止将来有人「顺手再加回去」而与用户意图冲突。
      */
     expect(
       PANEL_ENTRY,
-      '★★★ 必须有独立的 icon disposer（与 stopSection 分开存）',
-    ).toMatch(/let stopSectionIcon/)
-    expect(
-      PANEL_ENTRY,
-      '★★★ 撤销分支里必须一起调它',
-    ).toMatch(/if \(stopSectionIcon !== undefined\)/)
+      '★★★ 用户要求回退：设置页左栏不注册自定义图标',
+    ).not.toContain("name: 'settings.section.icon'")
   })
 
-  it('★★ 图标注册失败不得带走整个设置节', () => {
+  it('★★★ 回退后不得留下孤立的 disposer / 注释残骸', () => {
+    expect(PANEL_ENTRY, '★★ 变量已删').not.toContain('stopSectionIcon')
     expect(
       PANEL_ENTRY,
-      '★★ 图标只是 16px 的观感，旧宿主没有这个槽时不该让 Jet Hub 从设置里消失',
-    ).toMatch(/try \{\s*\n?\s*stopSectionIcon = ctx\.slots\.register/)
+      '★★ 注释也一并清掉（残留的说明会误导后来人以为这里有图标）',
+    ).not.toMatch(/设置节\*\*导航图标\*\*/)
   })
 
-  it('★★ 必须复用同一个图标组件（与侧栏行视觉一致）', () => {
-    expect(PANEL_ENTRY, '★ 复用 JetHubSidebarIcon').toMatch(/stopSectionIcon = ctx\.slots\.register\(\{[\s\S]{0,300}\}, JetHubSidebarIcon\)/)
+  it('★★★ 设置节的注册本身必须**原样保留**（回退只删图标，不删节）', () => {
+    expect(PANEL_ENTRY, '★★ 节还在').toContain("name: 'settings.section'")
+    expect(PANEL_ENTRY, '★ 撤销路径还在').toMatch(/if \(!visible && stopSection !== undefined\)/)
   })
 })
 

@@ -295,26 +295,6 @@ export function registerJetHubPanelEntries(ctx, rpcCall) {
   ctx.slots.inject('settings.section', () => {
     /** 当前设置节的 disposer；`undefined` = 还没注册（或已撤销）。 */
     let stopSection;
-    /**
-     * ★ 设置节**导航图标**的 disposer（2026-12-04 新增）。
-     *
-     * ## 为什么必须与 `settings.section` 同生共死
-     *
-     * 宿主 `settings.section.icon` 是 **`list` 槽 + 按 `id` 精确定位**：
-     *
-     * ```js
-     * renderSlot('settings.section.icon', { size: 16, active }, { only: row.id, fallback: navIcon(row.id) })
-     * ```
-     *
-     * `only: row.id` 的含义是「这个 cell 只渲染 id 匹配的那一个条目」。
-     * ⇒ 图标条目**必须**与 `settings.section` 用**同一个 `id`**，
-     *   否则渲染不出来（不是报错，是**静默不显示**，落回宿主的 `fallback` 方块图标）。
-     *
-     * ⇒ 注册/注销必须**成对**，且判据与 `settings.section` **完全同源**
-     *   （都走 `panelEntryShowsSettings()`）。拆开写必然出现
-     *   「节没了图标还在」或「节在图标没了」两种不一致。
-     */
-    let stopSectionIcon;
 
     /**
      * 按目标状态增删设置节。同样是**幂等**的。
@@ -330,40 +310,12 @@ export function registerJetHubPanelEntries(ctx, rpcCall) {
           label: () => 'Jet Hub',
           inject: () => ({ rpcCall }),
         }, JetHubPageForSettings);
-        /**
-         * ★ 图标与节**同 id、同判据、同生命周期**（理由见 `stopSectionIcon` 的说明）。
-         *
-         * ⚠️ 宿主给这个槽的 props 是 `{ size, active }`（不是 `{ size }`）——
-         *   `JetHubSidebarIcon` 只读 `size`，多余的 `active` 无害，故直接复用同一组件。
-         * ⚠️ **失败不得带走整个设置节**：图标只影响那 16px 的观感，
-         *   若宿主版本没有这个槽（旧版），注册会抛错 —— 那不该让 Jet Hub
-         *   从设置里整个消失。故单独 try/catch。
-         */
-        try {
-          stopSectionIcon = ctx.slots.register({
-            name: 'settings.section.icon',
-            id: JET_HUB_PANEL_KEY,
-            order: 50,
-          }, JetHubSidebarIcon);
-        } catch {
-          stopSectionIcon = undefined;
-        }
         return;
       }
       if (!visible && stopSection !== undefined) {
         const stop = stopSection;
         stopSection = undefined;
         stop();
-        /** ★ 图标必须与节一起撤（否则「设置里没有 Jet Hub」却还挂着它的图标）。 */
-        if (stopSectionIcon !== undefined) {
-          const stopIcon = stopSectionIcon;
-          stopSectionIcon = undefined;
-          try {
-            stopIcon();
-          } catch {
-            /* 注销失败不影响节本身已撤的事实 */
-          }
-        }
       }
     };
 
