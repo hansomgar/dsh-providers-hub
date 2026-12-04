@@ -4,6 +4,7 @@ import { resolve } from 'node:path'
 import {
   hasQoderBlockedIdentity,
   stripQoderBlockedIdentity,
+  stripQoderSystemIdentity,
 } from '../../src/qoder-identity.js'
 
 /**
@@ -158,10 +159,68 @@ describe('★★★ 剥离身份串', () => {
   })
 })
 
+describe('★★★ messages[] 的 system 块（真正的触发面）', () => {
+  it('★★★ system 角色的身份句必须被剥离', () => {
+    /**
+     * ⚠️⚠️ **这是本问题的真正触发面**（2026-12-04 真机实测）：
+     *
+     * | 身份句放在哪 | 结果 |
+     * |---|---|
+     * | 顶层 `system` 字段 | ✅ 200 / 906ms |
+     * | **`messages[]` 的 `role:'system'`** | **⛔ 60s 无响应（黑洞）** |
+     * | 两处都不放 | ✅ 200 / 494ms |
+     *
+     * 第一版只剥了顶层 `system` ⇒ 等于没做（这就是「A 有效、B 无效」的原因）。
+     */
+    const messages = [
+      { role: 'system', content: PERSONA + '\n\n' + DSH_IDENTITY },
+      { role: 'user', content: '你好' },
+    ]
+    const out = stripQoderSystemIdentity(messages)
+    const sys = out[0].content as string
+    expect(hasQoderBlockedIdentity(sys), 'system 块里不得残留').toBe(false)
+    expect(sys, 'persona 必须保留').toContain('You are a coding agent')
+    /** ⚠️ user 消息一字不动 */
+    expect(out[1]).toBe(messages[1])
+  })
+
+  it('★★★ 只动 system 角色（user / assistant 正文不碰）', () => {
+    /**
+     * ⚠️ 探针实测：user / assistant 正文里放身份句**全部 200**
+     *   （Claude Code / Cursor / Cline 三个变体都是 ✅）
+     *   ⇒ 改它们既换不来放行、又破坏历史回读证据。
+     */
+    const messages = [
+      { role: 'user', content: DSH_IDENTITY },
+      { role: 'assistant', content: DSH_IDENTITY },
+    ]
+    const out = stripQoderSystemIdentity(messages)
+    expect(out[0].content).toBe(DSH_IDENTITY)
+    expect(out[1].content).toBe(DSH_IDENTITY)
+  })
+
+  it('★★★ 多模态 content（块数组）也要剥', () => {
+    const messages = [
+      { role: 'system', content: [{ type: 'text', text: DSH_IDENTITY }, { type: 'image_url', image_url: { url: 'x' } }] },
+    ]
+    const out = stripQoderSystemIdentity(messages as readonly { role?: unknown; content?: unknown }[])
+    const blocks = out[0].content as Array<{ type?: string; text?: string }>
+    expect(hasQoderBlockedIdentity(blocks[0].text ?? '')).toBe(false)
+    expect(blocks[1], '非 text 块原样保留').toEqual({ type: 'image_url', image_url: { url: 'x' } })
+  })
+
+  it('★★ 无命中时返回**同一数组引用**（调用方可跳过重建）', () => {
+    const messages = [{ role: 'user', content: '你好' }]
+    expect(stripQoderSystemIdentity(messages)).toBe(messages)
+  })
+})
+
 describe('★★★ 接线：只作用于 qoder 的 system 文本', () => {
   it('★★★ qoder-adapter 必须调 stripQoderBlockedIdentity', () => {
     expect(SRC, '★★ 必须 import').toContain("from './qoder-identity.js'")
     expect(SRC, '★★ 必须调用').toContain('stripQoderBlockedIdentity(options.system)')
+    /** ★★★ 真正的触发面：messages[] 的 system 块 */
+    expect(SRC, '★★★ 必须剥 messages[] 的 system 块').toContain('stripQoderSystemIdentity(serializeMessages(')
   })
 
   it('★★★ 剥离必须发生在 systemText 构造处（否则发出去仍是原文）', () => {

@@ -108,3 +108,80 @@ export function hasQoderBlockedIdentity(text: string): boolean {
     return probe.test(text)
   })
 }
+
+// ── ★★★ 真正的触发面：`messages[]` 里的 system 块 ────────────────────────
+//
+// ## 实测（2026-12-04，本机真机，qodercn + `dfmodel`，每次一条最小请求）
+//
+// | 把身份句放在哪 | 结果 |
+// |---|---|
+// | 请求体**顶层 `system`** 字段 | ✅ 200 / 906ms / 有正文 |
+// | **`messages[]` 的 `role:'system'`** | **⛔ 60s 无响应（黑洞）** |
+// | 两处都放 | ⛔ 超时 |
+// | 两处都不放 | ✅ 200 / 494ms / 有正文 |
+//
+// ## 这就是「A 有效、B 无效」的全部原因
+//
+// - 全局配置 `includeHarnessIdentity: false`（A）**从源头不产生**那句 ⇒ 两条路都干净；
+// - 第一版 B 只剥 `options.system`（→ 顶层 `system` 字段）⇒ **那条根本不是触发面**
+//   ⇒ 等于没做。
+//
+// ## 修复验证（同一账号、同一模型）
+//
+// | 变体 | 结果 |
+// |---|---|
+// | `messages[]`-system **带**身份句 | ⛔ 超时 |
+// | `messages[]`-system **剥离后** | ✅ 200 / 920ms / 有正文 |
+//
+// ⚠️ 与本仓 marvis 的取证**同源结论**：「上游的准入扫描**只看 `messages[]`
+//   内的 system 块**」（见 `marvis-identity.ts` 的注释）。两家的扫描位置一致。
+
+/** 一条消息的宽松形态（只取本模块需要的字段）。 */
+interface LooseMessage {
+  role?: unknown
+  content?: unknown
+}
+
+/**
+ * 剥掉**所有 `role:'system'` 消息**里的被拦身份串。
+ *
+ * @param messages 已序列化的消息数组（**不就地修改**）
+ * @returns 新数组；没有任何 system 消息命中时**逐元素原样返回**（引用不变）
+ *
+ * ⚠️ 只动 `system` 角色：assistant / user 正文实测不触发（探针 ⑥⑦⑧ 全是 200），
+ *   改它既换不来放行、又破坏历史回读证据。
+ *
+ * ⚠️ `content` 支持**字符串**与**多模态块数组**两种形态（带图消息是后者）。
+ *   数组里只处理 `type === 'text'` 的块，其它块原样保留。
+ */
+export function stripQoderSystemIdentity<T extends LooseMessage>(messages: readonly T[]): readonly T[] {
+  let changed = false
+  const out = messages.map((message) => {
+    if (message.role !== 'system') return message
+    const content = message.content
+    if (typeof content === 'string') {
+      const next = stripQoderBlockedIdentity(content)
+      if (next === content) return message
+      changed = true
+      return { ...message, content: next }
+    }
+    if (Array.isArray(content)) {
+      let blockChanged = false
+      const blocks = content.map((block) => {
+        if (block === null || typeof block !== 'object') return block
+        const record = block as { type?: unknown; text?: unknown }
+        if (record.type !== 'text' || typeof record.text !== 'string') return block
+        const next = stripQoderBlockedIdentity(record.text)
+        if (next === record.text) return block
+        blockChanged = true
+        return { ...record, text: next }
+      })
+      if (!blockChanged) return message
+      changed = true
+      return { ...message, content: blocks }
+    }
+    return message
+  })
+  /** ⚠️ 无命中时返回**同一引用**：调用方（`serializeMessages` 之后）可据此跳过重建。 */
+  return changed ? out : messages
+}

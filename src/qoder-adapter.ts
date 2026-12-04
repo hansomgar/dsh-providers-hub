@@ -94,7 +94,7 @@ import {
  * ★ 身份串剥离（issue #191）：Qoder 会把「system prompt 里含非 Qoder Harness
  * 自述」的请求丢进一条永不返回的队列 ⇒ 发请求前删掉那句。
  */
-import { stripQoderBlockedIdentity } from './qoder-identity.js'
+import { stripQoderBlockedIdentity, stripQoderSystemIdentity } from './qoder-identity.js'
 
 /**
  * 本模块内使用的别名（`export { … as …
@@ -1880,7 +1880,24 @@ export class QoderAdapter extends LlmAdapter {
     // 3. 走**加密推理**路径（客户端真实链路，认模型目录 key）。
     //
     // 目录 key（`qfmodel` 等）只有这条路能用；公开端点是另一套通用名。
-    const messages = serializeMessages(options.messages, imageUrls)
+    /**
+     * ★★★ **剥离 `messages[]` 里的 system 身份串**（issue #191 的真实触发面）。
+     *
+     * ## 实测（2026-12-04 真机，qodercn + `dfmodel`，一条最小请求一格）
+     *
+     * | 身份句放在哪 | 结果 |
+     * |---|---|
+     * | 顶层 `system` 字段 | ✅ 200 / 906ms |
+     * | **`messages[]` 的 `role:'system'`** | **⛔ 60s 无响应（黑洞）** |
+     * | 两处都不放 | ✅ 200 / 494ms |
+     *
+     * ⚠️⚠️ 这解释了「全局配置有效、插件内第一版无效」的全部原因：
+     *   第一版只剥了 `systemText`（→ 顶层 `system`），**那条不是触发面**。
+     *
+     * ⚠️ 与本仓 marvis 的取证同源：「上游准入扫描**只看 `messages[]` 内的
+     *   system 块**」（见 `marvis-identity.ts`）。
+     */
+    const messages = stripQoderSystemIdentity(serializeMessages(options.messages, imageUrls))
     /**
      * ★★★ **剥离会让上游无尽排队的身份串**（本仓 issue #191）。
      *
