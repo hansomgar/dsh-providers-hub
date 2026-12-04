@@ -42,6 +42,7 @@ import {
   bindLoomySendMsg,
   bindLoomySkip,
   bindLoomyThirdAccount,
+  fetchLoomyUserInfo,
   loginLoomyBySmsCode,
   sendLoomySmsCode,
   type LoomyLoginResult,
@@ -432,14 +433,36 @@ async function handleRequest(
       if (code.length === 0) throw new Error('请输入短信验证码')
       const login = await loginLoomyBySmsCode(state.smsPhone, code, state.smsMsgid, deps.product, deps.fetcher)
       /**
+       * ★★★ **补查昵称**（2026-12-04，用户报障「短信登录后只有 Loomy 7896」）。
+       *
+       * ## 为什么必须单独查一次
+       *
+       * `loginLoomyBySmsCode` 的响应**只有 `{session, userid}`** —— 上游
+       * `/login/phone/checkCode` 根本不回昵称。而官方桌面端显示的是「枫电7896」。
+       *
+       * ## ⚠️ 尽力而为，失败绝不阻断登录
+       *
+       * `fetchLoomyUserInfo` **永不抛错**（内部 try/catch 返回 `{}`）⇒
+       * 取不到昵称时 `nickname` 为空，调用方回退到手机号尾号
+       * （`Loomy 7896` 仍比 `loomy-acb7a25c` 有用）。
+       * ⚠️ **不能**把「查昵称失败」升级成登录失败 —— 用户刚刚输对了验证码。
+       */
+      const info = await fetchLoomyUserInfo(login.session, deps.product, deps.fetcher)
+      /**
        * ⚠️ `LoomyLoginResult` **只有** `{session, userid}` —— 手机号是**入参**，
        * 不在返回值里（见 `loomy-oauth.ts` 的类型定义）。故这里用 `state.smsPhone`，
        * 不能用 `login.phone`（那个字段不存在）。
+       *
+       * ★ 手机号优先用**上游回填的**（`info.phone`），它才是账号真实绑定的那个；
+       *   `state.smsPhone` 是用户手输的，两者理应相同，但以服务端为准更稳。
        */
       deps.settleOk({
         session: login.session,
         userid: login.userid,
-        phone: state.smsPhone,
+        phone: info.phone !== undefined && info.phone.length > 0 ? info.phone : state.smsPhone,
+        ...info.nickname !== undefined && info.nickname.length > 0
+          ? { nickname: info.nickname }
+          : {},
       })
       writeJson(response, { ok: true, done: true })
     } catch (error) {

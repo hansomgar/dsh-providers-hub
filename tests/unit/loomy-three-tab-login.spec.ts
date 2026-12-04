@@ -109,11 +109,50 @@ describe('★★★ 短信登录的完整链路', () => {
     /**
      * ⚠️ 真实类型只有 `{session, userid}` —— 手机号是**入参**。
      * 我第一版写了 `login.phone`，`tsc` 直接报 TS2339。
+     *
+     * ★ 2026-12-04 更新：现在手机号**优先用上游回填的** `info.phone`
+     * （那是账号真实绑定的号码），取不到才回退用户手输的 `state.smsPhone`。
+     * ⇒ 断言从「必须用 state.smsPhone」改成「**兜底**必须是 state.smsPhone，
+     *   且**永远不能**是 login.phone」。
      */
     const at = SRC.indexOf('url.pathname === LOOMY_SMS_LOGIN_PATH')
-    const smsBlock = SRC.slice(at, at + 1600)
-    expect(smsBlock, '★★ 必须用 state.smsPhone').toContain('phone: state.smsPhone')
-    expect(smsBlock, '★★ 不得写 login.phone').not.toMatch(/phone:\s*login\.phone/u)
+    const smsBlock = SRC.slice(at, at + 2600)
+    expect(smsBlock, '★★ 兜底必须是 state.smsPhone').toContain('state.smsPhone')
+    expect(smsBlock, '★★ 不得写 login.phone（该字段不存在）').not.toMatch(/phone:\s*login\.phone/u)
+    expect(smsBlock, '★ 优先用上游回填的 phone').toMatch(/info\.phone/u)
+  })
+
+  it('★★★ 短信登录必须补查昵称（否则只显示 `Loomy 7896`）', () => {
+    /**
+     * ⚠️ 用户报障：短信登录后卡片显示「Loomy 7896」（手机号尾号），
+     *   而官方桌面端显示「枫电7896」。
+     *
+     * 根因：`/login/phone/checkCode` 的响应**只有 `{session, userid}`**，
+     *      上游根本不回昵称 ⇒ 必须**另外**查 `/userinfo/query/baseInfo`。
+     *
+     * 实测取证（2026-12-04，真实凭据）：
+     * ```
+     * loomy-acb7a25c   当前 nickname=Loomy 7896  →  查到: {"nickname":"枫电7896","phone":"177****7896"}
+     * ```
+     */
+    const at = SRC.indexOf('url.pathname === LOOMY_SMS_LOGIN_PATH')
+    const smsBlock = SRC.slice(at, at + 2600)
+    expect(smsBlock, '★★★ 必须调 fetchLoomyUserInfo').toContain('fetchLoomyUserInfo(')
+    expect(smsBlock, '★★★ 查到的昵称必须进 settleOk').toMatch(/nickname:\s*info\.nickname/u)
+  })
+
+  it('★★★ 查昵称失败**不得**阻断登录', () => {
+    /**
+     * ⚠️ `fetchLoomyUserInfo` 必须自己吞掉异常（永不抛错）——
+     *   用户刚输对验证码，不能因为「查昵称失败」就报登录失败。
+     */
+    expect(OAUTH, '★★★ 内部必须有 catch').toMatch(
+      /export async function fetchLoomyUserInfo[\s\S]{0,2200}catch \{/u,
+    )
+    expect(
+      OAUTH,
+      '★★ 失败时返回空对象（调用方据此回退手机号尾号）',
+    ).toMatch(/export async function fetchLoomyUserInfo[\s\S]{0,2400}return \{\}/u)
   })
 })
 

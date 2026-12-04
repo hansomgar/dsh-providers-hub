@@ -179,6 +179,81 @@ export async function loginLoomyBySmsCode(
   return { session, userid }
 }
 
+/**
+ * ★★★ **取用户资料（昵称 / 头像 / 手机号）**（2026-12-04 新增）。
+ *
+ * ## 为什么需要它
+ *
+ * 用户报障：**短信登录后账号卡片显示 `Loomy 7896`（手机号尾号），而不是官方桌面端
+ * 显示的「枫电7896」**；而微信扫码登录的账号**有**昵称。
+ *
+ * 根因：短信路径 `loginBySmsCode` 的响应**只有 `{session, userid}`** ——
+ * 上游根本不回昵称。昵称必须**另外查一次**。
+ *
+ * ## 上游端点（`docs/CLIENT-PROTOCOL.md` 逐端点取证）
+ *
+ * ```
+ * POST {accountBase}/userinfo/query/baseInfo   body: {session}
+ * ```
+ * 同一节还记录了 `AUTH_ERROR_CODES = {'020002','100002'}` = 登录态无效。
+ *
+ * ## ⚠️ 这是**尽力而为**，失败绝不阻断登录
+ *
+ * 昵称只影响卡片上的显示名。取不到时调用方应回退到手机号尾号
+ * （`Loomy 7896` 比 `loomy-acb7a25c` 有用），**不能**让整次登录失败。
+ * ⇒ 本函数**永不抛错**，失败一律返回 `{}`。
+ *
+ * ⚠️ **不传 `expire`**：这是只读查询，与 `login/*` 那组写操作不同
+ *   （那组要 `expire` 声明 session 寿命）。
+ */
+export async function fetchLoomyUserInfo(
+  session: string,
+  product: LoomyProduct,
+  fetcher: typeof fetch = fetch,
+): Promise<LoomyUserInfo> {
+  if (session.length === 0) return {}
+  try {
+    const body = buildLoomyAccountBody(product, { session })
+    const data = await postLoomyAccount('/userinfo/query/baseInfo', body, product, fetcher)
+    const record = (data ?? {}) as Record<string, unknown>
+    /** 上游字段名未完全取证 ⇒ 三个候选都认，取第一个非空字符串。 */
+    const nickname = firstNonEmptyText(record, ['nickname', 'nickName', 'name', 'userName'])
+    const phone = firstNonEmptyText(record, ['phone', 'mobile', 'phoneNumber'])
+    const headpic = firstNonEmptyText(record, ['headpic', 'headPic', 'avatar'])
+    return {
+      ...nickname === undefined ? {} : { nickname },
+      ...phone === undefined ? {} : { phone },
+      ...headpic === undefined ? {} : { headpic },
+    }
+  } catch {
+    /** ⚠️ 刻意吞掉：见上方「尽力而为」。 */
+    return {}
+  }
+}
+
+/** 从对象里按候选键名取第一个非空字符串。 */
+function firstNonEmptyText(
+  record: Record<string, unknown>,
+  keys: readonly string[],
+): string | undefined {
+  for (const key of keys) {
+    const value = record[key]
+    if (typeof value === 'string' && value.trim().length > 0) return value.trim()
+  }
+  return undefined
+}
+
+/**
+ * ★ 用户资料（`/userinfo/query/baseInfo` 的**已归一化**产物）。
+ *
+ * 所有字段可选：上游缺哪个就是哪个没取到 —— **不编造**。
+ */
+export interface LoomyUserInfo {
+  nickname?: string
+  phone?: string
+  headpic?: string
+}
+
 // ── 微信扫码登录：四步强制绑手机号流程 ──────────────────────────────
 //
 // 依据 `account-service.js:429-519`（注释直接引讯飞文档 §3.2.7）：
