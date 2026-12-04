@@ -64,6 +64,18 @@ const registerSpy = vi.hoisted(() => vi.fn())
 
 vi.mock('../../plugin-src/client/panel-entry.js', () => ({
   registerJetHubPanelEntries: registerSpy,
+  /**
+   * ★ 2026-12-04：`index.js` 现在还会把「打开面板」的回调注入给标题栏模块
+   * （`setJetHubTitlebarOpener(openJetHubPanelByKey)`）⇒ mock 必须提供这个导出，
+   * 否则 ESM 会在求值时抛 `No "openJetHubPanelByKey" export is defined`。
+   */
+  openJetHubPanelByKey: () => {},
+}))
+
+/** ★ 2026-12-04：标题栏注入模块同样要 mock（它会碰 DOM / MutationObserver）。 */
+vi.mock('../../plugin-src/client/jet-hub-titlebar.js', () => ({
+  setJetHubTitlebarOpener: () => {},
+  startJetHubTitlebarEntry: () => () => {},
 }))
 
 vi.mock('../../plugin-src/client/settings-card.js', () => ({

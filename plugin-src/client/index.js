@@ -84,7 +84,8 @@ import { installJetHubStyles } from './jet-hub-styles.js'
 import { JET_HUB_RPC_CHANNEL, providerLabel } from './jet-hub.js'
 import { startCarrierContribution } from './zcode-carrier.js'
 import { UsageBadge } from './usage-badge.js'
-import { registerJetHubPanelEntries } from './panel-entry.js'
+import { openJetHubPanelByKey, registerJetHubPanelEntries } from './panel-entry.js'
+import { setJetHubTitlebarOpener, startJetHubTitlebarEntry } from './jet-hub-titlebar.js'
 import { registerJetHubLedgerTab } from './ledger-tab.js'
 import { JetHubPanelEntryCard } from './settings-card.js'
 // ⚠️ 本文件注册的另外两处槽位也要包边界（2026-10-25 审计 A3-3）：
@@ -161,6 +162,36 @@ export function apply(ctx) {
    * 就会变成「同一个组件两条注册路径」，正是该文件头警告的那种分叉。
    */
   registerJetHubPanelEntries(ctx, rpcCall)
+
+  /**
+   * ★ **Windows 标题栏菜单里的 Jet Hub 项**（2026-12-04，用户要求）。
+   *
+   * ## ⚠️ 这是 DOM 注入，不是槽位
+   *
+   * 宿主那排「应用 / 编辑 / 重启」是 Electron **原生菜单**在渲染进程里的
+   * Shadow DOM 投影（`<div data-windows-menu>` → `#shadow-root` →
+   * `[role="menubar"]`），**没有任何官方槽位** —— 我扫遍 asar 里 122 个
+   * 槽位名，`shell.leading` 是单例且已被宿主的 `HeaderLeadingControls` 占着。
+   *
+   * 蓝本是本机已装的 `dsh-restart-now` v1.3.1（它的「重启」项就是这么插的，
+   * 注释原话：「shadow DOM 注入，落在『应用 编辑』后面；官方出正式槽位后迁移」）。
+   *
+   * ## ⚠️ 必须在 `ctx.effect` 里
+   *
+   * 它持有 `MutationObserver` 与一个真实 DOM 节点 —— 插件卸载 / 热替换时
+   * 必须断开 observer 并移除节点，否则会在宿主重建的菜单条上留下孤儿按钮
+   * （与上面 `installRateLimitResumeUi` / `startCarrierContribution` 同一条纪律）。
+   *
+   * ⚠️ **失败绝不外溢**：`startJetHubTitlebarEntry` 内部已把每一步都包在
+   *   try/catch 里，挂不上就**静默没有这一项**（非 Windows、宿主改版都属此列）。
+   */
+  /**
+   * ⚠️ 先注入打开回调再启动注入（顺序无关，但先注入能保证第一次点击就有效）。
+   * 用**注入**而不是让 `jet-hub-titlebar.js` 直接 import `panel-entry.js`，
+   * 是为了避免两者的循环依赖（ESM 环里会拿到 TDZ 未初始化绑定）。
+   */
+  setJetHubTitlebarOpener(openJetHubPanelByKey)
+  ctx.effect(() => startJetHubTitlebarEntry(), 'jet-hub: 标题栏菜单项')
 
   /**
    * 「Token 用量」**右侧栏标签页**（`sidebarRightTabs` + `sidebar.right.pane.tab`）。

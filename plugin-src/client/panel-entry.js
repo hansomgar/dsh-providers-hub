@@ -68,6 +68,38 @@ const JetHubPageForSettings = withErrorBoundary(JetHubPage, { label: 'Jet Hub �
 const JetHubPageForMain = withErrorBoundary(JetHubPage, { label: 'Jet Hub 面板' });
 
 /**
+ * ★ **模块级的「打开 Jet Hub 面板」句柄**（2026-12-04）。
+ *
+ * ## 为什么需要它
+ *
+ * 标题栏菜单项（`jet-hub-titlebar.js`）是**纯 DOM 注入**，拿不到 cordis 的
+ * `ctx`/`layout`。而打开面板必须走 `layout.selectPanel(key)`。
+ *
+ * ⇒ 在 `registerJetHubPanelEntries` 里套到 `layout` 时把它写到这里，
+ *   标题栏那侧直接调 `openJetHubPanelByKey()`。
+ *
+ * ⚠️ `undefined` = layout 服务还没就绪（或已注销）。调用方必须容忍 ——
+ *   那不代表出错，只代表「这一刻打不开」，用户仍可从侧栏进入。
+ * ⚠️ **不导出 layout 本身**：那会让外部拿到一个随时失效的引用；
+ *   只暴露一个「每次调用都读当下 layout」的闭包。
+ */
+let panelOpener;
+
+/**
+ * 打开 Jet Hub 主面板（供非槽位入口调用）。
+ *
+ * 幂等、无返回值、**永不抛错**（DOM 事件回调里抛错会冒到全局）。
+ */
+export function openJetHubPanelByKey() {
+  if (panelOpener === undefined) return;
+  try {
+    panelOpener();
+  } catch {
+    /* 打开失败不影响其余功能 */
+  }
+}
+
+/**
  * 侧栏行的图标：六边形环 + 中心点。
  *
  * ⚠️ 只用纯 SVG 与 `currentColor`：宿主那一行是原生按钮，图标必须跟着主题色走，
@@ -146,8 +178,24 @@ export function registerJetHubPanelEntries(ctx, rpcCall) {
   let layout;
   ctx.inject(['layout'], (scoped) => {
     layout = scoped.layout;
+    /**
+     * ★ 把 `layout` 暴露给**模块级**句柄，供标题栏菜单项（`jet-hub-titlebar.js`）
+     * 与任何非槽位入口调用（2026-12-04）。
+     *
+     * ⚠️ 用**模块级变量**而不是把 layout 塞进 DOM 节点：后者在宿主重建
+     *   菜单条后会丢（节点被换掉、闭包里的引用还在，但新节点没有）。
+     */
+    panelOpener = () => {
+      try {
+        layout?.selectPanel?.(JET_HUB_PANEL_KEY);
+      } catch (caught) {
+        // ⚠️ 打不开面板不是致命错误：用户仍可从侧栏进入。
+        console.warn('[jet-hub] 打开面板失败', caught);
+      }
+    };
     return () => {
       layout = undefined;
+      panelOpener = undefined;
     };
   });
 
@@ -247,6 +295,26 @@ export function registerJetHubPanelEntries(ctx, rpcCall) {
   ctx.slots.inject('settings.section', () => {
     /** 当前设置节的 disposer；`undefined` = 还没注册（或已撤销）。 */
     let stopSection;
+    /**
+     * ★ 设置节**导航图标**的 disposer（2026-12-04 新增）。
+     *
+     * ## 为什么必须与 `settings.section` 同生共死
+     *
+     * 宿主 `settings.section.icon` 是 **`list` 槽 + 按 `id` 精确定位**：
+     *
+     * ```js
+     * renderSlot('settings.section.icon', { size: 16, active }, { only: row.id, fallback: navIcon(row.id) })
+     * ```
+     *
+     * `only: row.id` 的含义是「这个 cell 只渲染 id 匹配的那一个条目」。
+     * ⇒ 图标条目**必须**与 `settings.section` 用**同一个 `id`**，
+     *   否则渲染不出来（不是报错，是**静默不显示**，落回宿主的 `fallback` 方块图标）。
+     *
+     * ⇒ 注册/注销必须**成对**，且判据与 `settings.section` **完全同源**
+     *   （都走 `panelEntryShowsSettings()`）。拆开写必然出现
+     *   「节没了图标还在」或「节在图标没了」两种不一致。
+     */
+    let stopSectionIcon;
 
     /**
      * 按目标状态增删设置节。同样是**幂等**的。
@@ -262,12 +330,40 @@ export function registerJetHubPanelEntries(ctx, rpcCall) {
           label: () => 'Jet Hub',
           inject: () => ({ rpcCall }),
         }, JetHubPageForSettings);
+        /**
+         * ★ 图标与节**同 id、同判据、同生命周期**（理由见 `stopSectionIcon` 的说明）。
+         *
+         * ⚠️ 宿主给这个槽的 props 是 `{ size, active }`（不是 `{ size }`）——
+         *   `JetHubSidebarIcon` 只读 `size`，多余的 `active` 无害，故直接复用同一组件。
+         * ⚠️ **失败不得带走整个设置节**：图标只影响那 16px 的观感，
+         *   若宿主版本没有这个槽（旧版），注册会抛错 —— 那不该让 Jet Hub
+         *   从设置里整个消失。故单独 try/catch。
+         */
+        try {
+          stopSectionIcon = ctx.slots.register({
+            name: 'settings.section.icon',
+            id: JET_HUB_PANEL_KEY,
+            order: 50,
+          }, JetHubSidebarIcon);
+        } catch {
+          stopSectionIcon = undefined;
+        }
         return;
       }
       if (!visible && stopSection !== undefined) {
         const stop = stopSection;
         stopSection = undefined;
         stop();
+        /** ★ 图标必须与节一起撤（否则「设置里没有 Jet Hub」却还挂着它的图标）。 */
+        if (stopSectionIcon !== undefined) {
+          const stopIcon = stopSectionIcon;
+          stopSectionIcon = undefined;
+          try {
+            stopIcon();
+          } catch {
+            /* 注销失败不影响节本身已撤的事实 */
+          }
+        }
       }
     };
 
