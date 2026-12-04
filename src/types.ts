@@ -404,7 +404,7 @@ export interface RpcCreateAccountRequest {
    * 无浏览器环境下必然卡在 `2156 服务繁忙`。粘 cookie 不经过 passport 的
    * 强校验，是等价且稳定的入口。
    */
-  mode?: 'local-browser' | 'browser' | 'magpie-import' | 'cookie'
+  mode?: 'local-browser' | 'browser' | 'magpie-import' | 'cookie' | 'sms'
   /**
    * 粘贴的豆包 cookie 串（**仅 `mode: 'cookie'`**）。
    *

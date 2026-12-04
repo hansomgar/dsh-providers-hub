@@ -7106,6 +7106,44 @@ function registerJetHubEndpoints(
           // 表单永远出不来。**顺序死锁**。改用微信扫码后此矛盾消失：
           // 手机号只在「首次扫码」时由弹窗页自己收集。
           //
+          // ★★★ **2026-12-04 重新接回短信登录（`mode: 'sms'`）** —— 用户要求：
+          // > 「这个供应商支持哪些方式登录，现在本插件只有微信扫码，这不行」
+          //
+          // 实测上游支持三种（GitHub `Practice019/magpie-loomy` 的
+          // `docs/CLIENT-PROTOCOL.md` 逐端点取证）：手机短信 / 账号密码 / 微信扫码。
+          //
+          // ## ⚠️ 顺序死锁这次**真的没有了**，因为职责被拆开了
+          //
+          // 旧死锁的成因是「表单要等 `account.create` 返回才渲染，而它要求先有手机号」。
+          // 现在短信路径**只做一件事**：登记占位条目、立刻返回 `loginUrl: ''`。
+          // 手机号由后续的 `login.sendSms` **自己接收**（该 case 的注释明确写了
+          // 「可脱离 account.create 单独使用」）⇒ 三步互不阻塞：
+          //
+          // ```
+          // ① account.create({mode:'sms'})      → 建占位条目，返回 accountId
+          // ② login.sendSms({accountId, phone}) → 发码，服务端暂存 msgid
+          // ③ login.submitSms({accountId, code})→ 换 session，回填昵称/有效期
+          // ```
+          //
+          // ⚠️ **`loginUrl: ''` 是契约的一部分**：前端据此判「不弹窗、走内联表单」。
+          //   返回 `undefined` 会让客户端走「导入成功」分支（`!loginUrl` 那条），
+          //   把占位账号当成已登录。
+          //
+          // ⚠️ 占位条目在此**必须**先建：`login.submitSms` 里
+          //   `pool.findAccount(req.accountId)` 找不到会直接返回「账号不存在」。
+          if (req.mode === 'sms') {
+            await pool.addAccount({
+              id,
+              provider: LOOMY.id,
+              nickname: 'Loomy (短信登录中…)',
+              enabled: true,
+              credentialRef: refName,
+              refreshable: false,
+              createdAt: Date.now(),
+            })
+            return { ok: true, value: { accountId: id, loginUrl: '' } }
+          }
+
           // ⚠️ 先登记**占位条目**（无凭据），使前端 `login.poll` 能立即看到该账号；
           // 登录成功后再回填昵称/有效期。
           await pool.addAccount({
