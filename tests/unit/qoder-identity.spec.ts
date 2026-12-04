@@ -114,10 +114,37 @@ describe('★★★ 剥离身份串', () => {
     /**
      * ⚠️ 身份句通常是 prompt 的**第一句**；只删句子会留下连续空行，
      *   落盘后看起来像「配置错乱」，排查时误导人。
+     *   ⇒ 行首靠 `trimStart` 收，**段落内的空洞靠正则的前置 `\n*` 收**。
      */
     const out = stripQoderBlockedIdentity('\n\n' + DSH_IDENTITY + '\n\n正文')
     expect(out.startsWith('\n'), '开头不得留空行').toBe(false)
     expect(out.startsWith('正文')).toBe(true)
+  })
+
+  it('★★★ 段落中间的身份句删掉后，相邻两段只留一个空行', () => {
+    /**
+     * ⚠️ 实测踩过：只删句子（不吃前置换行）会在原地留下 `\n` 空洞 ⇒
+     *   剥离后出现**连续 3 个空行**，与我文档里写的「不得留下大片空行」矛盾。
+     *   修法是把**前置 `\n*` 一起吃掉**，段落自然收拢。
+     */
+    const prompt = [PERSONA, '', DSH_IDENTITY, '', '正文段落'].join('\n')
+    const out = stripQoderBlockedIdentity(prompt)
+    expect(out, '身份句必须消失').not.toContain('DeepSeek Harness.')
+    expect(
+      out,
+      '不得留下连续 3 个空行（段落之间只该有一个空行）',
+    ).not.toMatch(/\n{3,}/u)
+    expect(out).toBe(PERSONA + '\n\n正文段落')
+  })
+
+  it('★★★ 句末不得把下一段的空行一起吃掉（`[ \\t]` 而非 `\\s`）', () => {
+    /**
+     * ⚠️ 反向约束：句末若用 `\s*`，会把**下一段的空行**也吃掉 ⇒
+     *   后面整段正文被「粘」到上一段末尾，段落结构被破坏。
+     */
+    const prompt = PERSONA + '\n\n' + DSH_IDENTITY + '\n\n# 标题\n\n正文'
+    const out = stripQoderBlockedIdentity(prompt)
+    expect(out, '段落结构必须保留').toBe(PERSONA + '\n\n# 标题\n\n正文')
   })
 
   it('★★ 不得误伤「提到了 Harness 但不是在自述身份」的正文', () => {

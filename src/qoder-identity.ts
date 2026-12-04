@@ -59,12 +59,17 @@
  * }
  * ```
  *
- * ⚠️ **前后空白一并吃掉**：DSH 把它作为一个 section 拼进 prompt，
- * 只删句子会留下空的 section（连续空行）。用 `\s*` 收掉尾随空白，
- * 再用下面的 `trimStart` 收掉行首。
+ * ## ⚠️ 前后空白各自的处理方式（两处都实测踩过）
+ *
+ * - **行首 `[ \t]*`**：句末可能有尾随空格（DSH 用模板拼 section）。
+ * - **前置 `\n*`**：身份句通常**独占一段**（前后各一个空行）⇒ 只删句子会
+ *   在原地留下 `\n` 空洞，实测变成**连续 3 个空行**。
+ *   把前置换行一起吃掉，段落自然收拢（相邻两段之间仍保留一个空行）。
+ * - **句末不跨行**：`[ \t]*` 而非 `\s*` —— `\s` 会把**下一段的空行**也吃掉，
+ *   那会把后面整段正文「粘」到上一段末尾。
  */
 const BLOCKED_IDENTITY_PATTERNS: readonly RegExp[] = [
-  /You\s+are\s+an?\s+AI\s+agent\s+powered\s+by\s+DeepSeek\s+Harness\.?[ \t]*/gi,
+  /\n*[ \t]*You\s+are\s+an?\s+AI\s+agent\s+powered\s+by\s+DeepSeek\s+Harness\.?[ \t]*/gi,
 ]
 
 /**
