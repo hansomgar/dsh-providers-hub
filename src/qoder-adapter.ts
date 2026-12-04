@@ -78,13 +78,17 @@ import {
   QUEUE_BUSINESS_CODE,
   QUEUE_MAX_ATTEMPTS,
   QUEUE_MAX_DELAY_MS,
+  QUEUE_STALL_TIMEOUT_MS,
+  createQueueStallTracker,
   isBillingBusinessCode,
   isQueueBusinessCode,
   looksLikeBillingError,
   nextUtc8DayStartMs,
+  observeQueueStall,
   parseQueueError,
   queueDelayMs,
   type QueueInfo,
+  type QueueStallTracker,
 } from './model-queue.js'
 
 /**
@@ -511,6 +515,29 @@ function resolveQueueTimeoutMs(): number {
   if (raw === undefined || raw.length === 0) return 30 * 60_000
   const parsed = Number.parseInt(raw, 10)
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : 30 * 60_000
+}
+
+/**
+ * 队列**卡死**判定的阈值（毫秒），可用 `DSH_QODER_QUEUE_STALL_TIMEOUT_MS` 覆盖。
+ *
+ * ★ 背景：magpie-community/plugins#1220 —— qoder-cn 的 `RESOURCE_LIMIT` 队列
+ * 会**永久卡住**（`queueCount: 1` / `retryAfterSeconds: 60` 逐字节不变），
+ * 而旧实现只按**总时长**（上面那个 30 分钟）退出 ⇒ agent 全程只收到
+ * `: keepalive`，看不到任何错误，直到自己取消。
+ *
+ * ⚠️ 默认值 {@link QUEUE_STALL_TIMEOUT_MS} = **5 分钟**，与上游维护者在
+ *   issue 里定的口径一致（不是随手取的数）。
+ *
+ * ⚠️ **`0` = 关闭本判据**（回到「只等总时长」的旧行为），**不是**「立即判卡死」。
+ *   这与 `DSH_QODER_QUEUE_TIMEOUT_MS` 的 `0 = 立即超时` 语义**刻意不同**：
+ *   本判据的用途是「兜底防黑洞」，显式关掉它应当恢复旧行为，而不是让每次
+ *   排队都立刻失败。理由详见 `observeQueueStall` 的注释。
+ */
+function resolveQueueStallTimeoutMs(): number {
+  const raw = process.env.DSH_QODER_QUEUE_STALL_TIMEOUT_MS
+  if (raw === undefined || raw.length === 0) return QUEUE_STALL_TIMEOUT_MS
+  const parsed = Number.parseInt(raw, 10)
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : QUEUE_STALL_TIMEOUT_MS
 }
 
 /**
@@ -2015,6 +2042,15 @@ export class QoderAdapter extends LlmAdapter {
       : QUEUE_MAX_ATTEMPTS
     const guardTraffic = this.options.trafficGuardEnabled?.() ?? qoderTrafficGuardEnabled()
     let queueAttempts = 0
+    /**
+     * ★ **队列卡死观察器**（issue #1220）。
+     *
+     * ⚠️⚠️ **必须建在这个作用域**（attempt 循环之外）：每次 attempt 新建一个
+     *    就等于「永远刚重置」⇒ 判据永远不成立，而代码看上去完全正常。
+     *    这是「假绿」最典型的形态，`observeQueueStall` 的注释里也点了同一个坑。
+     */
+    const queueStallTracker = createQueueStallTracker()
+    const queueStallTimeoutMs = resolveQueueStallTimeoutMs()
     let authRefreshed = false
     let duplicateRetried = false
     let response: Response
@@ -2298,6 +2334,11 @@ export class QoderAdapter extends LlmAdapter {
           // 通路接管）；`using` 在作用域结束时还会再 dispose 一次。
           // 每个名额只释放一次，避免旧请求清掉新请求的占用。
           slot?.[Symbol.dispose]()
+          /**
+           * ★ **先判卡死再等**（issue #1220）：队列状态若已连续 5 分钟零变化，
+           *   直接抛可操作的 `QUEUE` 错误，而不是继续吞心跳到总时长用完。
+           */
+          this.assertQueueNotStalled(queueStallTracker, queueInfo, queueStallTimeoutMs, activeAccountId)
           // ⚠️ 必须 `for await … yield`：`waitForQueueFrames` 是异步生成器，
           // `visible` 档的心跳帧要靠这里转交给上层（见该方法的注释）。
           for await (const frame of this.waitForQueueFrames(
@@ -2413,6 +2454,13 @@ export class QoderAdapter extends LlmAdapter {
               // ⚠️⚠️ 同上：SSE 内嵌排队也要先让出名额 —— HTTP 层与 SSE 层是
               // **两个入口、同一条不变式**，只修一处会让另一半静默失效。
               slot?.[Symbol.dispose]()
+              /**
+               * ★ **先判卡死再等**（issue #1220）—— SSE 层与 HTTP 层是
+               * **两个入口、同一条不变式**，只修一处会让另一半静默失效。
+               */
+              this.assertQueueNotStalled(
+                queueStallTracker, queueInfoOf(error), queueStallTimeoutMs, activeAccountId,
+              )
               for await (const frame of this.waitForQueueFrames(
                 queueInfoOf(error),
                 ++queueAttempts,
@@ -2668,6 +2716,62 @@ export class QoderAdapter extends LlmAdapter {
     const credential = next.credential
     // 切号后必须重新过一遍 uid 补齐（每个账号的 uid 不同，缺了会签名无效）。
     return { credential: await this.ensureUid(credential), accountId: next.entry.id }
+  }
+
+  /**
+   * ★★★ **队列卡死判据**（magpie-community/plugins#1220）。
+   *
+   * ## 为什么需要
+   *
+   * 上游对一个 `RESOURCE_LIMIT` 队列回 10605 后，`queueCount` / `queueType` /
+   * `retryAfterSeconds` **逐字节不变**（实测 60 秒内轮询 5 次全同），而旧实现
+   * 只按**总时长**退出 ⇒ agent 全程只收到 `: keepalive`，最长等满 30 分钟，
+   * **看不到任何错误、也看不到队列状态**。对 agent 这是一条黑洞。
+   *
+   * ## 判据（上游维护者在 issue 里定的口径）
+   *
+   * > A queued wait whose state hasn't changed for 5 minutes (same `queueCount`,
+   * > `queueType` and `retryAfterSeconds` on every status ask) will end with the
+   * > queue's 503 + Retry-After, sent as the stream's error.
+   *
+   * ⚠️ **只判「状态变没变」，不判「等了多久」**：正在推进的队列（queueCount
+   *   在降）必须照旧等完 —— 那是 issue #807 已按「与 Qoder 官方客户端一致」
+   *   结案的行为，**不能**被本判据误杀。
+   *
+   * @throws {LlmError} 判据命中时抛 `QUEUE`（可操作的中止，而不是静默悬挂）
+   */
+  private assertQueueNotStalled(
+    tracker: QueueStallTracker,
+    info: QoderQueueInfo | undefined,
+    stallTimeoutMs: number,
+    accountId: string | undefined,
+  ): void {
+    if (stallTimeoutMs <= 0) return
+    const observed = observeQueueStall(tracker, info, Date.now(), stallTimeoutMs)
+    if (!observed.stalled) return
+    const seconds = Math.round(observed.stalledForMs / 1000)
+    const detail = `queueCount=${JSON.stringify(info?.queueCount)}`
+      + `，queueType=${JSON.stringify(info?.queueType)}`
+      + `，retryAfterSeconds=${JSON.stringify(info?.retryAfterSeconds)}`
+    const message = `qoder: 上游队列已卡死（${seconds} 秒内状态零变化：${detail}）`
+      + `${accountId === undefined ? '' : `，account=${accountId}`}`
+      + '，已中止等待；请稍后重试或换账号'
+    this.options.warn?.(`[qoder] ${this.product.id} ${message}`)
+    /**
+     * ⚠️ 第三参**逐字段独立回退**（不要整袋回退）：
+     *   `LlmError` 的校验比我们严（`status` 需 100..599、`providerRetryAfterMs`
+     *   需 > 0），任一非法值都会让它**抛校验错并丢掉 message**。
+     *   ⇒ 只在其**确实合法**时才带，否则退回 2 参 —— 我方永不与它的判据分叉。
+     *   （同形处理见 `aggregate-adapter.ts` 的「判据只留一份在 LlmError 里」。）
+     */
+    const retryAfterSeconds = info?.retryAfterSeconds
+    const providerRetryAfterMs = retryAfterSeconds !== undefined
+      && Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0
+      ? Math.trunc(retryAfterSeconds * 1000)
+      : undefined
+    throw providerRetryAfterMs === undefined
+      ? new LlmError(message, 'QUEUE')
+      : new LlmError(message, 'QUEUE', { status: 503, providerRetryAfterMs })
   }
 
   /**

@@ -318,3 +318,115 @@ export function queueDelayMs(info: QueueInfo | undefined): number | undefined {
   if (raw === undefined || raw < 0) return undefined
   return Math.min(Math.trunc(raw), QUEUE_MAX_DELAY_MS)
 }
+
+// ── ★ 队列「卡死」判据（magpie-community/plugins#1220）──────────────────
+//
+// ## 为什么需要
+//
+// issue #1220 实测（qoder-cn，真实账号 `176****8808`）：上游对一个
+// `RESOURCE_LIMIT` 队列回 10605，此后 `queueCount: 1` / `retryAfterSeconds: 60`
+// **逐字节不变**，60 秒内轮询 5 次全同。而插件只会「等到超过总时长」——
+// 期间 agent 只收到 `: keepalive`，**看不到任何错误或队列状态**，最长等满
+// `QUEUE.held`（我们这边是 30 分钟）。对 agent 而言这是一条**黑洞**。
+//
+// ⚠️ 与「队列在推进（queueCount 在降）」**必须区分**：那种情况要照旧等完
+//   （issue #807 已按「与 Qoder 官方客户端一致」结案）。判据只能是
+//   **「状态有没有变」**，不能是「等了多久」。
+//
+// ## 判据（上游维护者在 #1220 里定的）
+//
+// > A queued wait whose state hasn't changed for 5 minutes (same `queueCount`,
+// > `queueType` and `retryAfterSeconds` on every status ask) will end with the
+// > queue's 503 + Retry-After, sent as the stream's error.
+//
+// ⇒ 只观测这**三个**字段；任一变化即「还在动」，重新计时。
+
+/**
+ * 「队列状态多久没变化就判定卡死」的默认阈值（毫秒）。
+ *
+ * ⚠️ 取 **5 分钟**（与上游维护者在 issue #1220 里定的口径一致），
+ * 而不是复用 `QUEUE_MAX_ATTEMPTS` 那种次数口径 —— 卡死是**时间**现象。
+ */
+export const QUEUE_STALL_TIMEOUT_MS = 5 * 60_000
+
+/**
+ * 队列停滞观察器的状态（**调用方持有**，跨 attempt 复用）。
+ *
+ * ⚠️ 必须放在 attempt 循环**外面**：每次 attempt 新建一个就等于「永远刚重置」，
+ *   判据永远不成立（这正是「假绿」的经典形态 —— 代码看着在，实际从不触发）。
+ */
+export interface QueueStallTracker {
+  /** 上一次观察到的签名；空串 = 还没观察到任何有效状态。 */
+  signature: string
+  /** 该签名**首次**被观察到的时刻（ms）；`0` = 未开始计时。 */
+  sinceMs: number
+}
+
+/** 新建一个观察器（尚未观察到任何状态）。 */
+export function createQueueStallTracker(): QueueStallTracker {
+  return { signature: '', sinceMs: 0 }
+}
+
+/**
+ * 队列状态的**签名**：只取「会不会推进」的那三个字段。
+ *
+ * ⚠️ **不含 `modelKey` / `serviceAvailable` / `waitTime`**：前两个在卡死场景里
+ *   也不变（把它们算进来只会稀释判据），`waitTime` 是**派生的倒计时**、
+ *   每次轮询都可能不同 —— 一旦算进签名，卡死永远判不出来。
+ *
+ * ⚠️ `undefined` 与 `0` **必须区分**（用 `'~'` 占位）：`queueCount` 从
+ *   `1` 变成缺失是**变化**，不能当成「还是 1」。
+ */
+export function queueStallSignature(info: QueueInfo | undefined): string {
+  if (info === undefined) return ''
+  const cell = (value: unknown): string => value === undefined ? '~' : String(value)
+  return [
+    cell(info.queueCount),
+    cell(info.queueType),
+    cell(info.retryAfterSeconds),
+  ].join('|')
+}
+
+/**
+ * 观察一次队列状态，返回「是否已判定卡死」。
+ *
+ * @param tracker 跨 attempt 持有的观察器（**本函数会就地更新它**）
+ * @param info 本次响应解析出的队列信息
+ * @param nowMs 当前时刻
+ * @param stallTimeoutMs 阈值；**`<= 0` 表示关闭本判据**（永不判卡死）
+ *
+ * ## ⚠️ 三处刻意的选择
+ *
+ * 1. **没有队列信息 ⇒ 不累计**（并清空计时）。解析不到状态时无从判断，
+ *    把它算成「和上次一样」会让一次解析失败永久污染计时。
+ * 2. **`<= 0` = 关闭**，不是「立即判死」。与 `DSH_QODER_QUEUE_TIMEOUT_MS`
+ *    的 `0 = 立即超时` 语义**不同**，因为本判据的用途是「兜底防黑洞」，
+ *    显式关掉它应是**回到旧行为**，不该变成「每次排队立刻失败」。
+ * 3. **签名变化即重新计时**（`sinceMs = nowMs`），不做「累计变化次数」——
+ *    偶发一次抖动不代表队列活了，但那是理论情形；按上游口径，
+ *    「只要变过就还活着」已足够，且更不会误杀正在推进的队列。
+ */
+export function observeQueueStall(
+  tracker: QueueStallTracker,
+  info: QueueInfo | undefined,
+  nowMs: number,
+  stallTimeoutMs: number = QUEUE_STALL_TIMEOUT_MS,
+): { stalled: boolean; stalledForMs: number; signature: string } {
+  const signature = queueStallSignature(info)
+  if (signature.length === 0) {
+    tracker.signature = ''
+    tracker.sinceMs = 0
+    return { stalled: false, stalledForMs: 0, signature }
+  }
+  if (tracker.sinceMs === 0 || signature !== tracker.signature) {
+    tracker.signature = signature
+    tracker.sinceMs = nowMs
+    return { stalled: false, stalledForMs: 0, signature }
+  }
+  const stalledForMs = nowMs - tracker.sinceMs
+  return {
+    stalled: stallTimeoutMs > 0 && stalledForMs >= stallTimeoutMs,
+    stalledForMs,
+    signature,
+  }
+}
