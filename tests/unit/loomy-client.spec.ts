@@ -251,11 +251,38 @@ describe('Loomy 客户端接线', () => {
   })
 
   /**
-   * 短信登录（备用路径）现在**完全在宿主侧**（`login.sendSms` / `login.submitSms`），
-   * 客户端不再有对应表单 —— 主路径是微信扫码弹窗。
+   * ★★★ **短信登录已重新接回客户端**（2026-12-04 用户要求）。
+   *
+   * ⚠️ **方向翻转，如实登记**：
+   *
+   * - **旧**（2026-11 那次「改用微信扫码」之后）：断言客户端
+   *   **不得**出现 `login.sendSms` / `login.submitSms` —— 当时短信表单因
+   *   「顺序死锁」被整条删除，客户端确实一点都没有。
+   * - **新**（2026-12-04）：用户报障「只有微信扫码，这不行」⇒ 重新接回。
+   *   死锁**已不存在**：`account.create({mode:'sms'})` 只登记占位条目、
+   *   不要手机号，手机号由 `login.sendSms` 自己接收。
+   *
+   * ⇒ 现在断言**必须**出现这两个 RPC，且必须挂在 Loomy 的短信弹窗上。
    */
-  it('客户端不再包含短信表单（已改为宿主侧备用路径）', () => {
-    expect(hubSource).not.toContain("'login.sendSms'")
-    expect(hubSource).not.toContain("'login.submitSms'")
+  it('★★★ 客户端必须包含短信登录（2026-12-04 重新接回）', () => {
+    expect(hubSource, '★★ 发码 RPC').toContain("'login.sendSms'")
+    expect(hubSource, '★★ 提交 RPC').toContain("'login.submitSms'")
+    /**
+     * ⚠️ 只断言「出现了这两个字符串」不够 —— 它们必须真的挂在 Loomy 上
+     *   （别家 provider 也有短信，混在一起看会误判）。
+     */
+    expect(
+      hubSource,
+      '★★★ 必须挂在 Loomy 专属处理函数里',
+    ).toMatch(/const loomySmsSendCode[\s\S]{0,1800}login\.sendSms/u)
+    expect(
+      hubSource,
+      '★★★ 提交同理',
+    ).toMatch(/const loomySmsSubmit[\s\S]{0,1800}login\.submitSms/u)
+  })
+
+  it('★★★ 短信表单必须是**独立弹窗组件**（不再内联在 15k 行的 jet-hub.js 里）', () => {
+    expect(hubSource, '★★ 导入独立组件').toContain("from './loomy-sms-modal.js'")
+    expect(hubSource, '★★ 渲染它').toContain('React.createElement(LoomySmsModal')
   })
 })

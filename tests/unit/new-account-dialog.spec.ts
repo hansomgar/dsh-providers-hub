@@ -432,7 +432,11 @@ describe('B. 登录重入不许静默 return（IKJLK3 B）', () => {
     // ⚠ 必须**先定位到 createAccount**：文件里有 3 处 `pollRef.current !== 0`，
     //   另外两处在 `stopPoll` 里（`{ clearInterval(...); pollRef.current = 0 }`）。
     //   只按字面量找第一个会命中清理逻辑，得到一条与本判据无关的红。
-    const createAccount = jetHubCode.indexOf('const createAccount = async () => {')
+    //
+    // ⚠️ **2026-12-04：签名从 `async ()` 变成 `async (options)`**
+    //   （Loomy 的「其他方式」要传 `skipSmsModal: true`）⇒ 锚点必须放宽到
+    //   `async (` 前缀，写死 `async ()` 会让这条用例因**无关改动**变红。
+    const createAccount = jetHubCode.indexOf('const createAccount = async (')
     expect(createAccount, 'createAccount 应仍是 async 函数').toBeGreaterThan(-1)
     const gate = jetHubCode.indexOf('if (pollRef.current !== 0) {', createAccount)
     expect(gate, '重入闸门应仍在 createAccount 内').toBeGreaterThan(-1)

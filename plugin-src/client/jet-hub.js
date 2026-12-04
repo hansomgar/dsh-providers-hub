@@ -92,6 +92,13 @@ import { MarvisLoginModal } from './marvis-login-modal.js';
 // 豆包登录弹窗（本 fork，2026-11-26）：只支持粘贴浏览器 Cookie 导入，不再扫码。
 import { DoubaoCookieModal } from './doubao-cookie-modal.js';
 import { TodayCookieModal } from './today-cookie-modal.js';
+/**
+ * ★ Loomy 短信登录弹窗（2026-12-04）。
+ *
+ * ⚠️ 单独一个模块而不是内联在本文件：本文件已 15k 行，再加一个带
+ *   倒计时/两阶段提交的组件会让「找某个弹窗」的成本继续上升。
+ */
+import { LoomySmsModal } from './loomy-sms-modal.js';
 import {
   copyToClipboard,
   formatModelIdList,
@@ -5680,6 +5687,29 @@ function ProviderPanel({
    */
   const [doubaoCookie, setDoubaoCookie] = React.useState(null);
   const [todayModal, setTodayModal] = React.useState(null);
+  /**
+   * ★★★ **Loomy 短信登录弹窗**（2026-12-04，用户要求）。
+   *
+   * `null` = 未打开；`{ accountId, error }` = 打开中。
+   *
+   * ## 为什么它取代了「点新建账号直接开载体页」
+   *
+   * 用户原话：
+   * > 「点击新建帐号后直接弹出短信登录的弹窗可以填写手机号跟发验证码，
+   * >   然后这个弹窗右上角有一个按钮，点击后才是现在的新建帐号按钮作用，
+   * >   也就是说，现在加一层默认为手机号登录弹窗在中间」
+   *
+   * ⇒ 默认走内联短信（不开浏览器），右上角「其他方式」才回到原微信扫码流程。
+   *
+   * ## ⚠️ `accountId` 是**服务端建好占位条目后**回填的
+   *
+   * `login.sendSms` / `login.submitSms` 都要求 `accountId`，而
+   * `login.submitSms` 内部会 `pool.findAccount(accountId)` ——
+   * 找不到直接返回「账号不存在」。⇒ 必须先 `account.create({mode:'sms'})`。
+   * 但这**不是**旧的顺序死锁：那个死锁要求 `account.create` 先拿到手机号，
+   * 而现在 `account.create` 什么都不要，手机号由 `login.sendSms` 自己收。
+   */
+  const [loomySmsModal, setLoomySmsModal] = React.useState(null);
   // 正在进行的限流操作：null | 'one' | 'all'。用于禁用按钮并显示进度。
   const [probeBusy, setProbeBusy] = React.useState(null);
   // 上一次重测/重置的结果文案（成功或失败）。
@@ -7468,6 +7498,69 @@ function ProviderPanel({
       setCreating(false);
     }
   };
+  /**
+   * ★★★ **Loomy 短信登录：发码**（2026-12-04）。
+   *
+   * 首次调用时**才**建占位账号（`account.create({mode:'sms'})`）——
+   * 用户只是打开弹窗又关掉时，池里不会多一条永远登录不上的幽灵卡。
+   *
+   * @returns `{ ok, message? }` —— 弹窗据此就地提示，不抛错。
+   */
+  const loomySmsSendCode = async (phone) => {
+    try {
+      let accountId = loomySmsModal && loomySmsModal.accountId ? loomySmsModal.accountId : '';
+      if (accountId.length === 0) {
+        /**
+         * ⚠️ `mode: 'sms'` 让服务端**只登记占位条目**并立刻返回
+         * （`loginUrl` 为空串）—— 不开浏览器窗口、不拉微信二维码。
+         */
+        const created = await rpcCall('account.create', { provider: 'loomy', mode: 'sms' });
+        accountId = created && created.accountId ? created.accountId : '';
+        if (accountId.length === 0) {
+          return { ok: false, message: '宿主未返回账号 id，请重试' };
+        }
+        setLoomySmsModal((prev) => ({ ...(prev || {}), accountId, error: '' }));
+      }
+      await rpcCall('login.sendSms', { provider: 'loomy', accountId, phone });
+      return { ok: true };
+    } catch (caught) {
+      return { ok: false, message: caught && caught.message ? caught.message : '验证码发送失败' };
+    }
+  };
+
+  /**
+   * ★★★ **Loomy 短信登录：提交验证码**（2026-12-04）。
+   *
+   * 成功后：关弹窗 → 刷新账号与积分。
+   *
+   * ⚠️ 失败**不关弹窗、不删占位条目**：用户可能只是验证码输错，
+   *   保留条目让他能重新发码（与 `login.submitSms` 服务端语义一致）。
+   */
+  const loomySmsSubmit = async (phone, code) => {
+    const accountId = loomySmsModal && loomySmsModal.accountId ? loomySmsModal.accountId : '';
+    if (accountId.length === 0) return { ok: false, message: '请先获取验证码' };
+    setCreating(true);
+    try {
+      const res = await rpcCall('login.submitSms', { provider: 'loomy', accountId, code });
+      /**
+       * ⚠️ `login.submitSms` 的失败是**三态**（`{done:false, error}` 而非抛错）——
+       *   这是 IKLI7J 那次「静默转圈」的修法。故此处必须判 `res.done`。
+       */
+      if (res && res.done === true) {
+        setLoomySmsModal(null);
+        await loadAccounts();
+        await loadCredits(true);
+        setProbeNotice({ tone: 'ok', text: '已通过短信验证码添加 Loomy 账号。', details: [] });
+        return { ok: true };
+      }
+      return { ok: false, message: (res && res.error) || '验证码错误，请重试' };
+    } catch (caught) {
+      return { ok: false, message: caught && caught.message ? caught.message : '登录失败' };
+    } finally {
+      setCreating(false);
+    }
+  };
+
   const submitMagicrewLocalImport = async (provider, mode = 'local-browser') => {
     if (magicrewInFlightRef.current) return;
     magicrewInFlightRef.current = true;
@@ -7525,7 +7618,7 @@ function ProviderPanel({
   };
 
 
-  const createAccount = async () => {
+  const createAccount = async (options) => {
     // ⚠ 已有一轮登录在跑时**必须拦住**（真实缺陷）：`creating` 在返回 loginUrl 后
     // 会被 `finally` 无条件释放，按钮随即恢复可点，再点一次会叠加第二个轮询 +
     // 宿主再插一条占位账号。以轮询句柄作为重入闸门，比 UI 的 disabled 更可靠。
@@ -7640,6 +7733,30 @@ function ProviderPanel({
     }
     if (provider === 'todayintl') {
       setTodayModal({ provider: 'todayintl', error: '' });
+      return;
+    }
+    /**
+     * ★★★ **Loomy 默认弹短信登录窗**（2026-12-04，用户要求）。
+     *
+     * 用户原话：
+     * > 「点击新建帐号后直接弹出短信登录的弹窗可以填写手机号跟发验证码，
+     * >   然后这个弹窗右上角有一个按钮，点击后才是现在的新建帐号按钮作用，
+     * >   也就是说，现在加一层默认为手机号登录弹窗在中间」
+     *
+     * ⇒ 这里**只开弹窗**，不发任何 RPC（真正的 `account.create` 推迟到
+     *   用户点「获取验证码」时 —— 只打开又关掉不该留下幽灵账号）。
+     *
+     * ⚠️ 弹窗右上角「其他方式」由它自己回调 `loomyUseOtherMethod`，
+     *   那条路径才回到下方原来的微信扫码流程（开载体页）。
+     *
+     * ★ `options.skipSmsModal === true` = **跳过短信层、直接走微信扫码**。
+     *   这是「其他方式」按钮的落点 —— 用**参数**而不是第二个函数，
+     *   理由见该参数的类型注释（复制一份流程必然漂移）。
+     *
+     * @param {{ skipSmsModal?: boolean }} [options]
+     */
+    if (provider === 'loomy' && options !== undefined && options.skipSmsModal !== true) {
+      setLoomySmsModal({ accountId: '', error: '' });
       return;
     }
 
@@ -9864,6 +9981,29 @@ function ProviderPanel({
       onVerifyOtp: (email, otp) => void verifyTodayOtp(email, otp, todayModal.provider),
       onClose: () => setTodayModal(null),
       onDismissError: () => setTodayModal((prev) => (prev ? { ...prev, error: '' } : prev)),
+    }) : null,
+    /**
+     * ★★★ **Loomy 短信登录弹窗**（2026-12-04）。
+     *
+     * ⚠️ **「其他方式」不能直接调 `createAccount()`**：那个函数开头就有
+     *   `if (provider === 'loomy') { setLoomySmsModal(...); return }` 的短路
+     *   ⇒ 调它会**又弹回本弹窗**（无限循环的观感）。
+     *   ⇒ 这里先关掉本弹窗，再走「跳过短信层」的微信扫码路径。
+     */
+    loomySmsModal ? React.createElement(LoomySmsModal, {
+      error: loomySmsModal.error || '',
+      busy: creating,
+      onSendCode: loomySmsSendCode,
+      onSubmit: loomySmsSubmit,
+      onUseOtherMethod: () => {
+        setLoomySmsModal(null);
+        /**
+         * ⚠️ **必须带 `skipSmsModal: true`**：不带会命中 `createAccount` 开头的
+         *   `provider === 'loomy'` 短路 ⇒ **又弹回本弹窗**（用户看到「点了没反应」）。
+         */
+        void createAccount({ skipSmsModal: true });
+      },
+      onClose: () => setLoomySmsModal(null),
     }) : null,
     credentialModal && credentialModal.provider === 'baizhi' ? React.createElement(BaizhiLoginModal, {
       error: credentialModal.error || '',
