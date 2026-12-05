@@ -1104,7 +1104,31 @@ async function latestAfterFailedRefresh(
   return latest
 }
 
-/** 把新有效期写回账号池条目（与 gemini 同款），抽出来供两条路径复用。 */
+/**
+ * 把新有效期写回账号池条目（与 gemini 同款），抽出来供两条路径复用。
+ *
+ * ★ **2026-12-05：顺带补写 `nickname`**（用户报障「officeace 不显示用户名」）。
+ *
+ * ## 为什么必须在这里补
+ *
+ * `displayName` 现在由登录/续期从 `refreshToken` 的 `user_profile.account_name`
+ * 解出（见 `officeAceAccountNameOf`）。但**存量账号**（改动前登录的）池里
+ * `nickname` 还是 `OfficeAce 01a19d50` 这种兜底值，而续期此前**只回写
+ * `expiresAt`** ⇒ 那些老账号永远停在旧名字，除非用户重新登录。
+ *
+ * 实测证据：本机两个 officeace 账号里，改动后登录的
+ * `officeace-62f4d50f` 是 `GT-chenshuiguang`（✅ 已一致），
+ * 而改动前的 `officeace-b259ddba` 仍是 `OfficeAce 01a19d50`（凭据里
+ * `displayName: undefined`，但它的 `refreshToken` 能解出 `hansomgar`）。
+ *
+ * ⇒ 续期时把解出的名字一并回写，**存量账号在下一次续期就自动修好**。
+ *
+ * ⚠️ **只在解得出名字时才写**：解不出来就**不动** `nickname`
+ *   （绝不能把已有的好名字覆盖成空/兜底值）。
+ * ⚠️ **不覆盖用户手改过的昵称**？—— 这里做不到区分（池里没有「是否手改」
+ *   的标记），但 `displayName` 是**上游权威事实**（华为云账号名），
+ *   覆盖兜底值是正确的；若用户改过，下一次续期会改回来 —— 如实登记这个边界。
+ */
 async function writebackExpiry(
   next: OfficeAceCredential | undefined,
   pool: unknown,
@@ -1114,10 +1138,19 @@ async function writebackExpiry(
   //    直至显示「已过期」（真实症状 2026-10-13）。
   if (next === undefined) return
   const p = pool as {
-    updateAccount?: (id: string, patch: { expiresAt: number }) => Promise<unknown>
+    updateAccount?: (
+      id: string,
+      patch: { expiresAt: number; nickname?: string },
+    ) => Promise<unknown>
   } | undefined
   try {
-    await p?.updateAccount?.(accountId, { expiresAt: new Date(next.expiresAt).getTime() })
+    const displayName = next.displayName
+    const hasName = typeof displayName === 'string' && displayName.trim().length > 0
+    await p?.updateAccount?.(accountId, {
+      expiresAt: new Date(next.expiresAt).getTime(),
+      /** ⚠️ 解不出名字时**不写这个键**（`undefined` 会被下游忽略，但显式省略更清楚）。 */
+      ...hasName ? { nickname: displayName.trim() } : {},
+    })
   } catch {
     // 写回失败不阻断续期（凭据已落盘，下次刷新会再试）
   }

@@ -827,33 +827,50 @@ export class OfficeAceAdapter extends LlmAdapter {
     /**
      * ★★★ **Token 账本的账号归属**（2026-12-05，用户报障）。
      *
-     * ## 缺陷
+     * ## 缺陷一：本家**从来没接过账本**
      *
-     * 本家**从来没调过** `reportLedgerAccount`（其余 14 个 adapter 都调了）
-     * ⇒ 「Token 用量」页里 officeace 的每一笔都归到
-     * **`未归属` / `(未知帐号)`**，用户原话：
+     * 其余 14 个 adapter 都有 `reportLedgerAccount` 调用点，**只有本家 0 处**
+     * ⇒「Token 用量」页里 officeace 的每一笔都归到 `'-'` 桶
+     * ⇒ 显示 `未归属` / `(未知帐号)`。用户原话：
      * > 「这个帐号名只是显示在供应商卡片上吗？也要显示在 token 统计用量呀，
      * >  跟其他供应商一样呀」
      *
-     * ## 为什么落在这里（`stream()` 内、`resolveCredential` 之后）
+     * ## ⚠️⚠️ 缺陷二：必须报**账号池条目 id**，不是凭据内部 id
      *
-     * - `resolveCredential` 是**目录拉取也会走**的路径（`probeCredential` 复用它）
-     *   ⇒ 在那里回报会让「只刷目录」也产生一条归属，语义错。
-     * - `stream()` 是**真实推理**的唯一入口 ⇒ 回报点与「本笔请求实际使用哪个账号」
-     *   严格同源。
-     * - 本家**没有号池轮换**（单凭据）⇒ 不存在「换号后要重报」的形态，
-     *   与 `baizhi` / `marvis` 那种「每个 slot 循环里报一次」不同，**报一次就够**。
+     * `token-ledger.ts:171` 逐字写明该字段是「**账号池条目 id**」。
+     * 我第一版报 `credential.accountId`（华为云 domainId，`01a19d50…`），
+     * 而池条目 id 是 `officeace-b259ddba` 这种 —— **对不上** ⇒ 界面照旧显示不出
+     * 账号名，**只是换了个桶**。修了两轮才回到正确来源。
      *
-     * ⚠️ `accountId` 是华为云 domainId（如 `01a19d50…`）。这就是其它 provider
-     *   回报的同一个东西（内部账号标识），账本展示层再按需翻成人名。
-     * ⚠️ 空值不报（`reportLedgerAccount` 内部对空串直接忽略，这里提前判掉更清楚）。
+     * ## 为什么用 `activeAccountOf` 而不是 `findAccountIdByCredential`
+     *
+     * `findAccountIdByCredential(provider, identity)` 内部**硬编码**了比对字段：
+     * ```ts
+     * const identifierKey = provider === 'codearts' ? 'access_key_id' : 'access_token'
+     * ```
+     * ⇒ 对 `officeace` 会去比 `access_token`，而本家凭据里**没有这个字段**
+     *   （是 STS 的 `access`/`secret`/`securityToken` 三件套）⇒ **恒匹配失败**。
+     * 改它要动共享基础设施（且 `identity` 是字符串、装不下整个凭据对象），
+     * 收益与风险不成比例。
+     *
+     * ⇒ 改用**装配层已经写好的** `pool.activeAccountOf(provider, sessionId)`：
+     *   那是 `resolveOfficeAceCredential` 每次选号后 `setActiveAccount` 落下的
+     *   **池账号 id**，与「本笔请求实际解析出的账号」严格同源，无需再匹配一次。
+     *
+     * ⚠️ **`sessionId === undefined` 时拿不到**（该表按会话记录，空会话不写）⇒
+     *   跳过回报（账本落 `'-'` 桶，与改动前一致）。这是**已知边界**，不是缺陷：
+     *   网关流量 / 单测本来就没有「会话」这个概念。
+     * ⚠️ 本家**单次选号、无轮换** ⇒ 报一次即够。
+     * ⚠️ 取不到不影响推理（整段只是赋值 + 回报，无副作用）。
      */
-    if (credential.accountId !== undefined && credential.accountId.length > 0) {
-      /**
-       * ⚠️ 用 `OFFICEACE.id`（本家没有 `this.product` 字段 —— 只有 buddy 系
-       *   那种「一类两站」的适配器才有）。其余接入账本的 adapter 若单站也用常量。
-       */
-      reportLedgerAccount(OFFICEACE.id, credential.accountId)
+    if (this.options.accountPool !== undefined) {
+      const activeAccountId = this.options.accountPool.activeAccountOf?.(
+        OFFICEACE.id,
+        options.sessionId,
+      )
+      if (typeof activeAccountId === 'string' && activeAccountId.length > 0) {
+        reportLedgerAccount(OFFICEACE.id, activeAccountId)
+      }
     }
     const f = this.options.fetchImpl ?? fetch
 
