@@ -7807,22 +7807,32 @@ function ProviderPanel({
         return;
       }
       if (loginUrl) {
-        // ⚠️⚠️ **OfficeAce / CodeArts：宿主已用无痕窗口打开，客户端不要再开一个**
-        //（OfficeAce 2026-10-13；CodeArts 2026-10-21 —— 两家授权页都在华为云
-        // SSO 域，会话复用症状逐字相同：新建账号永远建出同一个号）。
-        //
-        // 为什么需要无痕：华为 authui 会**静默复用**浏览器已有会话 —— 带 cookie
-        // 打开授权页直接放行、看不到登录框，于是「新建账号」永远只能建出同一个号。
-        // 无痕是全新 cookie jar（cookie / 本地存储 / 会话存储 / 缓存全空），
-        // 天然无会话，可换账号登录，且**不碰**用户日常
-        // 浏览器里的华为云控制台会话（对比 `authui/logout`：作用域是整个域）。
-        //
-        // ⚠️ 客户端**做不到**这件事：`window.open` 无法请求无痕模式（那是进程级
-        // 启动参数），故由宿主 `spawn` 浏览器可执行文件完成，并把结果回传。
-        //
-        // ⚠️ 判据用 `res.incognitoOpened === true` **精确匹配**，不要写成
-        // `!== false`：老宿主不返回该字段（`undefined`），必须让它走回退分支，
-        // 否则升级期会出现「宿主没开、客户端也不开」= **窗口根本不出来**。
+        /**
+         * ⚠️⚠️ **OfficeAce / CodeArts：宿主已经帮忙打开过登录页，客户端不要再开一个**
+         *（OfficeAce 2026-10-13；CodeArts 2026-10-21；**2026-12-05 改为默认浏览器**）。
+         *
+         * ## 历史（证据保留，别再踩）
+         *
+         * 这两家的授权页都在**华为云 SSO 域**，而华为 `authui` 会**静默复用**
+         * 浏览器已有会话 —— 带 cookie 打开授权页会直接放行、看不到登录框，
+         * 于是「新建账号」永远只能建出同一个号（实测两次登录的云侧 `accountId`
+         * 完全相同）。原实现用 `--incognito` + 独立 `--user-data-dir` 拉无痕窗规避。
+         *
+         * ## 2026-12-05 用户决策
+         *
+         * 用户明确要求：「改成直接调用默认浏览器打开就行」⇒ 宿主改用
+         * `openBrowser`（系统默认浏览器）。**上面那条「可能复用旧账号」的症状
+         * 因此可能复现**，这是已知取舍 —— 缓解手段是先在该浏览器退出华为云，
+         * 或换一个浏览器/配置文件登录。
+         *
+         * ## ⚠️ 判据必须保持 `=== true` 精确匹配
+         *
+         * 老宿主不返回该字段（`undefined`）⇒ 让它走下面的回退分支
+         *（客户端自己 `window.open`），否则升级期会出现
+         *「宿主没开、客户端也不开」⇒ **窗口根本不出来**。
+         * 字段名沿用 `incognitoOpened` 是因为改名要同步改两侧契约，本次刻意不动；
+         * 它的**语义现在是「宿主已处理（开或按开关不开）」**。
+         */
         //
         // `loginWindow` 两种打开方式都要持有：轮询结束时用它关窗。
         let loginWindow = null;
@@ -7860,7 +7870,7 @@ function ProviderPanel({
         let skipClientOpen = false;
         /**
          * ★★ **「新建账号时自动打开浏览器授权页」关闭时（2026-11-23）**：
-         * 不弹无痕窗确认、不开登出页、不开授权页；改为把链接交给用户。
+         * 不弹确认、不开登出页、不开授权页；改为把链接交给用户。
          *
          * - 链接优先用 `forcedLoginUrl`（MiniMax 的「保证需要登录」那条，与自动
          *   开窗分支同一判据；拿不到就退回 `loginUrl`）；
@@ -7869,6 +7879,10 @@ function ProviderPanel({
          * - `skipClientOpen = true` ⇒ 下面的原开窗分支整段跳过，但字面形态
          *   **一个都不改**（`codearts-incognito-login` / `minimax-forced-login` /
          *   `login-link-copy` 三条既有守卫都锚着它们）。
+         *
+         * ★ **2026-12-05**：这一支与用户要求「开关关闭后只复制链接、不调用浏览器」
+         *   完全一致，**无需改动**。宿主侧 `openBrowserOpened` 在开关关闭时
+         *   同样不 spawn，两侧判据同源（都读 `loginAutoOpenEnabled`）。
          */
         if (!loginAutoOpenEnabled()) {
           const manualUrl = typeof res.forcedLoginUrl === 'string' && res.forcedLoginUrl.length > 0
@@ -7879,18 +7893,32 @@ function ProviderPanel({
           setLoginLinkCopied(await copyToClipboard(manualUrl, { silent: true }));
           skipClientOpen = true;
         } else if (res.incognitoOpened === true) {
-          console.log('[jet-hub] 宿主也以无痕窗口打开过授权页');
-          const canConfirm = typeof window !== 'undefined' && typeof window.confirm === 'function';
-          const confirmed = canConfirm
-            ? window.confirm(
-              '宿主已在**无痕窗口**中打开授权页（推荐在那个窗口里完成 —— 它能强制换号）。\n\n'
-              + '如果你看不到那个窗口（无头 / 远程部署），可以在**本机浏览器**再开一个；\n'
-              + '但若你已经登录过同一家服务，那个窗口可能**直接复用旧账号**，\n'
-              + '导致「新建的账号其实还是老账号」。\n\n'
-              + '要在本机浏览器再打开一个吗？',
-            )
-            : true;
-          skipClientOpen = !confirmed;
+          /**
+           * ★★★ **2026-12-05 用户决策：宿主改用系统默认浏览器打开，不再拉无痕窗。**
+           *
+           * 字段名仍叫 `incognitoOpened`（宿主沿用旧契约，改名要同步改两侧，
+           * 本次刻意不动），但**语义已变成「宿主已经帮你打开了登录页」**。
+           *
+           * ## 为什么这段的旧行为必须删掉
+           *
+           * 旧实现在这里弹 `window.confirm`，问用户「要不要在本机浏览器再开一个」，
+           * 理由是「无痕窗可能画在无头部署的虚拟屏上、你看不到」。现在宿主用的
+           * 就是**用户自己的默认浏览器** ⇒ 那个窗口必然可见 ⇒ **没有歧义要问**。
+           *
+           * ⚠️ 更重要的是：继续弹窗会让用户选「再开一个」⇒ 同一个登录页开两个
+           *    窗口 ⇒ 两个窗口都在轮询回调、容易互相干扰。而且 confirm 的文案
+           *    还在讲「无痕窗口能强制换号」——**已经不成立了**，留着是错误信息。
+           *
+           * ⇒ 改为**直接跳过客户端自己那次 `window.open`**（`skipClientOpen = true`），
+           *   与用户要求的「开关开启时用默认浏览器打开」一致。
+           *
+           * ⚠️ 开关**关闭**时宿主也返回 `true`（见 `login.ts` 的 `openBrowserOpened`），
+           *   走到这里同样 `skipClientOpen = true` ⇒ 客户端不再开窗，
+           *   正好符合「关闭后只复制打开链接、不调用浏览器打开」。
+           *   链接已由上面的 `setLoginUrlForManual` + `copyToClipboard` 呈现给用户。
+           */
+          console.log('[jet-hub] 宿主已用默认浏览器打开授权页，客户端不再重复开窗');
+          skipClientOpen = true;
         }
         if (!skipClientOpen) {
           // 登录页在**新窗口**中打开。这里必须能成功弹出：

@@ -344,7 +344,22 @@ describe('④ 接线：RPC 分支的无痕窗口用 forcedLoginUrl，客户端�
     expect(minimaxBranch()).toContain('forcedLoginUrl: minimaxStarted.forcedLoginUrl')
   })
 
-  it('★ incognitoOpened === true 时必须先问用户（不得无条件再开，也不得一律不开）', () => {
+  /**
+   * ★★★ **2026-12-05 用户决策：删掉「再问一句」的整套机制。**
+   *
+   * 旧契约（2026-10-25 审计定的）是「必须先问用户」：无条件再开会把 codearts /
+   * officeace 的「新建账号还是同一个号」静默放回来；一律不开又会让无头部署的
+   * 用户看不到窗口。两条诉求只能由用户裁决。
+   *
+   * 新契约：宿主改用**系统默认浏览器**打开（用户 2026-12-05 明确要求）
+   * ⇒ 那个窗口就是用户自己的浏览器、**必然可见** ⇒ 没有歧义要问。
+   * ⇒ 收到 `incognitoOpened === true` 时**直接跳过**客户端自己那次 `window.open`。
+   *
+   * ⚠️ 本用例仍是「接线没被整体重写」的轻量哨兵；**行为级判据在
+   *    `jet-hub-panel-wiring.spec.ts`**（真渲染 + 真调 onClick + 断言
+   *    `window.open` / `window.confirm` 有没有被调用）。
+   */
+  it('★★ incognitoOpened === true 时直接跳过客户端开窗（2026-12-05 决策：不再询问）', () => {
     /**
      * 2026-10-25 合并审计改成「先确认」：无条件再开会把 codearts/officeace 的
      * 「新建账号还是同一个号」静默放回来（普通浏览器里有华为云 SSO 会话）；
@@ -357,11 +372,14 @@ describe('④ 接线：RPC 分支的无痕窗口用 forcedLoginUrl，客户端�
     const idx = clientSource.indexOf('res.incognitoOpened === true')
     expect(idx, '客户端的 incognitoOpened 判据不见了（被整体重写了？）').toBeGreaterThan(-1)
     const after = clientSource.slice(idx, idx + 4000)
-    // ① 必须真的问用户（不是只打一行日志）
-    expect(after, '宿主说「我开了」时没有征求用户意见 ⇒ 静默再开（老缺陷复发）或静默不开（无头看不到窗口）')
-      .toContain('window.confirm(')
-    // ② 必须有分流闸门，且开窗不在 incognito 分支内无条件执行
-    expect(after, '缺少「用户拒绝就不再开」的闸门').toContain('skipClientOpen')
+    /**
+     * ① 该分支必须置 `skipClientOpen = true`（宿主已代开 ⇒ 客户端不再开）
+     * ⚠️ 这是**行为契约的文本锚点**；真正的行为级断言在
+     *    `jet-hub-panel-wiring.spec.ts`，那里真的调用 onClick 并数 window.open。
+     */
+    expect(after, '该分支没有置 skipClientOpen ⇒ 客户端会再开一个窗口')
+      .toContain('skipClientOpen = true')
+    /** ② 闸门仍在，且开窗被它包住（结构没被整体重写） */
     expect(clientSource, '开窗没有被闸门包住 ⇒ 闸门是死代码').toContain('if (!skipClientOpen)')
   })
 

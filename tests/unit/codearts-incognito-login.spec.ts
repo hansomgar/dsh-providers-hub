@@ -53,13 +53,27 @@ function codeartsBranch(): string {
 }
 
 describe('CodeArts 新建账号：宿主无痕窗口接线', () => {
-  it('① codearts 分支必须调用 openIncognitoWindow(started.loginUrl)', () => {
+  /**
+   * ★★★ **2026-12-05 用户决策：宿主改用系统默认浏览器（不再拉无痕窗）。**
+   *
+   * 函数名从 `openIncognitoWindow` 改成 `openBrowserOpened`，但本用例守的
+   * **核心意图一个字没变**：**宿主必须代为打开登录页**，否则客户端会用自己的
+   * `window.open` 去开（那条路径不受「自动打开浏览器」开关管，与用户要求
+   * 「开关关闭后不调用浏览器」冲突）。
+   *
+   * ⚠️ 同时断言**不再出现** `openIncognitoWindow` 调用 —— 那是本次决策的
+   *    另一半（「把它删除了」）。两条一起才有牙。
+   */
+  it('① codearts 分支必须由宿主代开登录页（openBrowserOpened），且不得再拉无痕窗', () => {
     const branch = codeartsBranch()
     expect(
       branch,
-      'codearts 分支未调用 openIncognitoWindow ⇒ 客户端 window.open 带旧 cookie '
-      + '打开授权页 ⇒ 华为 SSO 静默放行 ⇒「新建账号」永远建出同一个号（本次报障）',
-    ).toContain('openIncognitoWindow(started.loginUrl)')
+      '宿主不代开 ⇒ 客户端自己 window.open ⇒ 不受「自动打开浏览器」开关约束',
+    ).toContain('openBrowserOpened(started.loginUrl)')
+    expect(
+      branch,
+      '★ 2026-12-05 决策：不得再调用 openIncognitoWindow（用户要求改用默认浏览器）',
+    ).not.toContain('openIncognitoWindow(')
   })
 
   it('② 必须回传 incognitoOpened（客户端据此决定是否自己开窗）', () => {
@@ -77,10 +91,10 @@ describe('CodeArts 新建账号：宿主无痕窗口接线', () => {
    * 传进 openIncognitoWindow ⇒ 无痕窗打开空白页，且 `incognitoOpened` 还可能是
    * `true`（窗口确实开了）⇒ 症状是「无痕窗里打不开登录页」，极难排查。
    */
-  it('③ 传给 openIncognitoWindow 的必须是 loginUrl（CodeArts 的字段名，不是 OfficeAce 的 authorizeUrl）', () => {
+  it('③ 传给宿主的必须是 loginUrl（CodeArts 的字段名，不是 OfficeAce 的 authorizeUrl）', () => {
     const branch = codeartsBranch()
-    expect(branch, '字段名抄成 OfficeAce 的 authorizeUrl ⇒ 无痕窗打开的是 undefined（空白页）')
-      .not.toContain('openIncognitoWindow(started.authorizeUrl)')
+    expect(branch, '字段名抄成 OfficeAce 的 authorizeUrl ⇒ 打开的是 undefined（空白页）')
+      .not.toContain('openBrowserOpened(started.authorizeUrl)')
   })
 
   it('④ 客户端判据仍是 `=== true`（CodeArts 走的就是这条通用分流，不得为它另写特判）', () => {

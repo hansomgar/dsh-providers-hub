@@ -176,7 +176,16 @@ describe('客户端：设置分区 + createAccount 分流', () => {
       'res.incognitoOpened === true',
       'skipClientOpen',
       'if (!skipClientOpen)',
-      'window.confirm(',
+      /**
+       * ⚠️ **2026-12-05 决策：`window.confirm(` 已从这条锚点清单里删除。**
+       *
+       * 它原先守的是「宿主开过无痕窗时必须问用户」，而那套机制已被用户明确
+       * 要求删除（改用默认浏览器 ⇒ 窗口必然可见 ⇒ 没有歧义要问）。
+       *
+       * ⚠️ **注意别删错**：MiniMax 的「先登出再打开」那条**仍然有** confirm
+       *（登出会连带登出网页版，副作用必须告知）。故这里不能断言
+       * 「全文没有 window.confirm」——见下面的独立用例。
+       */
       'const logoutUrl = typeof res.logoutUrl',
     ]) {
       expect(clientSource, `既有守卫锚点被改掉：${anchor}`).toContain(anchor)

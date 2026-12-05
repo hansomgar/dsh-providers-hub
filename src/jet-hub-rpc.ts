@@ -32,7 +32,12 @@ import { dedupeMinimaxAccount } from './minimax-dedup.js'
 // 豆包 cookie 导入的文本归一化（2026-11-26，见 src/doubao-cookie.ts 模块头）。
 import { normalizePastedCookie } from './doubao-cookie.js'
 import { codeArtsBenefitModelIds } from './models.js'
-import { openIncognitoWindow, type ManualCallbackSubmitResult } from './login.js'
+/**
+ * ★ 2026-12-05 用户要求：登录热路径改用**系统默认浏览器**（`openBrowserOpened`），
+ *   不再拉无痕窗。`openIncognitoWindow` 仍导出（既有用例仍断言其参数构造），
+ *   但**本文件不再调用它**。
+ */
+import { openBrowserOpened, type ManualCallbackSubmitResult } from './login.js'
 import { type ManualTraeCallbackSubmitResult } from './trae-oauth.js'
 import { AccountPool, asProxyText, isPolicyBlockedAccount } from './account-pool.js'
 import { AUTO_PROVIDER as AUTO_PROVIDER_ID } from './auto-adapter.js'
@@ -6875,7 +6880,32 @@ function registerJetHubEndpoints(
           //    ⚠️ 打开失败（读不到默认浏览器 / spawn 失败）时返回 `false`，客户端
           //    据此回退到自己的 `window.open` —— 不让「换个打开方式」变成
           //    「开不了窗口」。
-          const incognitoOpened = openIncognitoWindow(started.loginUrl)
+          /**
+           * ★★★ **2026-12-05 用户决策：改用系统默认浏览器（不再拉无痕窗）**。
+           *
+           * 原实现（2026-10-13 起）用 `openIncognitoWindow` 拉起**无痕窗口**，
+           * 理由是实测发现华为 `authui` 会**静默复用**浏览器已有会话
+           *（带 cookie 打开授权页直接放行、看不到登录框 ⇒ 新建账号永远建出
+           * 同一个号，实测两条云侧 `accountId` 完全相同）。原证据留在
+           * `login.ts` 的 `openIncognitoWindow` 注释里，**没有删**。
+           *
+           * 用户 2026-12-05 明确要求：「把它删除了，改成直接调用默认浏览器打开
+           * 就行」。⇒ 这里改为 `openBrowser`（`cmd /c start` / `open` / `xdg-open`）。
+           *
+           * ⚠️⚠️ **如实登记的后果**：普通浏览器窗口**带**用户既有的华为云会话
+           * ⇒ 若该浏览器此前登录过华为云，授权页可能直接放行、登进**上一个号**
+           *（正是 2026-10-13 修过的症状）。这是用户**已知取舍**下的选择。
+           * 缓解手段（不改代码也能用）：先在该浏览器里退出华为云，或用另一个
+           * 浏览器/配置文件登录。
+           *
+           * ⚠️ **返回值语义保持不变**：仍叫 `incognitoOpened`（客户端按
+           *   `=== true` 精确匹配来决定「跳过自己那次 window.open」），
+           *   但含义已变成「**宿主已经帮你打开了登录页**」。
+           *   改名要同步改客户端契约，本次**刻意不动**（零行为变更优先）。
+           *   `openBrowser` 在开关关闭时**不 spawn**，此处返回 `true` 会让客户端
+           *   跳过自己的 `window.open` ⇒ 正好符合用户要求「关闭时只复制链接」。
+           */
+          const incognitoOpened = openBrowserOpened(started.loginUrl)
 
           return {
             ok: true,
@@ -7847,7 +7877,13 @@ function registerJetHubEndpoints(
           // ⚠️ 打开失败（读不到默认浏览器 / spawn 失败）时返回 `false`，
           //    客户端据此回退到自己的 `window.open` —— 保持原行为不变，
           //    不让「换个打开方式」变成「开不了窗口」。
-          const incognitoOpened = openIncognitoWindow(started.authorizeUrl)
+          /**
+           * ★★★ **2026-12-05 用户决策：改用系统默认浏览器（不再拉无痕窗）**。
+           *
+           * 与上面 officeace 那处同一条改动、同一套理由（含「登录可能复用
+           * 既有会话」这个已知取舍），详见 `login.ts` 的 `openBrowserOpened`。
+           */
+          const incognitoOpened = openBrowserOpened(started.authorizeUrl)
 
           return {
             ok: true,

@@ -349,20 +349,45 @@ describe('登录开窗：宿主开过无痕窗时的用户裁决策略', () => {
     return fn().finally(() => { vi.unstubAllGlobals() })
   }
 
-  it('★★ 用户取消 ⇒ 不再开普通窗口（否则静默复用旧 SSO 会话 = 老缺陷复发）', async () => {
-    const seen = await driveCreateAccount('codearts', false)
-    expect(loginConfirms(seen.confirm).length, '根本没用 confirm 问过用户 ⇒ 仍然是无条件再开').toBeGreaterThan(0)
-    const openedLogin = seen.open.filter(args => String(args[0] ?? '').includes('authui'))
-    expect(openedLogin, '用户已经拒绝，仍开了普通窗口 ⇒ codearts 的「新建账号还是同一个号」复发')
-      .toEqual([])
-  })
-
-  it('★★ 用户确认 ⇒ 必须开（无头部署的用户只能靠它，别把 2026-10-24 的报障放回来）', async () => {
+  /**
+   * ★★★ **2026-12-05 用户决策：删掉「再问一句」的整套机制。**
+   *
+   * 旧实现在宿主回报 `incognitoOpened === true` 时弹 `window.confirm`，问用户
+   * 「要不要在本机浏览器再开一个」，理由是「无痕窗可能画在无头部署的虚拟屏上、
+   * 你看不到」。现在宿主改用**用户自己的默认浏览器** ⇒ 那个窗口必然可见
+   * ⇒ **没有歧义要问**。
+   *
+   * 继续询问的实际危害：用户选「再开一个」⇒ 同一个登录页开两个窗口、都在轮询
+   * 回调、容易互相干扰；而且 confirm 文案还在讲「无痕窗口能强制换号」——
+   * **已经不成立了**，留着是错误信息。
+   *
+   * ⇒ 新契约：**宿主说「我开了」⇒ 客户端直接跳过自己那次 `window.open`，
+   *   不再询问、不再开第二个窗口。**
+   *
+   * ⚠️ 这两条由「取消 / 确认》两个方向**合并**成一条（旧的两分支已不存在），
+   *    并额外断言「没有 confirm」——那才是本次决策的可观测形态。
+   */
+  it('★★★ 宿主已打开登录页时：不问用户、也不再开第二个窗口', async () => {
     const seen = await driveCreateAccount('codearts', true)
-    expect(loginConfirms(seen.confirm).length, '根本没问过用户 ⇒ 策略没接上').toBeGreaterThan(0)
+    /**
+     * ⚠️ **必须用 `loginConfirms(...)` 过滤、不能断言 `seen.confirm.length === 0`**
+     *（我第一版就这么写、当场红了）：面板里**不止这一处** confirm
+     *（`runLimitAction` 的额度操作、MiniMax 的「退出」确认等），
+     * 全量断言把它们一起算进去了。`loginConfirms` 按文案
+     *（`LOGIN_CONFIRM_MARKER = '无痕窗口'`）只挑登录开窗那一条。
+     *
+     * ⇒ 新契约：**宿主说「我开了」⇒ 客户端直接跳过自己那次 `window.open`，
+     *   不再询问、不再开第二个窗口。**
+     */
+    expect(
+      loginConfirms(seen.confirm).length,
+      '★ 2026-12-05 决策后不得再询问用户（宿主用的是默认浏览器，窗口必然可见）',
+    ).toBe(0)
     const openedLogin = seen.open.filter(args => String(args[0] ?? '').includes('authui'))
-    expect(openedLogin.length, '用户明确要求「在本机浏览器再开一个」，却没有开 ⇒ 无头部署下窗口根本不出现')
-      .toBeGreaterThan(0)
+    expect(
+      openedLogin,
+      '★★★ 宿主已代开 ⇒ 客户端不得再开一个（两个窗口都在轮询回调会互相干扰）',
+    ).toEqual([])
   })
 
   it('★ 宿主没开无痕窗（incognitoOpened 缺省）⇒ 直接开，且**不得**多问一句', async () => {

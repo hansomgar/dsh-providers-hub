@@ -105,9 +105,21 @@ describe('openIncognitoWindow（宿主侧拉起无痕窗口）', () => {
 })
 
 describe('RPC 接线：宿主开窗结果必须回传，客户端据此决定是否自己开', () => {
-  it('⑥ account.create 的 OfficeAce 分支调用 openIncognitoWindow 并回传 incognitoOpened', () => {
-    expect(rpcSource, 'officeace 分支未调用 openIncognitoWindow ⇒ 无痕窗口永不出现')
-      .toContain('openIncognitoWindow(started.authorizeUrl)')
+  /**
+   * ★★★ **2026-12-05 用户决策：宿主改用系统默认浏览器（不再拉无痕窗）。**
+   *
+   * 函数名从 `openIncognitoWindow` 改成 `openBrowserOpened`，但本用例守的
+   * **核心意图一个字没变**：**宿主必须代为打开登录页，并把结果回传给客户端**
+   *（否则客户端会用自己的 `window.open` 去开，那条路径不受「自动打开浏览器」
+   * 开关约束，与用户要求「开关关闭后不调用浏览器」冲突）。
+   *
+   * ⚠️ 额外断言**不再出现** `openIncognitoWindow` 调用 —— 那是本次决策的另一半。
+   */
+  it('⑥ account.create 的 OfficeAce 分支由宿主代开（openBrowserOpened）并回传 incognitoOpened', () => {
+    expect(rpcSource, 'officeace 分支未由宿主代开 ⇒ 客户端自己 window.open，不受开关约束')
+      .toContain('openBrowserOpened(started.authorizeUrl)')
+    expect(rpcSource, '★ 2026-12-05 决策：不得再调用 openIncognitoWindow')
+      .not.toContain('openIncognitoWindow(')
     expect(rpcSource, '未回传 incognitoOpened ⇒ 客户端无从判断，会重复开一个普通窗口')
       .toContain('incognitoOpened')
   })

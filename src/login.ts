@@ -170,6 +170,76 @@ export function openBrowser(url: string): void {
   }
 }
 
+/**
+ * ★★★ **统一的「宿主代开登录页」入口**（2026-12-05 用户要求）。
+ *
+ * ## 用户原话
+ *
+ * > 「现在 officeace 是自动打开浏览器的开关开启时，它是调用默认浏览器的无痕
+ * >  模式打开的，把它删除了，改成直接调用默认浏览器打开就行。检查全部供应商，
+ * >  凡是需要自动打开浏览器的方式，都是直接调用默认浏览器打开；凡是自动打开
+ * >  浏览器的开关关闭后，就只复制打开链接不调用浏览器打开。」
+ *
+ * ## 本函数就是那条「唯一入口」
+ *
+ * | 开关 | 行为 | 返回值 |
+ * |---|---|---|
+ * | **开** | `openBrowser()` → 系统默认浏览器（`cmd /c start` / `open` / `xdg-open`）| `true` |
+ * | **关** | **不 spawn**，只把完整链接写日志（调用方另外会把链接返回给界面供复制）| `true` |
+ *
+ * ## ⚠️ 为什么「关」也返回 `true`
+ *
+ * 调用方（`jet-hub-rpc.ts`）把这个布尔值放进 RPC 的 `incognitoOpened` 字段，
+ * 客户端按 `=== true` **精确匹配**来决定「跳过自己那次 `window.open`」
+ *（见 `plugin-src/client/jet-hub.js`）。
+ *
+ * ⇒ 关闭时必须也返回 `true`：否则客户端会**自己**开一个浏览器窗口，
+ *   与用户要求的「关闭后只复制链接、不调用浏览器」直接冲突。
+ *   **这是本函数返回值的全部含义：宿主已处理（开或不开，客户端都别再开）**。
+ *
+ * ## ⚠️⚠️ 与「无痕窗口」的关系（如实登记，历史证据保留）
+ *
+ * 本函数**取代**了 `openIncognitoWindow` 在登录热路径上的两处调用
+ *（codearts / officeace 的 `account.create`）。原实现用无痕窗口是因为实测
+ * 发现华为 `authui` 会**静默复用**浏览器已有会话 —— 带 cookie 打开授权页会
+ * 直接放行、看不到登录框，于是「新建账号」永远只能建出同一个号
+ *（实测两次登录的云侧 `accountId` 完全相同）。完整证据链仍留在
+ * {@link openIncognitoWindow} 的注释里，**没有删**。
+ *
+ * 用户 2026-12-05 明确要求改用默认浏览器 ⇒ 上面那条症状**可能复现**
+ *（普通窗口带着用户既有的华为云会话）。这是**已知取舍**，不是缺陷回归：
+ * 缓解手段是「先在该浏览器退出华为云，或换一个浏览器/配置文件登录」。
+ *
+ * ⚠️ `openIncognitoWindow` **本身不删**：它是导出函数，
+ * `tests/unit/officeace-incognito-window-args.spec.ts` 等既有用例仍在断言
+ * 它的参数构造；留着也不会再被登录热路径调用（`grep` 可验证）。
+ *
+ * ## ⚠️ **开关判据只有一处**（本仓红线：同一语义不得两套）
+ *
+ * 「开关关闭 ⇒ 不 spawn」这件事由 {@link openBrowser} **内部**判
+ *（它自己读 `autoOpenBrowserEnabled`，关闭时只打日志、不 spawn）。
+ * 本函数**刻意不再重复判一次** —— 我第一版写了两层，变异验证时发现
+ * 「删掉外层判断」全部用例仍然全绿（`openBrowser` 那层挡住了）
+ * ⇒ 两层冗余让任何单层变异都测不出来，而真正的守卫只有一处。
+ * 这就是本仓反复记录的「同一语义两套判据」形态，**已按纪律收成一处**。
+ */
+export function openBrowserOpened(url: string): boolean {
+  if (url.length === 0) return false
+  /**
+   * ⚠️ 测试环境断路器（与 `openIncognitoWindow` 同源的理由）：
+   * 本函数在开关开启时会**真的 spawn 浏览器**，而若干用例会走真实的
+   * `account.create` RPC、桩数据里带着 `https://…/stub` ⇒ 每跑一次
+   * `pnpm test` 就在用户桌面上弹一个窗口。
+   *
+   * ⚠️ 仍返回 `true`（不是 `false`）：单测要断言的正是「宿主已处理、
+   *   客户端不必自己再开」这个契约，与生产形态保持一致 —— 唯一差别是不真开窗。
+   */
+  if (process.env.NODE_ENV === 'test') return true
+  /** 开关关闭时它只打日志、不 spawn（判据在它内部）。 */
+  openBrowser(url)
+  return true
+}
+
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
