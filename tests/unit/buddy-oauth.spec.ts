@@ -740,8 +740,19 @@ describe('buddy runBuddyLoginFlow', () => {
       openBrowser: (url) => { opened.push(url) },
     })
 
-    expect(opened).toEqual([AUTH_URL])
-    expect(result.loginUrl).toBe(AUTH_URL)
+    /**
+     * ⚠️ **断言方向已变**（2026-12-05）：改前是 `toEqual([AUTH_URL])`（原样）。
+     * 现在 `decorateLoginUrl` 会把 host 换成 `CODEBUDDY.webBase` 的 host
+     *（用户要求「不要跳到 codebuddy.cn、要停在 workbuddy.cn」）。
+     * ⇒ 断言「host 变了、但 state/platform 逐字保留」—— 那才是本用例的核心。
+     */
+    expect(opened).toHaveLength(1)
+    const openedUrl = new URL(opened[0]!)
+    const originalUrl = new URL(AUTH_URL)
+    expect(openedUrl.host, '★ host 换成 webBase').toBe(new URL(CODEBUDDY.webBase).host)
+    expect(openedUrl.searchParams.get('state'), '★★ state 逐字保留').toBe(originalUrl.searchParams.get('state'))
+    expect(openedUrl.searchParams.get('platform'), '★★ platform 逐字保留').toBe(originalUrl.searchParams.get('platform'))
+    expect(result.loginUrl, '★ 返回值与打开的 URL 同源').toBe(opened[0])
     expect(result.refreshable).toBe(true)
     expect(result.expires).toBe(Date.parse('2026-08-30T00:00:00Z'))
     const credential = JSON.parse(result.access) as BuddyCredential
@@ -891,14 +902,32 @@ describe('decorateLoginUrl', () => {
     expect(url.searchParams.get('state')).toBe('S')
     expect(url.searchParams.get('version')).toBe(WORKBUDDY.pluginVersion)
     expect(url.searchParams.get('loginSessionId')).toBeTruthy()
-    // 路径与 origin 也必须原样保留
-    expect(url.origin).toBe('https://copilot.tencent.com')
+    // 路径必须原样保留
     expect(url.pathname).toBe('/login')
+    /**
+     * ⚠️ **origin 断言方向已变**（2026-12-05）：改前是
+     * `toBe('https://copilot.tencent.com')`（原样保留）。现在 `decorateLoginUrl`
+     * 会把 CodeBuddy 系登录站的 host 换成 `product.webBase` 的 host
+     *（用户要求「不要跳到 codebuddy.cn，要停在 workbuddy.cn」）⇒
+     * 这里改为断言「换成 webBase 的 origin」，**同时仍验证状态参数没丢**。
+     */
+    expect(url.origin, 'host 换成 product.webBase 的 origin').toBe(new URL(WORKBUDDY.webBase).origin)
   })
 
-  it('appendSessionParams 为 false 时原样返回同一个字符串', () => {
+  it('appendSessionParams 为 false 时不追加 version/loginSessionId（但 host 仍会改到 webBase）', () => {
+    /**
+     * ⚠️ **断言方向已变**（2026-12-05）：改前这里断言「原样返回同一个字符串」。
+     * 现在域名改写（`rewriteLoginHost`）对**所有**产品生效，与
+     * `appendSessionParams` 无关 ⇒ 字符串必然变化。真正要锁的是
+     * 「**不追加**那两个 session 参数」（那才是 appendSessionParams 的语义）。
+     */
     const authUrl = 'https://copilot.tencent.com/login?platform=ide&state=S'
-    expect(decorateLoginUrl(authUrl, CODEBUDDY)).toBe(authUrl)
+    const out = decorateLoginUrl(authUrl, CODEBUDDY)
+    const url = new URL(out)
+    expect(url.searchParams.has('version'), '★ 不追加 version').toBe(false)
+    expect(url.searchParams.has('loginSessionId'), '★ 不追加 loginSessionId').toBe(false)
+    expect(url.searchParams.get('state'), '★ state 必须保留').toBe('S')
+    expect(url.searchParams.get('platform'), '★ platform 必须保留').toBe('ide')
   })
 
   it('URL 非法时原样返回', () => {

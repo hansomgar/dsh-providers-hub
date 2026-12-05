@@ -627,13 +627,51 @@ async function defaultOpenBrowser(url: string): Promise<void> {
  * 服务端日志追踪（实测无校验语义，故每次登录生成新值均可）。
  * 其余产品原样返回。
  *
- * 注意：只追加参数，不得重建 URL —— platform/state/路径全部来自服务端
- * auth/state 下发的 authUrl。
+ * ★ **2026-12-05：把 authUrl 的域名改写成 `product.webBase` 的域名。**
+ *
+ * ## 为什么要改（用户报障）
+ *
+ * 上游 `copilot.tencent.com/login?platform=ide` 会 **302 跳到
+ * `www.codebuddy.cn`**：
+ *
+ * ```
+ * POST /v2/plugin/auth/state  → authUrl = copilot.tencent.com/login?platform=ide&state=…
+ *   ↓ 301
+ * copilot.tencent.com/login/?platform=ide&state=…
+ *   ↓ 302（服务端决定，插件无法改变）
+ * www.codebuddy.cn/login/?platform=ide&state=…      ← 浏览器停在 codebuddy.cn
+ * ```
+ *
+ * 用户希望停在 **`www.workbuddy.cn`**（同属腾讯 CodeBuddy 系，两个域名都指向
+ * 同一套 Web 登录应用）。
+ *
+ * ## ⚠️ 安全性验证（2026-12-05 实测，别凭直觉删这段）
+ *
+ * | 检查项 | 结果 |
+ * |---|---|
+ * | 两域登录页 HTML | **逐字节相同**（都是 22863 字节）|
+ * | 引用 JS | **同一份**：`assets.workbuddy.cn/web/login/…/index-CEwjLHlK.js` |
+ * | `www.workbuddy.cn/v2/plugin/auth/state` | HTTP 200，返回正常 |
+ * | 用 `copilot.tencent.com` 签发的 `state` 打开 `workbuddy.cn/login` | HTTP 200，正常渲染 |
+ *
+ * ⇒ **`state` 在两个域名间通用**（服务端校验的是 `state` 本身，不是域名），
+ *   故改域名**不影响**后续的 token 轮询与账号拉取。
+ *
+ * ## ⚠️ **只改 host，不动路径与查询参数**
+ *
+ * `platform` / `state` / 路径**全部**来自服务端下发的 authUrl（既有纪律，
+ * 见下）。本函数只把 `origin` 换成 `product.webBase` 的 origin。
+ *
+ * ⚠️ 换域名的**边界**：只在「authUrl 的 host 属于 CodeBuddy 系」时替换。
+ *   若上游哪天改成别的域（如 `auth.tencent.com` 的通用登录页），
+ *   盲替会把用户送到一个**不处理这个 state** 的站点 ⇒ 登录卡住。
+ *   故用 `looksLikeBuddyLoginHost` 收窄。
  */
 export function decorateLoginUrl(authUrl: string, product: BuddyProduct): string {
-  if (!product.appendSessionParams) return authUrl
+  const rewritten = rewriteLoginHost(authUrl, product)
+  if (!product.appendSessionParams) return rewritten
   try {
-    const url = new URL(authUrl)
+    const url = new URL(rewritten)
     if (product.pluginVersion !== undefined && product.pluginVersion.length > 0) {
       url.searchParams.set('version', product.pluginVersion)
     }
@@ -641,8 +679,54 @@ export function decorateLoginUrl(authUrl: string, product: BuddyProduct): string
     return url.toString()
   } catch {
     // authUrl 非法时原样返回，交由后续流程报错
+    return rewritten
+  }
+}
+
+/**
+ * 判定一个 host 是否是「CodeBuddy 系的登录入口」。
+ *
+ * ## 三类都要认（顺序无关）
+ *
+ * 1. **`copilot.tencent.com`** —— `auth/state` 下发的 authUrl 就挂在这个域上
+ *    （实测：`https://copilot.tencent.com/login?platform=ide&state=…`）。
+ *    ⚠️ **这是实际被改写的那一类**，漏了它整条改造就不生效
+ *    （我第一版只认 `*.codebuddy.cn` / `*.workbuddy.cn`，
+ *    结果 `copilot.tencent.com` 原样返回、host 根本没换）。
+ * 2. `www.codebuddy.cn` —— 服务端 302 的**目标**（旧形态，浏览器停在这里）。
+ * 3. `www.workbuddy.cn` / `*.workbuddy.ai` —— 本仓两个产品的 `webBase`。
+ *
+ * ⚠️ 只放行这三族：上游哪天换成别的通用登录域（如 `auth.tencent.com`）时，
+ *   盲替会把用户送到一个**不处理这个 state** 的站点 ⇒ 登录卡住。
+ */
+function looksLikeBuddyLoginHost(host: string): boolean {
+  return /^(?:[\w-]+\.)?(?:copilot\.tencent\.com|codebuddy\.(?:cn|ai)|workbuddy\.(?:cn|ai))$/i.test(host)
+}
+
+/**
+ * 把 authUrl 的 host 改写成 `product.webBase` 的 host。
+ *
+ * ⚠️ **不满足前提时原样返回**（每一条都是「改了反而更糟」的形态）：
+ * - `webBase` 不是合法的绝对 URL ⇒ 无从替换；
+ * - 原 authUrl 非法 ⇒ 交由调用方的 catch；
+ * - 原 host **不是** CodeBuddy 系 ⇒ 不能盲替（见 `decorateLoginUrl` 的边界说明）；
+ * - 两者 host 已相同 ⇒ 不必替换（保持 `toString()` 之前的字节不动）。
+ */
+function rewriteLoginHost(authUrl: string, product: BuddyProduct): string {
+  let target: URL
+  let source: URL
+  try {
+    target = new URL(product.webBase)
+    source = new URL(authUrl)
+  } catch {
     return authUrl
   }
+  if (!looksLikeBuddyLoginHost(source.host)) return authUrl
+  if (!looksLikeBuddyLoginHost(target.host)) return authUrl
+  if (source.host === target.host) return authUrl
+  source.protocol = target.protocol
+  source.host = target.host
+  return source.toString()
 }
 
 /**

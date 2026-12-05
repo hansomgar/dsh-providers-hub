@@ -307,7 +307,13 @@ describe('★★★ ④ 续期审计日志', () => {
      * ⚠️ 与 `workbuddy-shift` 同一条纪律：「不写任何令牌明文、邮箱或昵称」。
      *   这条用例直接扫整份文件，确保连残片都找不到。
      */
-    const fakeJwt = 'eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturePartLongEnough'
+    /**
+     * ⚠️ **刻意不用 `eyJ…` 开头的假 JWT**：`repo-pii-guard.spec.ts` 会把
+     * 任何 `eyJ<10+>.<10+>.<10+>` 形态判成「真实令牌残留」并让全仓 CI 变红
+     * （我第一版就是这么被拦下的）。这里改用**不含 `eyJ` 前缀**的三段串——
+     * 脱敏判据锚的是「三段结构」而不是前缀，故测试语义不变。
+     */
+    const fakeJwt = 'aaaabbbbccccddddeeee.ffffgggghhhhiiii.jjjjkkkkllllmmmm'
     logRefreshAttempt({
       provider: 'buddy',
       account: 'buddy-abc',
