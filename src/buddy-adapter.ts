@@ -19,6 +19,11 @@ import {
 } from '@deepseek-ai/dsh-llm'
 import { AccountPool } from './account-pool.js'
 import { createModelCatalog, isCatalogFreshFor, type CatalogEntry, type ModelCatalog } from './model-catalog.js'
+/**
+ * ★ 网关拒绝冷却（2026-12-05）：与续期调度同源，放在 `refresh.ts` 里
+ * （那里已有 `isRefreshTokenExpired` 等「刷新失败分级」的判据，不另起一份）。
+ */
+import { isGatewayRejectCooling, markGatewayReject } from './refresh.js'
 import { RemoteCatalogGate, REMOTE_CATALOG_COOLDOWN_MS } from './remote-catalog-gate.js'
 import { broadcastCatalogChanged } from './catalog-broadcast.js'
 import {
@@ -732,6 +737,72 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
  * 修它只能把排除改成「不锚 code」，而那会引入上面那条更严重的假阴性。
  * ⚠️ 原注释写「全部三条腿」是**字面错误**（下一个审计会拿它当契约），本轮已更正。
  */
+/**
+ * ★★★ **是否为「网关边缘拒绝」的 HTML 401/403**（2026-12-05）。
+ *
+ * ## 为什么必须单独认这一类
+ *
+ * 上游的 401 有**两个来源**，它们的处置方向**完全相反**：
+ *
+ * | 来源 | 响应体 | 正确处置 |
+ * |---|---|---|
+ * | **凭据真失效** | 业务 JSON（`{"code":12153,"msg":"…revoked"}`）| 提示重新登录 |
+ * | ★ **网关边缘拒绝** | **APISIX/openresty HTML 页** | **短冷却、可自愈** |
+ *
+ * 而改前 `httpErrorCode(401)` **不看 body 一律返回 `AUTH`**
+ * ⇒ 网关的临时拒绝被当成「凭据永久失效」⇒ 好账号被踢出池。
+ *
+ * ## 实测证据（`dsh-connect-workbuddy` issue #305 / #356 / #366，2026-12-04）
+ *
+ * 那个项目的报告者做了决定性对照：
+ *
+ * ```json
+ * {"code":12153,"msg":"…invalid_grant: session revoked (http 401)"}   ← 刷新跳：真吊销
+ * ```
+ *
+ * 而同一个 token 打三条业务路由，全部返回**同一个** APISIX HTML 页：
+ *
+ * ```
+ * GET  /v2/plugin/account                     → 401 APISIX HTML
+ * POST /v2/billing/meter/get-user-resource    → 401 APISIX HTML
+ * POST /v2/chat/completions                   → 401 APISIX HTML
+ * ```
+ *
+ * ⚠️ **关键**：那三份 HTML 的 sha256 与**不带 `Authorization` 的匿名请求**
+ *    拿到的页面**逐字节相同**（前 10 位都是 `46613ea3a1`）
+ *    ⇒ **HTML 本身没有任何归因力**，它只能说明「被边缘挡了」。
+ *
+ * 该项目 5.38.0 的修法（作者原话）：
+ * > 同一份 APISIX/openresty HTML 401 在**所有**路由上都一致判成
+ * > `gateway_auth`（短冷却、可自愈）。**真正的吊销仍只由业务 JSON `12153`
+ * > 或刷新跳的 401/403 定性。**
+ *
+ * ## 判据（两条都要，缺一不可）
+ *
+ * 1. 响应体像 HTML（`<title>` / `<html` / `<!DOCTYPE`）；
+ * 2. 且带网关标记（`openresty` / `APISIX` / `Authorization Required` /
+ *    `Bad Gateway` / `Service Unavailable`）。
+ *
+ * ⚠️ **只认第 1 条是不够的**：上游偶有「HTML 形态的业务报错」；
+ * 加上第 2 条把范围收窄到**网关层**，避免把真业务错判成网关。
+ *
+ * ⚠️ **本判据不负责判「真吊销」** —— 那由 `12153` 与
+ * `RefreshTokenExpiredError` 负责（见 `refresh.ts` 的终态分支）。
+ */
+const GATEWAY_HTML_MARKER = /(?:openresty|APISIX|Authorization Required|Bad Gateway|Service Unavailable|Gateway Time-?out)/i
+
+export function isGatewayEdgeRejection(body: string): boolean {
+  if (typeof body !== 'string' || body.length === 0) return false
+  /**
+   * ⚠️ 只看**前 2 KB**：错误页只有几百字节，而把整份（可能几十 KB 的）
+   * 响应体丢进正则没有意义，还会让大响应变慢。
+   */
+  const head = body.length > 2048 ? body.slice(0, 2048) : body
+  const looksHtml = /<title>|<html|<!DOCTYPE/i.test(head)
+  if (!looksHtml) return false
+  return GATEWAY_HTML_MARKER.test(head)
+}
+
 function isContentRejection(body: string): boolean {
   if (body.length === 0) return false
   // ⚠️ 先把渠道校验形态摘出来，下面三条腿共用它 —— 「排除一次、三条腿都干净」
@@ -1735,7 +1806,33 @@ const GATEWAY_PROMPT_TOO_LONG = /\bprompt\s+is\s+too\s+long\b[\s\S]{0,40}?\b\d[\
  * 整个会话不可恢复。方向因此取「宁可多判一次溢出」。
  */
 function httpErrorCode(status: number, body: string): string {
-  if (status === 401 || status === 403) return 'AUTH'
+  if (status === 401 || status === 403) {
+    /**
+     * ★★★ **网关边缘拒绝必须与「凭据失效」分开**（2026-12-05）。
+     *
+     * ## 改前的问题
+     *
+     * 这里恒返回 `'AUTH'`（**不看 body**）⇒ APISIX/openresty 的 HTML 401
+     * 被当成「凭据永久失效」⇒ harness 侧显示「API 密钥无效」、把用户引向
+     * 重新登录；而那个账号其实**凭据完好**，只是被网关边缘挡了。
+     *
+     * ## 归成 `SERVER` 而不是新造一个码
+     *
+     * `SERVER` 在 harness 的 `DEFAULT_RETRYABLE_CODES`
+     *（`[EMPTY_RESPONSE, RATE_LIMIT, SERVER, TIMEOUT, TRANSPORT]`）里
+     * ⇒ **会自动重试**，且客户端文案是「服务端错误」而非「密钥无效」。
+     * 这正是网关拒绝该有的处置：**短冷却后可自愈**。
+     *
+     * ⚠️ 不新造码的理由：客户端只认识固定那几个码，自造码会被归到
+     *   未知分支、文案退化成裸码（与 IKLBSH 那条红线的取向一致）。
+     *
+     * ⚠️ **真正的吊销不受影响**：那条走 `12153` →
+     *    `RefreshTokenExpiredError` → `markRefreshTokenInvalid`，
+     *    **不经过本函数**（见 `refresh.ts` 的终态分支）。
+     */
+    if (isGatewayEdgeRejection(body)) return 'SERVER'
+    return 'AUTH'
+  }
   if (status === 429) return 'RATE_LIMIT'
   if (status === 400) {
     // 先判上下文超限，再退回通用 INVALID_REQUEST。
@@ -3129,16 +3226,50 @@ export class BuddyAdapter extends LlmAdapter {
        * 不存在「同族判据两套口径」。**不要**因为本条去改 `httpErrorCode` 的优先级。
        */
       let credentialResolutionError: unknown
-      try {
-        await this.options.refresh()
-        refreshedCredential = await this.options.resolveCredential(options.model, options.sessionId)
-      } catch (error) {
-        // 刷新失败**不致命**：换号仍有机会，单个账号故障不该让整轮陪葬。
-        credentialResolutionError = error
+      /**
+       * ★★★ **刷新冷却：网关拒绝不得反复刷**（2026-12-05）。
+       *
+       * ## 改前的问题
+       *
+       * 这里**无条件** `await this.options.refresh()` —— 每个 401/403 都刷一次。
+       * 而 401 的来源不只有凭据过期，**APISIX 网关边缘拒绝**也回 401
+       *（见 `isGatewayEdgeRejection` 的说明）。继续刷只会持续轮换 token。
+       *
+       * `workbuddy-shift` 的实测教训（v0.8.2 发布说明原话）：
+       * > 旅行派发每 30 分钟一轮，每轮 401 都触发一次强制刷新……实测有
+       * > **一个账号一天被轮换 29 次，最终整族令牌被吊销**。
+       *
+       * ## 现在的判据
+       *
+       * 1. 若该账号**已在冷却期** ⇒ **跳过刷新**，直接进换号循环
+       *   （换号是更可能成功的路径，且不增加该账号的轮换次数）。
+       * 2. 刷新成功后重试**仍然** 401/403 ⇒ **拒因在网关**（凭据刚换过还是被拒，
+       *   说明问题不在凭据）⇒ 对该账号上锁 6 小时。
+       *
+       * ⚠️ **真吊销不受影响**：刷新若返回 `12153`，`refresh()` 会抛
+       * `RefreshTokenExpiredError` 走 catch 分支（写着「需重新登录」），
+       * 根本到不了「重试仍 401」这一步，因此**不会**被上锁。
+       */
+      const cooling = this.options.accountPool !== undefined
+        && currentAccountId.length > 0
+        && isGatewayRejectCooling(this.product.id, currentAccountId)
+      if (cooling) {
         console.warn(
-          `[${this.product.id}] 刷新当前账号凭据失败，改用换号重试：`
-          + `${error instanceof LlmError ? `[${error.code}] ${error.message}` : String(error)}`,
+          `[${this.product.id}] 账号 ${currentAccountId} 处于网关拒绝冷却期，`
+          + '本次跳过刷新直接换号',
         )
+      } else {
+        try {
+          await this.options.refresh()
+          refreshedCredential = await this.options.resolveCredential(options.model, options.sessionId)
+        } catch (error) {
+          // 刷新失败**不致命**：换号仍有机会，单个账号故障不该让整轮陪葬。
+          credentialResolutionError = error
+          console.warn(
+            `[${this.product.id}] 刷新当前账号凭据失败，改用换号重试：`
+            + `${error instanceof LlmError ? `[${error.code}] ${error.message}` : String(error)}`,
+          )
+        }
       }
       if (refreshedCredential !== undefined && refreshedCredential.access_token.length > 0) {
         credential = refreshedCredential
@@ -3146,6 +3277,35 @@ export class BuddyAdapter extends LlmAdapter {
         if (response.ok) {
           yield* this.consumeSse(response, options, currentAccountId)
           return
+        }
+        /**
+         * ★ **刷新换到新 token 后仍然 401/403 ⇒ 拒因在网关，不是凭据过期**。
+         *
+         * 这正是上游自己那条判据（`dsh-connect-workbuddy` 5.38.0 作者原话）：
+         * > 刷新换到新 token 后，重试仍然 401/403 ⇒ 拒因在网关，不是凭据过期。
+         * > 命中即对该账号上锁 6 小时，冷却期内 401 触发的刷新不再发生。
+         *
+         * ## ⚠️⚠️ 三条前置条件缺一不可（2026-12-05 自测抓到的回归）
+         *
+         * 1. **`credentialResolutionError === undefined`** —— 这次「刷新 + 取号」
+         *    必须**整体成功**。改前三缺一就上锁，于是
+         *    「`refresh()` 成功但 `resolveCredential()` 抛 `QUOTA_EXCEEDED`」
+         *    这种形态（`refreshedCredential` 仍有上一轮的值）也会被上锁 ⇒
+         *    **限流账号被误锁 6 小时**，且因为冷却表是模块级的，
+         *    后续同账号的请求直接跳过刷新、把已分类异常吞掉
+         *    （`buddy-credential-error-preserved.spec.ts` 当场红了 2 条）。
+         * 2. 状态确实是 401/403。
+         * 3. 有池 + 有账号 id（单凭据路径没有「换号」这个概念，上锁无意义）。
+         */
+        if (credentialResolutionError === undefined
+          && (response.status === 401 || response.status === 403)
+          && this.options.accountPool !== undefined
+          && currentAccountId.length > 0) {
+          markGatewayReject(this.product.id, currentAccountId)
+          console.warn(
+            `[${this.product.id}] 账号 ${currentAccountId} 刷新后仍被拒（HTTP ${response.status}），`
+            + '判定为网关拒绝，上锁 6 小时（避免反复轮换把账号刷到吊销）',
+          )
         }
       }
       let rotated = false

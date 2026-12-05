@@ -25,9 +25,10 @@
  */
 import { LlmError } from '@deepseek-ai/dsh-llm'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
 import { BuddyAdapter, DEFAULT_MODEL } from '../../src/buddy-adapter.js'
 import type { BuddyCredential } from '../../src/buddy.js'
+import { resetGatewayRejectStateForTest } from '../../src/refresh.js'
 
 const CREDENTIAL_REF = credentialRef('BUDDY_ACCESS_TOKEN')
 
@@ -115,6 +116,15 @@ const quotaError = () => new LlmError(
 )
 
 describe('续期/取号异常不得降级成 AUTH（IKQ99X）', () => {
+  /**
+   * ⚠️ **必须清冷却表**（2026-12-05）：`refresh-audit` 那条加固引入了模块级
+   * 网关拒绝冷却表，key 是 `<provider>:<accountId>`。本文件的 `makeAdapter`
+   * **固定用 `acct-1`** ⇒ 前一条用例上锁后，后面所有用例的 `acct-1` 都在
+   * 冷却期、跳过 refresh ⇒ `credentialResolutionError` 恒 `undefined` ⇒
+   * 已分类异常被吞、报 `AUTH`（实测 2 条变红）。
+   */
+  beforeEach(() => { resetGatewayRejectStateForTest() })
+
   it('★ E 格：抛 QUOTA_EXCEEDED + 池被筛空 ⇒ 必须如实报 QUOTA_EXCEEDED', async () => {
     const { adapter } = makeAdapter({ thrown: quotaError(), poolCandidate: undefined })
     const error = await errorOf(adapter)

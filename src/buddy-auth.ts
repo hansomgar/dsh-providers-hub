@@ -22,6 +22,7 @@ import {
   type BuddyLoginFlowOptions,
 } from './buddy-oauth.js'
 import { RefreshScheduler } from './refresh.js'
+import { logRefreshAttempt, type RefreshTrigger } from './refresh-audit.js'
 import type { BuddyCredential, BuddyRemoteModel } from './buddy.js'
 import { AccountPool } from './account-pool.js'
 import { CODEBUDDY, type BuddyProduct } from './product.js'
@@ -275,7 +276,7 @@ export class BuddyAuth extends Service {
     try {
       // 第 4 个参数是本实例的产品：WorkBuddy 续期时必须带自己的 UA，
       // 否则会以 CodeBuddy 的身份标识请求刷新接口。
-      const refreshed = await this.refreshCredential(credential)
+      const refreshed = await this.refreshCredential(credential, 'scheduler')
       // 登出竞态保护：在途刷新期间已 logout()/stop() 时，跳过凭据回写与调度武装，
       // 避免已登出的凭据被在途刷新复活。
       if (!this.active) return
@@ -297,18 +298,55 @@ export class BuddyAuth extends Service {
    * 抽出来供 {@link refresh} 与 {@link refreshAccountCredential} 共用，
    * 避免两处各写一遍「换 token → 合并字段」而逐渐分叉。
    */
-  private async refreshCredential(credential: BuddyCredential): Promise<BuddyCredential> {
-    const token = await refreshToken(credential, this.fetchImpl, undefined, this.product)
-    return {
-      ...credential,
-      access_token: token.accessToken,
-      refresh_token: token.refreshToken,
-      expires_at: token.expiresAt,
-      refresh_expires_at: token.refreshExpiresAt,
-      token_type: token.tokenType,
-      scope: token.scope,
-      // 后端未返回 domain 时保留原值。
-      ...token.domain.length > 0 ? { domain: token.domain } : {},
+  private async refreshCredential(credential: BuddyCredential, trigger: RefreshTrigger = 'other'): Promise<BuddyCredential> {
+    /**
+     * ★ **续期审计**（2026-12-05）：这是两条续期路径（`refresh` /
+     * `refreshAccountCredential`）的**唯一共用出口** ⇒ 在这里记一次就覆盖全部，
+     * 不会出现「某条路径忘了记」的漂移。
+     *
+     * ⚠️ `jti` 取**刷新前**的 refresh_token（配对「哪一代」）；
+     *    耗时覆盖整个 `refreshToken` 调用（含网络往返）。
+     * ⚠️ 写审计**永不抛错**（见 `refresh-audit.ts` 的说明）。
+     */
+    const startedAt = Date.now()
+    try {
+      const token = await refreshToken(credential, this.fetchImpl, undefined, this.product)
+      logRefreshAttempt({
+        provider: this.product.id,
+        account: this.credentialRefName,
+        trigger,
+        outcome: 'ok',
+        elapsedMs: Date.now() - startedAt,
+        refreshToken: credential.refresh_token,
+      })
+      return {
+        ...credential,
+        access_token: token.accessToken,
+        refresh_token: token.refreshToken,
+        expires_at: token.expiresAt,
+        refresh_expires_at: token.refreshExpiresAt,
+        token_type: token.tokenType,
+        scope: token.scope,
+        // 后端未返回 domain 时保留原值。
+        ...token.domain.length > 0 ? { domain: token.domain } : {},
+      }
+    } catch (error) {
+      /**
+       * 分类写审计：`RefreshTokenExpiredError` = 真吊销；其余 = 临时失败。
+       * ⚠️ 分类只看**错误类型**（不看 message 里有没有「token」字样）——
+       *   后者的误判面见 `refresh.ts:isRefreshTokenExpired` 的说明。
+       */
+      const revoked = error instanceof RefreshTokenExpiredError
+      logRefreshAttempt({
+        provider: this.product.id,
+        account: this.credentialRefName,
+        trigger,
+        outcome: revoked ? 'revoked' : 'transient',
+        elapsedMs: Date.now() - startedAt,
+        refreshToken: credential.refresh_token,
+        reason: error instanceof Error ? error.message : String(error),
+      })
+      throw error
     }
   }
 
@@ -338,7 +376,14 @@ export class BuddyAuth extends Service {
     if (!isRefreshable(credential)) {
       throw new RefreshTokenExpiredError('无 refresh_token，请重新登录')
     }
-    const refreshed = await this.refreshCredential(credential)
+    /**
+     * ⚠️ `trigger` 用 `'auth-401'`：本方法的调用点有两类 ——
+     * `createPoolRefresh`（发消息撞 401 时按需续期）与 RPC `account.refresh`
+     * （用户手动点「刷新/重测」）。两者都是「被动的、由失败或用户动作触发」，
+     * 与 `refresh()` 的 `'scheduler'`（定时保活）区分开即可；
+     * 更细的区分价值不大，且会让调用点各自传参、容易漂移。
+     */
+    const refreshed = await this.refreshCredential(credential, 'auth-401')
     await this.ctx.credentials.set(ref, JSON.stringify(refreshed))
     await syncAccountExpiry({
       pool,
@@ -463,14 +508,29 @@ export class BuddyAuth extends Service {
     this.scheduler.stop()
   }
 
-  /** 启动时若已有可刷新凭据则安排续期（由 apply 调用）。 */
+  /**
+   * 启动时若已有可刷新凭据则安排续期（由 apply 调用）。
+   *
+   * ★ **2026-12-05：必须把「上次续期时刻」一并传下去。**
+   *
+   * 改前只传 `expiresAt` ⇒ `computeFirstRefreshDelayMs` 只判「到期临近」
+   * ⇒ 令牌寿命 28 天时永远排不到刷新（27 天空档）⇒ 上游按闲置回收会话
+   *（`12153 session revoked`）。现在把 `iat`（签发时刻 = 上次刷新时刻）
+   * 传进去，闲置达 12 小时就立即续期。
+   *
+   * ⚠️ 取不到 `iat`（非 JWT / 解析失败）时传 `undefined` ⇒ 函数按「已闲置」
+   *   处理（立即刷新）。**冷启动刷一次是安全的**（幂等，且正是上游期望的保活）。
+   */
   scheduleRefresh(): void {
     void this.ctx.credentials.resolve(credentialRef(this.credentialRefName)).then((resolved) => {
       if (!resolved) return
       const credential = parseCredential(resolved.value)
       if (!credential || !isRefreshable(credential)) return
       const expiresAt = credentialExpiresAtMs(credential)
-      if (expiresAt !== undefined) this.scheduler.arm(expiresAt)
+      if (expiresAt === undefined) return
+      this.scheduler.arm(expiresAt, Date.now(), {
+        lastRefreshedAtMs: credentialIssuedAtMs(credential),
+      })
     })
   }
 
