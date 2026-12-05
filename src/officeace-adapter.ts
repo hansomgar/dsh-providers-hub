@@ -26,6 +26,11 @@ import type {
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { Context } from '@deepseek-ai/cordis'
 import { OFFICEACE, OFFICEACE_MODELS } from './officeace-product.js'
+/**
+ * ★ Token 账本的账号归属（2026-12-05）：本家此前**从未**接过它 ⇒
+ * 「Token 用量」页里 officeace 的每一笔都显示 `未归属 / (未知帐号)`。
+ */
+import { reportLedgerAccount } from './token-ledger.js'
 import { basicAuthorization, fetchModelTokenRates, isExpiring, readOfficeAceCredential, refreshStoredCredential, type OfficeAceCredential } from './officeace-auth.js'
 import { collectImages, consumeOpenAiSse, serializeMessages } from './openai-compat.js'
 import { registerAdapterIdempotent } from './llm-register-compat.js'
@@ -818,6 +823,37 @@ export class OfficeAceAdapter extends LlmAdapter {
         '未找到 OfficeAce 凭据：请启动 OfficeAce 并登录华为云账号（凭据缓存于本机 Redis），'
         + '或确认 Redis 6399 与 Windows 凭据管理器条目可读',
       )
+    }
+    /**
+     * ★★★ **Token 账本的账号归属**（2026-12-05，用户报障）。
+     *
+     * ## 缺陷
+     *
+     * 本家**从来没调过** `reportLedgerAccount`（其余 14 个 adapter 都调了）
+     * ⇒ 「Token 用量」页里 officeace 的每一笔都归到
+     * **`未归属` / `(未知帐号)`**，用户原话：
+     * > 「这个帐号名只是显示在供应商卡片上吗？也要显示在 token 统计用量呀，
+     * >  跟其他供应商一样呀」
+     *
+     * ## 为什么落在这里（`stream()` 内、`resolveCredential` 之后）
+     *
+     * - `resolveCredential` 是**目录拉取也会走**的路径（`probeCredential` 复用它）
+     *   ⇒ 在那里回报会让「只刷目录」也产生一条归属，语义错。
+     * - `stream()` 是**真实推理**的唯一入口 ⇒ 回报点与「本笔请求实际使用哪个账号」
+     *   严格同源。
+     * - 本家**没有号池轮换**（单凭据）⇒ 不存在「换号后要重报」的形态，
+     *   与 `baizhi` / `marvis` 那种「每个 slot 循环里报一次」不同，**报一次就够**。
+     *
+     * ⚠️ `accountId` 是华为云 domainId（如 `01a19d50…`）。这就是其它 provider
+     *   回报的同一个东西（内部账号标识），账本展示层再按需翻成人名。
+     * ⚠️ 空值不报（`reportLedgerAccount` 内部对空串直接忽略，这里提前判掉更清楚）。
+     */
+    if (credential.accountId !== undefined && credential.accountId.length > 0) {
+      /**
+       * ⚠️ 用 `OFFICEACE.id`（本家没有 `this.product` 字段 —— 只有 buddy 系
+       *   那种「一类两站」的适配器才有）。其余接入账本的 adapter 若单站也用常量。
+       */
+      reportLedgerAccount(OFFICEACE.id, credential.accountId)
     }
     const f = this.options.fetchImpl ?? fetch
 
