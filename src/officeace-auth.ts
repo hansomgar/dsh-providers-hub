@@ -155,6 +155,132 @@ interface StoredSession extends OfficeAceCredential {
   savedAt: string
 }
 
+/**
+ * 宽松 base64 解码：接受标准（`+/`）与 url 安全（`-_`）两种字母表，并补齐 `=`。
+ *
+ * ## ⚠️⚠️ **本函数在 Node ≥ 18 上是「行为等价」的冗余层 —— 如实登记**
+ *
+ * 变异验证时发现：把函数体换成裸 `Buffer.from(value, 'base64')`，
+ * 全部用例**仍然全绿**（M7 不补填充 / M8 不归一化 **两个变异都无牙**）。
+ * 实测原因是 Node 的解码器本身就宽容：
+ *
+ * ```js
+ * Buffer.from('eyJhIjoxfQ', 'base64')        // 缺填充 ⇒ "{"a":1}"   ✅
+ * Buffer.from('eyJhIjoiPz8_In0=', 'base64')  // 含 _   ⇒ 正确解出      ✅
+ * Buffer.from('eyJhIjoiPz8-fQ==', 'base64')  // 含 -   ⇒ 正确解出      ✅
+ * ```
+ *
+ * ⇒ **保留本函数只是为了把这条依赖显式化**（上游同源实现
+ * `codearts-identity.ts` 用的是 `'base64url'`，本家用 `'base64'`，
+ * 两者都要吃同一批数据）。**不要**因为「看起来多余」就以为它守住了什么 ——
+ * 真正的守卫是调用点对「解不出来就 `undefined`」的判据（M9 有牙，红 6 条）。
+ *
+ * ## 上游的填充习惯（`docs/agent-notes/providers-codearts.md`）
+ *
+ * 「`user_profile` 的 base64 **6 带填充 3 不带**」⇒ 两种都要能吃。
+ * 本家实测：`refreshToken` 的 payload 段不带填充、`user_profile` 内层串带填充。
+ */
+function decodeBase64Loose(value: string): string {
+  const normalized = value.replace(/-/g, '+').replace(/_/g, '/')
+  const remainder = normalized.length % 4
+  const padded = remainder === 0 ? normalized : normalized + '='.repeat(4 - remainder)
+  return Buffer.from(padded, 'base64').toString('utf8')
+}
+
+/**
+ * ★★★ **从 `refreshToken` 的 JWT payload 里解出华为云账号名**（2026-12-05）。
+ *
+ * ## 背景：用户报障「officeace 登录的账号不显示用户名」
+ *
+ * 改前 `credential.displayName` **从来没有被填过**（只有本机 Redis 会话导入
+ * 那一条路径读它），于是 `jet-hub-rpc.ts` 里那句早就写好的回落永远生效：
+ *
+ * ```ts
+ * user: credential.displayName ?? `华为云 ${accountId.slice(0, 8)}`
+ * ```
+ *
+ * ⇒ 面板/账号卡片显示 `华为云 01a19d50`，而不是真实账号名。
+ *
+ * ## 用户名在哪里（真机取证，2026-12-05）
+ *
+ * `refreshToken` 是 **STS 签发的 JWT**，payload 里带一个 base64 编码的
+ * `user_profile` **字符串**（要**二次解码**）：
+ *
+ * ```json
+ * {
+ *   "account_id": "01a19d50056f7354a3a13363256be613",
+ *   "account_name": "hansomgar",          ← ★ 这就是用户名
+ *   "principal_id": "01a19d50056f7e269f5fdf94d275d0a2",
+ *   "principal_is_root_user": true,
+ *   "principal_urn": "iam::01a19d50056f7354a3a13363256be613:user:hansomgar"
+ * }
+ * ```
+ *
+ * ⚠️ 这是**华为云账号名**（登录名），不是昵称/真实姓名。显示上比
+ *   `华为云 01a19d50` 有用得多，故取它。
+ *
+ * ## 解析纪律（任一步失败都返回 `undefined`，交给调用方回落）
+ *
+ * 1. `refreshToken` 不是**三段** JWT ⇒ `undefined`；
+ * 2. payload 不是合法 JSON ⇒ `undefined`；
+ * 3. `user_profile` 不是字符串 / 二次解码失败 / 不是 JSON ⇒ `undefined`；
+ * 4. `account_name` 不是非空字符串 ⇒ 回落到 `principal_urn` 的尾段；
+ * 5. 都取不到 ⇒ `undefined`（**绝不编造**，与全仓「未知不编造」同一条纪律）。
+ *
+ * ⚠️ **为什么是「严格三段」而不是「至少两段」**（2026-12-05 自查修正）：
+ *   真实 STS `refreshToken` 实测恒为 3 段（段长 64 / 899 / 342，header 与
+ *   payload 都可解）。JWS compact serialization 本来就是三段。
+ *   放宽到「≥2」会让**任何含一个点的普通字符串**（`a.b`）被当成令牌去解析
+ *   payload —— 虽然本函数只用于显示、不参与鉴权，但没有理由接受畸形输入。
+ *   ⚠️ 这比 `buddy.ts` 的 `jwtExpiresAtMs`（`< 2`）更严：那里容忍两段是历史
+ *   取值，这里没有兼容包袱，取更严的一侧。
+ *
+ * ⚠️ **只做 base64url 解码，不验签** —— 该值只用于显示，不参与鉴权判断
+ *（与 `buddy.ts` 的 `jwtExpiresAtMs` / `jwtNickname` 同一取向）。
+ */
+export function officeAceAccountNameOf(refreshToken: string | undefined): string | undefined {
+  if (typeof refreshToken !== 'string' || refreshToken.length === 0) return undefined
+  const parts = refreshToken.split('.')
+  if (parts.length !== 3) return undefined
+  let profile: unknown
+  try {
+    /**
+     * ⚠️ **两段都必须容错 base64 与 base64url 两种变体**（2026-12-05）：
+     *
+     * 与 codearts 同源的上游习惯（`docs/agent-notes/providers-codearts.md`：
+     * 「`user_profile` 的 base64 **6 带填充 3 不带**」）—— 本家实测
+     * `refreshToken` 的 payload 段是标准 base64 字母表、且**不带** `=` 填充；
+     * 但同一家的 `user_profile` 内层串**带** `=` 填充。
+     *
+     * ⇒ 用一个「两种字母表都吃」的解码器，而不是写死其中一种。
+     *   Node 的 `'base64'` 解码器**本身也接受 `-`/`_`**（它是宽松的），
+     *   但仍需手动补 `=` 填充：`Buffer.from(x, 'base64')` 对缺填充的串在
+     *   某些长度上会**静默截断尾部字节** ⇒ JSON 解析失败。
+     */
+    const payload = JSON.parse(decodeBase64Loose(parts[1]!)) as { user_profile?: unknown }
+    const raw = payload.user_profile
+    if (typeof raw !== 'string' || raw.length === 0) return undefined
+    profile = JSON.parse(decodeBase64Loose(raw))
+  } catch {
+    return undefined
+  }
+  if (profile === null || typeof profile !== 'object') return undefined
+  const record = profile as Record<string, unknown>
+  const name = record.account_name
+  if (typeof name === 'string' && name.trim().length > 0) return name.trim()
+  /**
+   * ⚠️ 回落取 `principal_urn` 的**尾段**（`iam::<domain>:user:<name>`）：
+   *   上游若哪天不再下发 `account_name`，尾段仍是同一个账号名。
+   *   取不到就如实 `undefined`。
+   */
+  const urn = record.principal_urn
+  if (typeof urn === 'string' && urn.length > 0) {
+    const tail = urn.slice(urn.lastIndexOf(':') + 1).trim()
+    if (tail.length > 0 && tail !== 'user') return tail
+  }
+  return undefined
+}
+
 // ────────────────────────── 存储 ──────────────────────────
 //
 // ⚠️ **按 credentialRef 分文件**（2026-10-13 改造）：原先所有卡片共用
@@ -630,6 +756,12 @@ export async function completeLogin(
 ): Promise<OfficeAceCredential> {
   const token = await exchangeToken(code, codeVerifier, dpopPrivateJwk)
   const c = token.credentials
+  /**
+   * ★ **登录即解析用户名**（2026-12-05）：从 `refreshToken` 的
+   * `user_profile.account_name` 取，取不到就不落键（由下游回落）。
+   * 详见 `officeAceAccountNameOf` 的说明。
+   */
+  const accountName = officeAceAccountNameOf(token.refresh_token)
   const credential: OfficeAceCredential = {
     modelAppKey: '',
     modelAppSecret: '',
@@ -641,6 +773,7 @@ export async function completeLogin(
     expiresAt: c.expiration,
     refreshToken: token.refresh_token ?? '',
     dpopPrivateJwk,
+    ...accountName === undefined ? {} : { displayName: accountName },
   }
   await fetchModelInfo(credential)
   return credential
@@ -814,6 +947,23 @@ async function doRefreshCredential(
     projectId: c.project_id ?? current.projectId,
     expiresAt: c.expiration,
     refreshToken: token.refresh_token ?? current.refreshToken,
+    /**
+     * ★ **续期时重新解一次账号名**（2026-12-05）。
+     *
+     * `...current` 已经继承了旧的 `displayName`，所以**不重解也不会丢**。
+     * 那为什么还要解？—— 为了**修复存量凭据**：改前登录的账号
+     * `displayName` 是 `undefined`，它们在下一次续期时就能自动补上，
+     * 不必让用户重新登录。
+     *
+     * ⚠️ 解析失败时**保留原值**（`current.displayName`），不得因为一次
+     *   解不出来就把已知的名字抹掉。
+     */
+    ...(() => {
+      const parsed = officeAceAccountNameOf(token.refresh_token)
+        ?? officeAceAccountNameOf(current.refreshToken)
+      if (parsed !== undefined) return { displayName: parsed }
+      return current.displayName === undefined ? {} : { displayName: current.displayName }
+    })(),
   }
   // ⚠️ **不落盘**（由调用方负责）：本函数只做协议交换。
   //    modelInfo 里的 MaaS 凭据也随之更新（可能轮换）。
@@ -1854,6 +2004,12 @@ async function readFromOfficeAceRedis(): Promise<OfficeAceCredential | undefined
       access: '', secret: '', securityToken: '', projectId: '', expiresAt: '',
       refreshToken: '',
       dpopPrivateJwk: { kty: 'EC', crv: 'P-256', x: '', y: '' },
+      /**
+       * ⚠️ **这条路径解不出账号名**（2026-12-05 核实）：本机 Redis 客户端
+       * 会话导入拿到的凭据**没有 `refreshToken`**（上面 `refreshToken: ''`），
+       * 而 `officeAceAccountNameOf` 依赖它 ⇒ 只能靠会话 JSON 自带的
+       * `displayName`。改动前就是这个行为，**保持不动**。
+       */
       displayName: typeof parsed.displayName === 'string' ? parsed.displayName : undefined,
     }
   } catch {

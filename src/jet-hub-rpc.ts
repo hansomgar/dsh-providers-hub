@@ -4638,7 +4638,19 @@ function registerJetHubEndpoints(
      */
     try {
       await pool.updateAccount(accountId, {
-        nickname: accountLabel.length > 0 ? `OfficeAce ${accountLabel.slice(0, 8)}` : accountId,
+        /**
+         * ★ **优先用凭据里解出的华为云账号名**（2026-12-05）。
+         *
+         * 改前恒为 `OfficeAce ${accountLabel.slice(0, 8)}`（accountId 前 8 位）
+         * ⇒ 账号卡片显示 `OfficeAce 01a19d50`，用户报障「不显示用户名」。
+         *
+         * `credential.displayName` 现在由 `completeLogin` 从 `refreshToken`
+         * 的 `user_profile.account_name` 解出（见 `officeAceAccountNameOf`）；
+         * 解不出时**逐字节保持旧行为**（`OfficeAce <id前8位>`）。
+         */
+        nickname: credential.displayName !== undefined && credential.displayName.length > 0
+          ? credential.displayName
+          : accountLabel.length > 0 ? `OfficeAce ${accountLabel.slice(0, 8)}` : accountId,
         refreshable: true,
         // ⚠️ **必须回填 expiresAt**（与 gemini / zcode 同款）：漏写时
         //    卡片「有效期」永远显示「未知」（真实症状 2026-10-13，
