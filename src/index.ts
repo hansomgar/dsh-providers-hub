@@ -303,6 +303,16 @@ import { CODELY_PROVIDER_ID, readCodelyCredential, type CodelyCredential } from 
 // 「锁定永久积分」在 officeace 上的**唯一执行实现**（issue IKLTHB 第 ① 条：
 // 该渠道登记了 `permanentLock: true`，而原先全仓没有任何代码读这张锁定表）。
 import { createOfficeAceCredentialProvider } from './officeace-lock.js'
+/**
+ * ★ 八档接入（2026-12-06）：`OfficeAceCredential` 与 `OfficeAceSummaryRead`
+ * 分别是凭据形状与「订阅摘要读取结果」的判别式联合。前者来自 auth、
+ * 后者来自 lock —— **两个模块各一个，不要合并**（职责不同）。
+ */
+import type { OfficeAceCredential } from './officeace-auth.js'
+import type { OfficeAceSummaryRead } from './officeace-lock.js'
+/** 八档接入的形状转换要用到（`fetchBalance` 返回值 + 池条目）。 */
+import type { CreditPackage } from './credits.js'
+import type { ProviderAccountEntry } from './types.js'
 import type { GeminiCredential } from './gemini.js'
 import { createGeminiSigStore } from './gemini-sigstore.js'
 import { OpencodeAdapter, registerOpencodeLlm } from './opencode-adapter.js'
@@ -7170,13 +7180,143 @@ const zcodeAdapter = registerZcodeLlm(ctx, {
     .filter((entry) => entry.enabled !== false)
 
   /**
-   * 「不理会锁定」的取号路径 = **锁定前的那条原路径，逐字保留**。
+   * ★★★ **读 officeace 某账号的订阅摘要**（2026-12-06，八档接入）。
    *
-   * 两个用途（**同一份实现**，刻意不写第二份）：
-   * 1. 未锁定态的推理取号 —— 即 `credentialProvider` 的 `resolveUnlocked`；
-   * 2. **只读目录探测**（`/v2/models` + 倍率）—— 它们不扣积分，**绝不能被锁定
-   *    牵连**（否则面板报「读取模型列表失败」、供应商关不掉、分组消失）。
+   * 抽成**一处**：锁定判定（`officeace-lock` 的 `summaryOf`）与
+   * 八档选框器（{@link officeaceBalanceSelector} 的 `fetchBalance`）都读它。
+   * 各写一遍会让两条腿的「读不到」判据漂移 —— 本仓红线。
+   *
+   * ⚠️ **必须带 `ref`**：云侧 V11 是签名直读，靠 ref 定位账号；缺了会回落果办
+   * 客户端的**全局单 cookie** ⇒ 多账号判成同一份余额（实测两个账号都显示 6500）。
    */
+  const officeaceSummaryOf = async (
+    credential: OfficeAceCredential,
+    ref: string | undefined,
+  ): Promise<OfficeAceSummaryRead> => {
+    try {
+      const summary = await officeaceAuth.fetchSubscriptionSummary(48, ref, credential)
+      return summary === undefined
+        ? { ok: false, error: '读不到订阅摘要（未登录 / 云侧查询失败）' }
+        : { ok: true, summary }
+    } catch (error) {
+      return { ok: false, error: `订阅摘要查询失败：${String(error)}` }
+    }
+  }
+
+  /**
+   * ★★★ **officeace 的八档余额选框器**（2026-12-06）。
+   *
+   * ## 为什么需要它（用户报障）
+   *
+   * > 「为什么 officeace 不能跟 raccoon、astudio 一样分八档？也是可以的吧，
+   * >  因为它的积分都是有明确的过期时间的」
+   *
+   * **用户说得对。** 排查结论：
+   *
+   * | 环节 | 改前状态 |
+   * |---|---|
+   * | 上游逐桶 `expiresAt` | ✅ 一直有（`skus[].quotas` + `bonus_skus[]`）|
+   * | `splitOfficeAceCreditsByExpiry` | ✅ 已实现，产出 `imminent`/`expiring`/`longTerm`/`permanent` 四桶 |
+   * | 与 buddy 八档输入同构 | ✅ `provider-registry.ts:652` 注释明写「逐格同构」|
+   * | **选号层用八档排序** | ❌ **从来没接**（`grep buddyTierRank src/officeace-*.ts` = 0 处）|
+   *
+   * ⇒ 数据齐、判据齐，**只差把 `pickBuddyAccount` 接进选号**。这是「半成品」，
+   *   不是「做不到」。
+   *
+   * ## 与 `BuddyBalanceSelector` 的适配
+   *
+   * `fetchBalance` 要的是 `CreditBalance`（`packages[]` 带 `deductionEndTime`），
+   * 而 officeace 给的是 `creditGroups[]`（带 ISO `expiresAt`）。
+   * ⇒ 在这里做**一次**形状转换，**不**在 `officeace-lock.ts` 里再写第二份
+   * （它的 `splitOfficeAceCreditsByExpiry` 读的是 `creditGroups` 原形，是锁定
+   *   那条腿的专用判据，两者职责不同、不要合并）。
+   *
+   * ⚠️ `expiresAt` 是 **ISO 8601 字符串**，`deductionEndTime` 要**毫秒数**
+   *   ⇒ 必须 `Date.parse`，且解析失败 ⇒ `undefined`（= 「到期未知」⇒ 永久桶，
+   *   与 `splitOfficeAceCreditsByExpiry` 的 `known` 判据同一取向）。
+   */
+  const officeaceBalanceSelector = new BuddyBalanceSelector<
+    typeof OFFICEACE,
+    OfficeAceCredential
+  >({
+    product: OFFICEACE as never,
+    readCreditWindow: safeCreditWindowReader(pool),
+    resolveCredential: async (refName) => {
+      const resolved = await ctx.credentials.resolve(credentialRef(refName))
+      if (!resolved) return undefined
+      try {
+        return JSON.parse(resolved.value) as OfficeAceCredential
+      } catch {
+        return undefined
+      }
+    },
+    fetchBalance: async (credential) => {
+      /**
+       * ⚠️⚠️ **必须精确定位「这个 credential 属于哪个账号」**。
+       *
+       * `fetchBalance(credential)` 的签名**只有 credential**，而
+       * `fetchSubscriptionSummary` 的第 2 参要 `ref`（云侧 V11 靠它定位账号）。
+       *
+       * ## 为什么不能传 `undefined`
+       *
+       * 传 `undefined` ⇒ 回落果办客户端的**全局单 cookie** ⇒ 多账号下每个号
+       * 都判成**同一份余额**（本文件上方那条注释记的实测：两个账号都显示 6500）。
+       * 后果比"查不到"更糟：八档排序会按**别人的余额**决定先烧谁。
+       *
+       * ## 反查方式：逐账号解析凭据，比 `accountId`
+       *
+       * ⚠️ **不能**用 `listAccountsByProvider(...)[0]` 那种写法（我第一版就是，
+       * 会让所有账号都读到第一个号的余额 ⇒ 静默串号）。
+       *
+       * 代价：officeace 账号通常个位数，且 `ctx.credentials.resolve` 走 DSH
+       * 凭据库（有内存缓存）⇒ 每个请求 N 次解析，可接受。
+       */
+      const wanted = (credential as { accountId?: string }).accountId
+      let ref: string | undefined
+      if (typeof wanted === 'string' && wanted.length > 0) {
+        for (const entry of pool.listAccountsByProvider(OFFICEACE.id)) {
+          if (entry.credentialRef === undefined) continue
+          const resolved = await ctx.credentials.resolve(credentialRef(entry.credentialRef))
+          if (!resolved) continue
+          try {
+            const parsed = JSON.parse(resolved.value) as { accountId?: unknown }
+            if (parsed.accountId === wanted) { ref = entry.credentialRef; break }
+          } catch { /* 解析失败 ⇒ 跳过该条目 */ }
+        }
+      }
+      const read = await officeaceSummaryOf(credential, ref)
+      if (read.ok !== true) return null
+      /** 形状转换：`creditGroups[]` → `packages[]`（`deductionEndTime` 用毫秒）。 */
+      const packages: CreditPackage[] = read.summary.creditGroups.map((group) => {
+        const end = typeof group.expiresAt === 'string' ? Date.parse(group.expiresAt) : Number.NaN
+        const known = Number.isFinite(end) && end > 0
+        return {
+          name: group.name,
+          unit: 'credit',
+          remaining: group.remaining,
+          total: group.total,
+          used: group.used ?? Math.max(0, group.total - group.remaining),
+          active: group.expired !== true && group.remaining > 0,
+          /**
+           * ⚠️ 这三个是 `CreditPackage` 的**必填字段**，但对八档判据无意义：
+           * `splitBuddyCreditsByExpiry` 只读 `{active, remaining, deductionEndTime}`。
+           * ⇒ officeace 的 `creditGroups` **没有计量周期概念**，如实给空串
+           *   （与 `codearts-credits.ts` 对缺省周期的处置一致：空串 = 「服务端没给」）。
+           */
+          cycleStartTime: '',
+          cycleEndTime: '',
+          expiredTime: known ? new Date(end).toISOString() : '',
+          ...(known ? { deductionEndTime: end } : {}),
+        } satisfies CreditPackage
+      })
+      const total = read.summary.creditGroups.reduce(
+        (sum, group) => sum + (group.expired === true ? 0 : group.remaining),
+        0,
+      )
+      return { total, packages, expiredTotal: 0 } satisfies CreditBalance
+    },
+  })
+
   /**
    * ★★★ **officeace 未锁定态的取凭据**（2026-11-26 上游审计 P1-c 修复）。
    *
@@ -7317,12 +7457,94 @@ const zcodeAdapter = registerZcodeLlm(ctx, {
         }
       }
     }
-    const available = await pool.getAvailableAccount(
-      OFFICEACE.id,
-      '',
-      undefined,
-      rotationStartId,
+    /**
+     * ★★★ **八档选号**（2026-12-06，用户报障）。
+     *
+     * ## 改前
+     *
+     * ```ts
+     * const available = await pool.getAvailableAccount(OFFICEACE.id, '', undefined, rotationStartId)
+     * ```
+     *
+     * `getAvailableAccount` 的注释逐字写着「本路径**没有余额档位**（候选已过
+     * enabled / 封禁 / 限流）⇒ 纯旋转即可」⇒ **完全不看积分到期时间**，
+     * 按用户拖拽的手动顺序取第一个。
+     *
+     * ## 后果（用户报障的实质）
+     *
+     * > 「为什么 officeace 不能跟 raccoon、astudio 一样分八档？」
+     *
+     * officeace 的积分**有明确的过期时间**（`creditGroups[].expiresAt`），
+     * 却因为选号层不查余额 ⇒ **临期积分和永久积分同等对待**
+     * ⇒ 该先烧的临期积分被放着过期，永久积分反而先花掉。
+     *
+     * ## 改后
+     *
+     * 走 `pickBuddyAccount` + {@link officeaceBalanceSelector}：
+     * 1. 逐账号查订阅摘要 → 转成 `CreditBalance` → `splitBuddyCreditsByExpiry` 分桶；
+     * 2. `buddyTierRank` 算**八档**排序键（临期一/二、短期一/二、长期一/二、永久）；
+     * 3. 在该档内按 `rotationStartId` 旋转（用户设的起点仍然生效）。
+     *
+     * ⚠️ **`allowPermanent: true`**（未锁定态 = 默认配置）：与
+     *    `officeace-lock.ts` 的锁定态相反 —— 锁定时由那边接管（`credentialProvider`
+     *    的 `permanentLocked()` 分支），本条只管未锁定。
+     * ⚠️ **`degradeOnUnknown: true`**：某个账号余额查不到时**降级放行**
+     *    而不是报错。理由与 `codeartsLockedError` 的 `degradeOnUnknown` 同源 ——
+     *    这里是**未锁定**态，没有「不能烧永久积分」这条约束要守，
+     *    一次余额抖动不该让整条渠道硬故障。
+     * ⚠️ **候选必须自己构造**（`AccountPool.candidateAccounts` 是 private），
+     *    与 codearts 那条腿同款：只按 `enabled` + 封禁过滤，
+     *    **不按模型限流过滤**（officeace 刻意不做模型级限流）。
+     */
+    const officeaceCandidates = pool
+      .listAccountsByProvider(OFFICEACE.id)
+      .filter((entry) => entry.enabled !== false)
+      .filter((entry) => !isPolicyBlockedAccount(entry))
+    const picked = await pickBuddyAccount<OfficeAceCredential>(
+      officeaceBalanceSelector,
+      officeaceCandidates,
+      {
+        allowPermanent: true,
+        resolveCredential: async (refName) => {
+          const resolved = await ctx.credentials.resolve(credentialRef(refName))
+          if (!resolved) return undefined
+          try {
+            return JSON.parse(resolved.value) as OfficeAceCredential
+          } catch {
+            return undefined
+          }
+        },
+        degradeOnUnknown: true,
+        /**
+         * ⚠️ **只传 `rotationStartId`**（用户设的起点）。
+         *
+         * `rotationStartTier` / `enabledAccountIds` 是 `credential-resolver`
+         * 内部为了「起点那一档已烧完就交出首位」和「起点被停用时别静默回落」
+         * 才算的两个附加参数 —— 它们由 resolver 自己维护（`plan` 里算好后透传）。
+         *
+         * ⇒ officeace 自建选号这一层**拿不到也不该自己算**（那会变成第二份
+         *   实现）。传 `rotationStartId` 已足够让「用户设的起点」生效，
+         *   这正是本次要修的目标；档次快照那套是 resolver 的专属能力，
+         *   officeace 先用最简单的「起点优先 + 八档排序」。
+         */
+        ...(rotationStartId === undefined ? {} : { rotationStartId }),
+      },
     )
+    /**
+     * ⚠️ 返回是**判别式联合**（`kind`），不是 `{ ok }`；`picked.account` 只有
+     *    `{id, credentialRef}`，要回池里取完整条目（与 codearts 同款）。
+     * ⚠️ 未锁定态**失败不抛错**：回落到「第一个启用账号」这条既有行为，
+     *    保证「余额查不到」不会让整条渠道不可用（见上面 `degradeOnUnknown`）。
+     */
+    const available: { entry: ProviderAccountEntry; credential: OfficeAceCredential } | null =
+      picked.kind === 'account'
+        ? (() => {
+            const entry = officeaceCandidates.find((x) => x.id === picked.account.id)
+            return entry === undefined
+              ? null
+              : { entry, credential: picked.credential }
+          })()
+        : null
     /**
      * ★ **记下「本会话实际在用哪个号」**（2026-11-26 上游审计第二轮第 5 条）。
      *
@@ -7422,16 +7644,7 @@ const zcodeAdapter = registerZcodeLlm(ctx, {
       },
       // ⚠️ **必须带 ref**（云侧 V11 直读；缺了会回落果办客户端的全局单 cookie
       //    ⇒ 多账号判成同一份余额 ⇒ 按错误的余额决定「能不能烧永久积分」）。
-      summaryOf: async (credential, ref) => {
-        try {
-          const summary = await officeaceAuth.fetchSubscriptionSummary(48, ref, credential)
-          return summary === undefined
-            ? { ok: false, error: '读不到订阅摘要（未登录 / 云侧查询失败）' }
-            : { ok: true, summary }
-        } catch (error) {
-          return { ok: false, error: `订阅摘要查询失败：${String(error)}` }
-        }
-      },
+      summaryOf: officeaceSummaryOf,
     }),
     // ⚠️ **目录探测必须绕开锁定**（Gitee issue IKLTHB 第 ① 条的自查连带发现）：
     //    `credentialProvider` 在「锁定 + 只剩永久桶」时会抛错，而

@@ -686,28 +686,44 @@ describe('IKLPTZ 防复发：结构与类型的判据', () => {
     expect(traversals[0], '唯一那处批量遍历必须在 officeace-auth.ts 里').toMatch(/^officeace-auth\.ts:/)
 
     /**
-     * ② officeace 账号调用点：**恰好 3 处**，都在 `index.ts`。
+     * ② officeace 账号调用点：**恰好 5 处**，都在 `index.ts`。
      *
      * | # | 位置 | 性质 |
      * |---|---|---|
      * | 1 | `credentialProvider` | 取凭据 |
      * | 2 | `refresh` 兜底 | 取凭据 |
      * | 3 | `resolveOfficeAceCredential` 的子代理接线（2026-11-26 第四轮审计 P0-B）| **枚举候选 id** 给 `decideSubagentStart` |
+     * | 4 | **八档选号的候选构造**（2026-12-06）| 枚举候选给 `pickBuddyAccount` |
+     * | 5 | **八档选框器的 ref 反查**（2026-12-06）| 逐账号比 `accountId` 定位 ref |
      *
      * ⚠️ 第 3 处**不是**「又一份遍历账号取凭据」—— 它是 `decideSubagentStart` 必需的
      * `candidateIds`，与 codearts 腿（`index.ts:1555` 同一形态）一致。
      * 那个函数只读 `a.enabled` / `a.id`，**不取凭据、不发请求**。
      *
-     * ⇒ 本守卫的语义应表述为「**取凭据**的调用点 2 处 + **枚举候选**的 1 处」，
+     * ★ **第 4、5 处是 2026-12-06 八档接入新增的（用户报障）**：
+     * > 「为什么 officeace 不能跟 raccoon、astudio 一样分八档？」
+     *
+     * 改前 `resolveOfficeAceCredential` 直接调 `getAvailableAccount`，
+     * 而它的注释明写「本路径**没有余额档位**」⇒ 完全不看积分到期时间。
+     *
+     * | # | 为什么**必须**新增（不是重复遍历）|
+     * |---|---|
+     * | 4 | `pickBuddyAccount` 的 `candidates` 入参要池条目（`AccountPool.candidateAccounts` 是 private）⇒ 与 codearts 同款「必须自己构造」 |
+     * | 5 | `fetchBalance(credential)` 的签名**只有 credential**，而 `fetchSubscriptionSummary` 要 `ref`；不反查就传 `undefined` ⇒ 回落果办全局单 cookie ⇒ **多账号读到同一份余额**（串号） |
+     *
+     * ⚠️ 两处都只读 `credentialRef` / `accountId`，**不发上游请求**
+     *（第 5 处的 `ctx.credentials.resolve` 走 DSH 凭据库内存缓存）。
+     *
+     * ⇒ 本守卫的语义应表述为「**取凭据**的调用点 2 处 + **枚举候选**的 3 处」，
      *   而不是「总共 2 处」。再新增仍须停下来确认。
      */
     const singleLookups = sites.filter((s) => s.includes('arg=OFFICEACE.id'))
     expect(
       singleLookups,
-      '★ officeace 账号调用点必须恰好 3 处（2 处取凭据 + 1 处枚举候选给 decideSubagentStart）。'
+      '★ officeace 账号调用点必须恰好 5 处（2 处取凭据 + 1 处 decideSubagentStart 候选 + 2 处八档选号）。'
       + '再新增 ⇒ 停下来确认它是不是又一份遍历；减少 ⇒ 确认没把按需续期/子代理接线打挂。'
       + `（全集：${JSON.stringify(sites)}）`,
-    ).toHaveLength(3)
+    ).toHaveLength(5)
     for (const site of singleLookups) {
       expect(site, '单账号取用应当都在 index.ts').toMatch(/^index\.ts:/)
     }

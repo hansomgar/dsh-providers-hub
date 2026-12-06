@@ -1706,10 +1706,19 @@ export function creditCapabilitiesOf(): Record<string, CreditsCapability> {
  * 的真实装配做**双向差集**（表多一条 / 少一条都变红），并逐条核对
  * `isBalanceTieredProvider` —— 漏一家**不会**静默少一个开关。
  *
- * ⚠️ **`officeace` 刻意不在表里**：它的分档只发生在**锁定永久积分**时
- *（`officeace-lock.ts` 的 `permanentLocked() === false` 分支直接走
- * `resolveUnlocked()`，与手动顺序逐字节同路径）。给它渲染开关会承诺一个
- * 解锁态下不存在的排序语义。
+ * ⚠️⚠️ **`officeace` 2026-12-06 起**已在表里（用户报障「为什么 officeace 不能
+ * 跟 raccoon、astudio 一样分八档」）—— 本条原先写着「刻意不在表里：它的分档只
+ * 发生在**锁定永久积分**时，未解锁态直接走 `resolveUnlocked()` 与手动顺序同路径」，
+ * 那个前提**已被本次改造推翻**：
+ *
+ * | 时刻 | 未锁定态的选号 |
+ * |---|---|
+ * | 改前 | `getAvailableAccount` 纯池序（注释明写「本路径**没有余额档位**」）|
+ * | **改后** | `pickBuddyAccount` + `officeaceBalanceSelector` ⇒ **八档** |
+ *
+ * ⇒ 给 officeace 渲染「严格手动顺序」开关现在是**正确**的（解锁态同样分档）。
+ * ⚠️ 判据来源仍是**真实装配**（`tests/unit/strict-manual-order-wiring.spec.ts`
+ * 扫 `src/index.ts` 做双向差集）—— 别凭这张表猜。
  */
 export const BALANCE_TIERED_PROVIDERS: readonly string[] = Object.freeze([
   'buddy',
@@ -1726,6 +1735,20 @@ export const BALANCE_TIERED_PROVIDERS: readonly string[] = Object.freeze([
   'magicrew',
   'magicrewintl',
   'astudio',
+  /**
+   * ★ **officeace（2026-12-06 补）**：用户报障「为什么 officeace 不能跟
+   * raccoon、astudio 一样分八档？也是可以的吧，因为它的积分都是有明确的
+   * 过期时间的」——
+   *
+   * 排查确认**能做到**：上游逐桶带 ISO `expiresAt`、
+   * `splitOfficeAceCreditsByExpiry` 已产出四桶、与 buddy 八档输入同构，
+   * **只差选号层没接 `pickBuddyAccount`**（改前直接调 `getAvailableAccount`，
+   * 那条路径的注释明写「没有余额档位」）。
+   *
+   * ⇒ 接上后它与 astudio 同属「先按档次、档内看手动序」那一类，
+   * 本表必须收录，否则「严格手动顺序」开关会静默不渲染。
+   */
+  'officeace',
   /**
    * ⚠️ 千问办公国际站（2026-11-23 补，**真实漏接线**）。
    *

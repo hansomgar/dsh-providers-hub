@@ -218,10 +218,23 @@ describe('严格手动顺序：src/index.ts 装配 ↔ BALANCE_TIERED_PROVIDERS 
     for (const id of BALANCE_TIERED_PROVIDERS) {
       expect(isBalanceTieredProvider(id), id).toBe(true)
     }
-    // ⚠️ officeace 刻意**不**进表：它的分档只发生在「锁定态」，接入会让
-    //    未锁定时也按余额重排（见 `BALANCE_TIERED_PROVIDERS` 的注释）。
+    /**
+     * ★ **2026-12-06 改：officeace 现在**必须**进表**（用户报障）。
+     *
+     * 本条原先的反例写着「officeace 刻意**不**进表：它的分档只发生在锁定态」，
+     * 那个前提**已被本次改造推翻** —— 未锁定态改走 `pickBuddyAccount` +
+     * `officeaceBalanceSelector` 后**同样按八档排序**。
+     *
+     * ⚠️ 保留 `expect(CODE).toContain('OFFICEACE')` 这个防空洞：证明 `CODE`
+     * 确实是用它去匹配的（否则 `isBalanceTieredProvider` 的实现若变成
+     * 恒 false，上面那条 `for` 会红、但这一条会静默通过）。
+     */
     expect(CODE).toContain('OFFICEACE')
-    expect(isBalanceTieredProvider('officeace')).toBe(false)
+    expect(
+      isBalanceTieredProvider('officeace'),
+      '★★ officeace 已接八档（2026-12-06）⇒ 必须在表里，否则「严格手动顺序」开关静默不渲染',
+    ).toBe(true)
+    /** 反例仍然需要：它证明「不在表里 ⇒ false」这条判据没被写成恒 true。 */
     expect(isBalanceTieredProvider('codearts')).toBe(false)
   })
 

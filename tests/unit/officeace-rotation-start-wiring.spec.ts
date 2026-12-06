@@ -111,16 +111,30 @@ describe('★★★ officeace 主代理轮换起点：只读用户设的起点',
     expect(block, '★ 必须读用户设的起点').toContain('pool.preferredRotationFor(OFFICEACE.id, sessionId)')
   })
 
-  it('★★★ 起点必须真的传进 `getAvailableAccount` 的第 4 参', () => {
+  it('★★★ 起点必须真的传给八档选号（pickBuddyAccount）', () => {
     /**
-     * ⚠️ 算出起点却不传下去 = 死代码。`getAvailableAccount(provider, model, exclude, rotationStartId)`。
+     * ⚠️ 算出起点却不传下去 = 死代码。
+     *
+     * ★ **2026-12-06 改**：officeace 从「`getAvailableAccount` 第 4 参」
+     *   换成「`pickBuddyAccount` 的 `rotationStartId` 选项」——
+     *   因为改走八档选号后，起点由那个函数透传（与 codearts 同款）。
+     *   断言方向随之调整，但**核心意图不变**：起点必须**真的到达选号层**。
      */
-    /** ⚠️ 同上：必须带行首缩进，否则命中注释那一句。 */
     const anchor = '\n  const resolveOfficeAceCredential = async (sessionId?: string)'
     const start = rpcSource.indexOf(anchor)
     const end = rpcSource.indexOf('const officeAceAdapter', start)
-    const body = rpcSource.slice(start, end > start ? end : undefined)
-    expect(body, '★★★ 起点必须传给 getAvailableAccount').toContain('rotationStartId,')
+    /** ⚠️ 必须剥注释：本条注释里也提到 `getAvailableAccount`，裸切片会假红。 */
+    const body = stripComments(rpcSource.slice(start, end > start ? end : undefined))
+    expect(body, '★★★ 八档选号必须存在').toContain('pickBuddyAccount')
+    expect(
+      body,
+      '★★★ 起点必须传给 pickBuddyAccount（否则用户设的起点不生效）',
+    ).toContain('rotationStartId')
+    /** 反向守卫：改走八档后**不得**再直接调 getAvailableAccount（那是旧路径） */
+    expect(
+      body,
+      '★ 改走八档后不得再调 getAvailableAccount（它没有余额档位）',
+    ).not.toContain('getAvailableAccount(')
   })
 
   it('★★ 子代理腿**仍然**要读 `activeAccountOf`（别把正确的用途一起删了）', () => {

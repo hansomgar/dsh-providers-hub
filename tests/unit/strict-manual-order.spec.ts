@@ -168,10 +168,15 @@ describe('isBalanceTieredProvider（哪些渠道会做余额分档）', () => {
     //    而后端一直在读 `pool.strictManualOrder(...)`。
     // ★ 2026-12-01 加 raccoon（15 → 16）：它接上了标准 balance 块
     //    （用户报障「商汤没有锁定按钮」）⇒ 语义上属于这张表。
+    // ★★ 2026-12-06 加 officeace（16 → 17）：用户报障「为什么 officeace 不能跟
+    //    raccoon、astudio 一样分八档」⇒ 未锁定态改走 `pickBuddyAccount` +
+    //    `officeaceBalanceSelector`，现在**解锁态也按八档排序** ⇒ 属于这张表。
+    //    ⚠️ 本条原先的反例「officeace 刻意不在表里（只在锁定时分档）」的前提
+    //    已被那次改造推翻，别照旧注释改回去。
     //    ⚠️ codearts 仍**不在表里**：它走内联闭包（不经 credential-resolver
     //    的 balance 字段），其选号也不读 strictManualOrder ⇒ 开关不渲染是
     //    当前正确行为。
-    expect(BALANCE_TIERED_PROVIDERS).toHaveLength(16)
+    expect(BALANCE_TIERED_PROVIDERS).toHaveLength(17)
     // ⚠️ 反向：新加的这家必须在表里，且语义上确实分档。
     expect(isBalanceTieredProvider('qwenworkintl')).toBe(true)
   })
@@ -190,8 +195,18 @@ describe('isBalanceTieredProvider（哪些渠道会做余额分档）', () => {
     }
   })
 
-  it('officeace 刻意不在表里（它只在锁定时分档，解锁态与手动序同路径）', () => {
-    expect(isBalanceTieredProvider('officeace')).toBe(false)
+  it('officeace 已在表里（2026-12-06 起解锁态也按八档排序）', () => {
+    /**
+     * ★★ **本条原是反例**（「officeace 刻意不在表里，它只在锁定时分档，
+     * 解锁态与手动序同路径」）—— 那个前提在 2026-12-06 的改造后**不成立**：
+     * `resolveOfficeAceCredential` 从 `getAvailableAccount`（纯池序、
+     * 注释明写「没有余额档位」）改成 `pickBuddyAccount` + 八档选框器。
+     *
+     * ⇒ 现在给它渲染「严格手动顺序」开关是**正确**的。
+     * ⚠️ 若将来 officeace 退回纯池序，本条会红 —— 那正是期望（届时必须
+     *    同步把它移出 `BALANCE_TIERED_PROVIDERS`，否则开关成了摆设）。
+     */
+    expect(isBalanceTieredProvider('officeace')).toBe(true)
   })
 })
 
