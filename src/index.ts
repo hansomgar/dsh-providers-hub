@@ -69,7 +69,12 @@ import { resolveCreditWindow, safeCreditWindowReader } from './credit-window.js'
 import { BuddyBalanceSelector, pickBuddyAccount } from './buddy-balance-selector.js'
 import type { BuddyNoAccountReason } from './buddy-balance-selector.js'
 import type { LoomyNoAccountReason } from './loomy-balance-selector.js'
-import { createCredentialResolver, NO_FREE_MODEL } from './credential-resolver.js'
+import {
+  createCredentialResolver,
+  NO_FREE_MODEL,
+  /** ★ 同档循环游标的档位键（2026-12-06）：唯一定义处，别在别处写裸 'top'。 */
+  ROUND_ROBIN_TIER_KEY,
+} from './credential-resolver.js'
 import { decideSubagentStart, registerSubagentStartIfNeeded } from './subagent-start.js'
 import { positionOfAccount, probeRotationStartTier, shouldDecideSubagentStartOnFirstUse } from './subagent-first-start.js'
 import { LOBSTERAI } from './lobsterai-product.js'
@@ -6139,6 +6144,33 @@ export function apply(ctx: Context): void {
         ...(rotationStartTier === undefined ? {} : { rotationStartTier }),
         ...(enabledAccountIds === undefined ? {} : { enabledAccountIds }),
         /**
+         * ★★★ **同档次内循环请求**（2026-12-06 用户报障「开启后没生效」）。
+         *
+         * ## ⚠️⚠️ 这就是那个 bug
+         *
+         * 本轮改动我在 `credential-resolver.ts` 的 buddy 分支接了这两个字段，
+         * 而**本家是自建选号**（`slotsFor` 闭包直接调 `pickBuddyAccount`），
+         * 它**从不经过 `credential-resolver`** ⇒ 开关与游标都没传下去
+         * ⇒ 用户打开开关后行为**逐字节不变**（零报错、界面正常）。
+         *
+         * ⚠️ 这与本段注释上方记的那次「起点四个字段漏接线」是**同型缺陷**：
+         *    自建选号的渠道每加一个 `pickBuddyAccount` 入参，都必须**逐家**补，
+         *    `credential-resolver` 那边改了不会自动生效。
+         *
+         * ⚠️ 判据与那边同源：**用户显式设了起点时开关不生效**（起点优先）。
+         */
+        ...(pool.sameTierRoundRobin?.(QWENWORK_INTL.id) === true
+          && effectiveRotationStartId === undefined
+          ? { sameTierRoundRobin: true }
+          : {}),
+        ...(() => {
+          if (pool.sameTierRoundRobin?.(QWENWORK_INTL.id) !== true) return {}
+          if (effectiveRotationStartId !== undefined) return {}
+          if (sessionId === undefined) return {}
+          const cursor = pool.tierRoundRobinCursorOf?.(QWENWORK_INTL.id, sessionId, ROUND_ROBIN_TIER_KEY)
+          return cursor === undefined ? {} : { roundRobinCursorId: cursor }
+        })(),
+        /**
          * ★ **子代理「绝对第一」**（`fixed` / 用户手选时）。
          *
          * ⚠️ 不传 ⇒ `undefined` ⇒ `pinnedHeld === false` ⇒ 与改动前逐字节相同。
@@ -6146,6 +6178,18 @@ export function apply(ctx: Context): void {
         ...(qwenworkSubagentPinnedFirst ? { pinnedFirst: true } : {}),
       },
     )
+    /**
+     * ★ **推进同档循环游标**（2026-12-06，自建选号这条腿）。
+     * ⚠️ 与 `credential-resolver` 里那处**同判据、同写法**：开关开 + 无显式起点 + 有 sessionId。
+     */
+    if (
+      picked.kind === 'account'
+      && pool.sameTierRoundRobin?.(QWENWORK_INTL.id) === true
+      && effectiveRotationStartId === undefined
+      && sessionId !== undefined
+    ) {
+      pool.setTierRoundRobinCursor?.(QWENWORK_INTL.id, sessionId, ROUND_ROBIN_TIER_KEY, picked.account.id)
+    }
     if (picked.kind === 'account') {
       /**
        * ★★★ **记下「本会话实际在用哪个号」**（2026-11-28）。
@@ -7528,8 +7572,41 @@ const zcodeAdapter = registerZcodeLlm(ctx, {
          *   officeace 先用最简单的「起点优先 + 八档排序」。
          */
         ...(rotationStartId === undefined ? {} : { rotationStartId }),
+        /**
+         * ★★★ **同档次内循环请求**（2026-12-06 用户报障「开启后没生效」）。
+         *
+         * ⚠️⚠️ 与 `qwenworkintl` 的 `slotsFor` **同型缺陷**：本家也是**自建选号**
+         * （直接调 `pickBuddyAccount`，从不经过 `credential-resolver`）
+         * ⇒ 只改 resolver 那边对这里**完全无效**（零报错、界面正常、行为不变）。
+         *
+         * ⚠️ 判据与那边同源：**用户显式设了起点时开关不生效**。
+         */
+        ...(pool.sameTierRoundRobin?.(OFFICEACE.id) === true
+          && rotationStartId === undefined
+          ? { sameTierRoundRobin: true }
+          : {}),
+        ...(() => {
+          if (pool.sameTierRoundRobin?.(OFFICEACE.id) !== true) return {}
+          if (rotationStartId !== undefined) return {}
+          if (sessionId === undefined || sessionId.length === 0) return {}
+          const cursor = pool.tierRoundRobinCursorOf?.(OFFICEACE.id, sessionId, ROUND_ROBIN_TIER_KEY)
+          return cursor === undefined ? {} : { roundRobinCursorId: cursor }
+        })(),
       },
     )
+    /**
+     * ★ **推进同档循环游标**（2026-12-06，officeace 自建选号这条腿）。
+     * ⚠️ 与 resolver / qwenworkintl 两处**同判据、同写法**。
+     */
+    if (
+      picked.kind === 'account'
+      && pool.sameTierRoundRobin?.(OFFICEACE.id) === true
+      && rotationStartId === undefined
+      && sessionId !== undefined
+      && sessionId.length > 0
+    ) {
+      pool.setTierRoundRobinCursor?.(OFFICEACE.id, sessionId, ROUND_ROBIN_TIER_KEY, picked.account.id)
+    }
     /**
      * ⚠️ 返回是**判别式联合**（`kind`），不是 `{ ok }`；`picked.account` 只有
      *    `{id, credentialRef}`，要回池里取完整条目（与 codearts 同款）。

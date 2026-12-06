@@ -319,6 +319,28 @@ export interface ResolverPool<TCredential = unknown> {
    */
   subagentRotationFor?(provider: string): SubagentRotationSetting | undefined
   /**
+   * ★★★ **该渠道是否开了「同档次内循环请求」**（2026-12-06，可选能力）。
+   *
+   * 读 `creditWindows[provider].sameTierRoundRobin`。
+   *
+   * ⚠️ **可选**：单测替身与旧嵌入方不实现 ⇒ `?.()` 得 `undefined`
+   * ⇒ 走既有语义（不循环），与加这个功能之前**逐字节相同**。
+   * ⚠️ 判据用 `=== true`（不是真值判断）：脏数据不得静默开启选号变更。
+   */
+  sameTierRoundRobin?(provider: string): boolean
+  /**
+   * ★ **读某会话在某档位的循环游标**（2026-12-06，可选能力）。
+   *
+   * ⚠️ `undefined` = 该档还没有游标（首次请求 ⇒ 从档首开始）。
+   */
+  tierRoundRobinCursorOf?(provider: string, sessionId: string | undefined, tierKey: string): string | undefined
+  /**
+   * ★ **推进某会话在某档位的循环游标**（2026-12-06，可选能力）。
+   *
+   * ⚠️ 纯内存写，**同步**（选号路径上不能 await）。
+   */
+  setTierRoundRobinCursor?(provider: string, sessionId: string | undefined, tierKey: string, accountId: string): void
+  /**
    * ★★★ **取某子代理的分配记录**（2026-11-23，可选能力）。
    *
    * ⚠️ 返回 `undefined` 有三种含义，调用方**一视同仁**地回落主代理：
@@ -470,6 +492,25 @@ export interface LoomySelectorLike {
  * 在那之前**不得**把这行文档读成「magicrew 没有免费模型」。
  */
 export const NO_FREE_MODEL = (): false => false
+
+/**
+ * ★ **「同档次内循环请求」的游标档位键**（2026-12-06）。
+ *
+ * ## 为什么是**固定值**而不是真实档位
+ *
+ * 游标只需回答「这个会话上次在**当前最高档**用了谁」——
+ * 而「当前最高档是哪一档」由 `rotateWithinTopTier` **每次现算**
+ * （它按八档元组分组后取第一个可用组）。
+ *
+ * ⇒ 若这里用真实档位当键，会出现：临期档用完降到期档时，键变了 ⇒
+ *   档档各有一份游标 ⇒ 但**永远只用得上「当前那个档」的那份** ⇒
+ *   平白多出永不消费的键，且行为与固定键**完全相同**。
+ *
+ * ⚠️ 语义等价性依赖「同一时刻只有一个档在用」（档次优先是硬约束）——
+ *    `rotateWithinTopTier` 保证这一点。若将来出现「多档并行消耗」，
+ *    这个键必须改成真实档位。
+ */
+export const ROUND_ROBIN_TIER_KEY = 'top'
 
 /**
  * **buddy 协议**的余额分档计划（buddy / workbuddy / lobsterai / trae 四家共用）。
@@ -1346,6 +1387,34 @@ export function createCredentialResolver<TCredential>(
             .filter(a => a.enabled)
             .map(a => a.id)
 
+      /**
+       * ★★★ **同档次内循环请求**（2026-12-06 用户要求）。
+       *
+       * ## 两条都读同一份配置
+       *
+       * - `sameTierRoundRobin`：用户在档次窗口里开的开关
+       *   （`creditWindows[provider].sameTierRoundRobin`）；
+       * - `roundRobinCursorId`：该会话在**当前最高档**上次用过的账号。
+       *
+       * ## ⚠️ 只在「没有显式起点」时才传
+       *
+       * 起点是用户的明确意图 ⇒ 与开关冲突时**起点优先**（`pickBuddyAccount`
+       * 内部也再判一次，两处同判据是刻意的纵深防御：本处不传可以省掉一次
+       * 游标读取，内层判据保证即使有人误传也不生效）。
+       *
+       * ## ⚠️ 游标是**同步读**（`AccountPool` 的方法，不 await）
+       *
+       * `tierRoundRobinCursorOf` 是纯内存 Map 读，选号路径上不能 await。
+       * ⚠️ 档位键用 `rotationStartTier` 那套不适用 —— 见
+       *    `rotateWithinTopTier` 的说明：游标只需「上次同档用过的账号」，
+       *    档位由那个函数**自己现算**分组，故这里用**固定档键**即可
+       *    （它只需要区分「不同会话」，档位分离在函数内部完成）。
+       */
+      const roundRobinEnabled = deps.pool.sameTierRoundRobin?.(providerId) === true
+        && rotationStartId === undefined
+      const roundRobinCursorId = roundRobinEnabled && sessionId !== undefined
+        ? deps.pool.tierRoundRobinCursorOf?.(providerId, sessionId, ROUND_ROBIN_TIER_KEY)
+        : undefined
       const picked = await pickBuddyAccount<TCredential>(plan.selector, candidates, {
         allowPermanent,
         resolveCredential: config.readCredential,
@@ -1356,9 +1425,30 @@ export function createCredentialResolver<TCredential>(
         ...(rotationStartId === undefined ? {} : { rotationStartId }),
         ...(rotationStartTier === undefined ? {} : { rotationStartTier }),
         ...(enabledAccountIds === undefined ? {} : { enabledAccountIds }),
+        ...(roundRobinEnabled ? { sameTierRoundRobin: true } : {}),
+        ...(roundRobinCursorId === undefined ? {} : { roundRobinCursorId }),
       })
       if (picked.kind === 'account') {
         if (plan.reportPickedAccount !== false) report(picked.account.id)
+        /**
+         * ★ **推进同档循环游标**（2026-12-06）。
+         *
+         * 选中哪个号就写哪个 ⇒ 下次同会话同档请求从它的**下一个**开始
+         * （`rotateWithinTopTier` 做的是「以游标为锚点向左旋转一位」）。
+         *
+         * ⚠️ **只在开关开启且没有显式起点时写**：否则「设了起点」的用户
+         *    会被游标悄悄推动，起点失效。
+         * ⚠️ 写失败不得影响选号结果（纯内存操作，正常不会失败；`?.` 兜底
+         *    旧嵌入方的 pool 替身）。
+         */
+        if (roundRobinEnabled && sessionId !== undefined) {
+          deps.pool.setTierRoundRobinCursor?.(
+            providerId,
+            sessionId,
+            ROUND_ROBIN_TIER_KEY,
+            picked.account.id,
+          )
+        }
         /**
          * ★ **钉住本次真正选中的账号**（2026-11-24 用户要求：拉起时定死）。
          *

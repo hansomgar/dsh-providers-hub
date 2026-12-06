@@ -9,6 +9,8 @@ import {
   supportsBalanceTier,
   supportsAccountTest,
   supportsPermanentLock,
+  /** ★ 同档次内循环请求（2026-12-06）：只对缓存共享的五家渲染开关。 */
+  supportsSameTierRoundRobin,
   usesExpiryWindow,
   supportsSubscriptionQuota,
   permanentLockCopy,
@@ -339,6 +341,13 @@ export function CreditWindowModal(props) {
    */
   const [draftLongTermFloor, setDraftLongTermFloor] = React.useState('')
   /**
+   * ★★★ **同档次内循环请求的草稿**（2026-12-06 用户要求）。
+   *
+   * 与锁定开关同款：**点保存才生效**（草稿态，关闭弹窗即丢弃）。
+   * ⚠️ 缺省 false = 现状（不循环），与加这个功能之前逐字节相同。
+   */
+  const [draftRoundRobin, setDraftRoundRobin] = React.useState(false)
+  /**
    * ★ 子代理设置草稿（2026-11-23）。
    *
    * ⚠️ `null` = 还没加载 / 无子代理设置 ⇒ 编辑区按默认值（follow）预填。
@@ -513,6 +522,11 @@ export function CreditWindowModal(props) {
          */
         setDraftLongTermFloor(res.longTermFloor ? String(res.longTermFloor) : '')
         /**
+         * ⚠️ **必须回填**：漏了它症状是「开了保存、再打开又变回关」
+         *（与 imminentFloor 的 D2 缺陷同型）。
+         */
+        setDraftRoundRobin(res.sameTierRoundRobin === true)
+        /**
          * ★ 子代理设置（2026-11-23）。
          *
          * ⚠️ 没配过 ⇒ 预填 `follow`（而不是留空）：UI 必须有「选中态」，
@@ -675,6 +689,8 @@ export function CreditWindowModal(props) {
     draftExpiringFloor,
     /** ★ 长期阈值（2026-11-29 八档）：同一理由，漏了它保存按钮不亮。 */
     draftLongTermFloor,
+    /** ★ 同档次内循环请求（2026-12-06）：同一理由，漏了它保存按钮不亮。 */
+    draftRoundRobin,
   })
 
   const onSave = async () => {
@@ -755,6 +771,19 @@ export function CreditWindowModal(props) {
         payload.longTermFloor = normFloorForCompare(parsedLongTermFloor)
       }
       /**
+       * ★★★ **同档次内循环请求**（2026-12-06 用户要求）。
+       *
+       * ⚠️ **只在改了的时候传**（与其它字段同款的「只传改动」纪律）：
+       * 无条件传会让「打开弹窗→直接保存」把默认值固化成渠道设置
+       *（本段上方 P2-1 那条真缺陷的形态）。
+       * ⚠️ 只有该渠道**支持**时才传：对不支持的渠道传了也没意义，
+       * 且会在 state.json 里留下一个永不消费的键。
+       */
+      if (supportsSameTierRoundRobin(provider)
+        && draftRoundRobin !== (saved?.sameTierRoundRobin === true)) {
+        payload.sameTierRoundRobin = draftRoundRobin
+      }
+      /**
        * ★ **子代理设置**（2026-11-23）。
        *
        * ⚠️ 只在校验通过时带上；校验失败**不阻断**窗口天数的保存 ——
@@ -787,6 +816,8 @@ export function CreditWindowModal(props) {
         && payload.subagent === undefined
         && payload.imminentFloor === undefined && payload.expiringFloor === undefined
         && payload.longTermFloor === undefined
+        /** ★ 循环开关（2026-12-06）：漏了它 ⇒「只改开关」被判成无改动 ⇒ 保存按钮不亮。 */
+        && payload.sameTierRoundRobin === undefined
         && !lockChanged) {
         // 没有任何真正的改动 ⇒ 不发请求（发出去会命中「两个都不传 ⇒ 删键」）。
         onClose()
@@ -801,6 +832,7 @@ export function CreditWindowModal(props) {
         || payload.subagent !== undefined
         || payload.imminentFloor !== undefined || payload.expiringFloor !== undefined
         || payload.longTermFloor !== undefined
+        || payload.sameTierRoundRobin !== undefined
       let res
       if (hasWindowFields) {
         // ⚠️ `rpcCall` 成功即返回 value、失败即抛错（见 load effect 的注释）。
@@ -1197,6 +1229,58 @@ export function CreditWindowModal(props) {
                 : 'dim-jh-modalHint',
             }, lockNotice.text),
 
+          /*
+           * ★★★ **同档次内循环请求**（2026-12-06 用户要求）。
+           *
+           * ## 位置（用户 2026-12-06 指定）
+           *
+           * 「放在上图的红色位置处」= **「改动后预览」之后、「子代理设置」之前**。
+           * 理由：它和窗口/阈值是同一件事的旋钮（都在决定「哪些额度、按什么顺序
+           * 参与排队」），放在预览后面能立刻看到「开了之后会怎么排」。
+           *
+           * ## ⚠️ 只对「推理缓存账号间共享」的五家渲染
+           *
+           * 判据 `supportsSameTierRoundRobin(provider)` ——
+           * `qodercn` / `raccoon` / `astudio` / `officeace` / `qwenworkintl`。
+           * 对缓存不共享的渠道**不渲染**：同一档内每次换号会让缓存命中率归零，
+           * 成本可能上升，不该给这个开关。
+           *
+           * ## 提示语**只在开启时显示**（用户明确要求）
+           *
+           * > 「关闭后，就是现状。」
+           */
+          supportsSameTierRoundRobin(provider)
+            ? React.createElement('div', { className: 'dim-jh-windowField dim-jh-windowField--switch' },
+              React.createElement('label', {
+                className: 'dim-jh-switchRow',
+                'data-on': draftRoundRobin ? 'true' : 'false',
+              },
+                React.createElement('input', {
+                  type: 'checkbox',
+                  className: 'dim-jh-switchInput',
+                  checked: draftRoundRobin,
+                  disabled: busy,
+                  onChange: (event) => setDraftRoundRobin(event.target.checked === true),
+                }),
+                /**
+                 * ⚠️ **不要在这里塞「✓」文字**：对勾由 CSS 的
+                 * `.dim-jh-switchBox::after`（border 拼 L 形再转 45°）绘制。
+                 * 塞文字会出现两个勾，且小字在蓝底上发虚
+                 *（2026-12-06 用户报障「勾选不显眼」的成因之一）。
+                 */
+                React.createElement('span', { className: 'dim-jh-switchBox', 'aria-hidden': 'true' }),
+                React.createElement('span', { className: 'dim-jh-switchText' },
+                  React.createElement('span', { className: 'dim-jh-switchLabel' }, '同档次内循环请求'),
+                  React.createElement('span', { className: 'dim-jh-switchHint' },
+                    '轮换起点为「默认」时，同一档次内每次请求都按手动顺序切换账号；'
+                    + '该档次用完自动降到下一档。')),
+              ),
+              draftRoundRobin
+                ? React.createElement('div', { className: 'dim-jh-switchNote' },
+                  'ⓘ 本供应商推理缓存账号间共享，已开启循环请求。')
+                : null,
+            )
+            : null,
           // ---- 实时预览 ----
           React.createElement('div', { className: 'dim-jh-windowPreview' },
             React.createElement('div', { className: 'dim-jh-windowPreviewTitle' }, '改动后预览（本渠道当前余额，按新窗口重新分档）'),

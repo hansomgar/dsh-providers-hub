@@ -49,6 +49,7 @@ import {
   rankBuddyAccountsByManualOrder,
   resolveImminentWindowMs,
   rotateFromPreferred,
+  rotateWithinTopTier,
   splitBuddyCreditsByExpiry,
   type BuddyAccountBalance,
   type BuddyBalanceTier,
@@ -936,7 +937,33 @@ export class BuddyBalanceSelector<
      * ⚠️ `rotationStartId` 为 `undefined` 时 `rotateFromPreferred` 原样返回
      *    ⇒ 与改动前**逐字节相同**（本功能的唯一回归面）。
      */
-    const ranked = rotateFromPreferred(rankedByStrategy, opts)
+    const rankedBase = rotateFromPreferred(rankedByStrategy, opts)
+    /**
+     * ★★★★ **同档次内循环请求**（2026-12-06 用户要求）。
+     *
+     * ## 生效条件（三条同时满足）
+     *
+     * 1. 该渠道**能**开（`supportsSameTierRoundRobin`，由调用方在 `opts` 里传
+     *    `sameTierRoundRobin: true` 表达「用户已开启」）；
+     * 2. **用户没有显式设轮换起点**（`opts.rotationStartId === undefined`）——
+     *    起点是明确意图，不能被游标推动（否则重现 2026-12-06 修过的
+     *    「`activeAccountOf` 压住起点」同型缺陷）；
+     * 3. **有游标**（首次请求没有 ⇒ 从档首开始，原样返回）。
+     *
+     * ## 为什么放在 `rotateFromPreferred` **之后**
+     *
+     * 那一步已经在「用户设了起点」时重排过；本步只在**没有起点**时做组内旋转。
+     * 顺序反过来会让起点被游标打乱。
+     *
+     * ⚠️ `cursorOf` 由调用方注入（**读游标绝不能在选号路径里同步阻塞**：
+     *    `AccountPool` 是同步方法，故直接调用而非 await）。
+     */
+    const roundRobinOn = opts.sameTierRoundRobin === true
+      && (opts.rotationStartId === undefined || opts.rotationStartId.length === 0)
+    const cursorId = roundRobinOn ? opts.roundRobinCursorId : undefined
+    const ranked = roundRobinOn && cursorId !== undefined && cursorId.length > 0
+      ? rotateWithinTopTier(rankedBase, opts, cursorId)
+      : rankedBase
     const first = ranked[0]
     if (first === undefined) {
       return { ok: false, reason: noAccountReason(balances) }

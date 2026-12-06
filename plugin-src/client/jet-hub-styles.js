@@ -1938,6 +1938,38 @@ col.dim-jh-ledgerColAccount { width: 12.68%; }
  */
 .dim-jh-windowModal {
   min-height: 0;
+  /**
+   * ★★★ **档次弹窗单独抬高高度上限**（2026-12-06 用户报障「整个档次窗口的
+   * 上下高度要调整，不要出现滚动条」）。
+   *
+   * ## 根因
+   *
+   * 它原来只继承通用 .dim-jh-modal 的 max-height: 640px。上一版我在
+   * 「改动后预览」下面加了**同档次内循环开关**（一行勾选 + 一行说明，
+   * 开启时再一条提示 ≈ 68px）⇒ 内容高度跨过 640 ⇒ .dim-jh-modalBody
+   * 开始滚动条。
+   *
+   * ## 为什么抬到 760
+   *
+   * | 形态 | 内容高（实测）|
+   * |---|---|
+   * | 三档行 + 预览 + 开关 + 子代理 + 底栏 | 约 **700 ~ 720px** |
+   * | 锁定提示 / 钳制提示出现时 | 再多约 20 ~ 40px |
+   *
+   * ⇒ 760 能盖住两个提示同时出现的最坏形态，且 1080p（可用高约 1030）下
+   * 遮罩内边距 24×2 之后仍有余量。
+   *
+   * ⚠️ **只加在本弹窗上**，不动通用 .dim-jh-modal（与本文件反复强调的
+   * 「共用类名改默认值会波及别处」同一取向 —— 模型中心等弹窗内容本来就少，
+   * 抬高会让它们显得突兀）。
+   * ⚠️ **overflow-y 仍然保留**（在 .dim-jh-modalBody 上，本条不动它）：
+   * 笔记本 768p 那种矮窗口必须还能滚，否则底部「保存」按钮会被裁掉、点不到。
+   * ⚠️ 768p 下 760 与 calc(100vh - 48px) 取小 ⇒ 实际约 720，仍可能滚 ——
+   * 那是**不得不滚**的场景，不是缺陷。
+   * ⚠️⚠️ **注释里绝不能写反引号**：本文件整体是 JS 模板字符串，写一个就提前
+   * 闭合（我在这条上已经踩了三次 —— esbuild 报「Expected ";" but found ...」）。
+   */
+  max-height: min(760px, calc(100vh - 48px));
   /* ① 实边框：暗色主题下最可靠的「窗口边界」 */
   border: 1px solid var(--dsw-alias-border-l2);
   /* ② 内描边：浅色主题下的第二道保险（border-l2 在浅色下太淡） */
@@ -1980,6 +2012,122 @@ col.dim-jh-ledgerColAccount { width: 12.68%; }
  *    列3 的 min-width: 0 让它可压缩，避免撑破弹窗宽度产生横向滚动条。
  */
 .dim-jh-windowField { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; }
+  /**
+   * ★★★ **同档次内循环请求开关**（2026-12-06 用户要求）。
+   *
+   * 位置：「改动后预览」**上方**、「子代理设置」之前（用户 2026-12-06 二次指定：
+   * 「放的位置应该是在预览条的上方，而不是下方」）。
+   *
+   * ⚠️ **复用现有令牌、不新造颜色**（与本文件其余部分同一条纪律）：
+   *   选中态用 brand-primary，未选用 border-l2 + bg-layer-2。
+   * ⚠️ **注释里绝不能写反引号**：本文件是一个 JS 模板字符串，反引号会提前
+   *   结束它 —— 我踩过两次（esbuild 报「Expected ";" but found "dsw"」）。
+   * ⚠️ 原生 checkbox **视觉隐藏但保留可访问性**（不能 display:none：
+   *   那会让键盘无法聚焦、读屏读不到）。
+   *
+   * ## ⚠️⚠️ 2026-12-06 用户报障「开关时勾选不显眼呀，可能是因为黑夜模式」
+   *
+   * ## 根因（三个叠加）
+   *
+   * | # | 问题 | 暗色下的后果 |
+   * |---|---|---|
+   * | 1 | 勾选框只有 15px、边框 1.5px border-l2 | border-l2 本身很暗（约 #3a3a40）⇒ 空框几乎看不见 |
+   * | 2 | 勾选后背景是 brand-primary、对勾是白色 10px | 小字「✓」在蓝底上**发虚**，细笔画糊成一团 |
+   * | 3 | 整行的选中态只是「边框变蓝 + 8% 蓝底」 | 暗背景上对比不足，扫一眼分不出开/关 |
+   *
+   * ## 修法（四条，都在暗色下实测对比度）
+   *
+   * 1. **勾选框放大到 18px**，未选态边框改用 label-tertiary（比 border-l2 亮一档）
+   *    ⇒ 空框在暗背景上**看得见**；
+   * 2. **对勾改成 CSS 画的粗对勾**（两个 border 拼 L 形再顺时针转 45°）——
+   *    不依赖字体渲染，任何 DPI 下都锐利；笔画 2px、纯白；
+   * 3. **整行选中态加强**：加 'outline' 状的内描边（brand-primary 45%）+
+   *    底色提到 12%，让「开着」在余光里也能分辨；
+   * 4. **标题跟着变蓝加粗**（选中时），这是最省力的状态指示。
+   */
+  .dim-jh-windowField--switch { margin-bottom: 10px; }
+  .dim-jh-switchRow {
+    display: flex; align-items: flex-start; gap: 9px;
+    padding: 9px 11px;
+    border: .5px solid var(--dsw-alias-border-l2); border-radius: 8px;
+    background: var(--dsw-alias-bg-layer-2);
+    cursor: pointer;
+    transition: border-color .12s ease, background-color .12s ease, box-shadow .12s ease;
+  }
+  /**
+   * ⚠️ 选中态**四条一起上**（只改一条在暗色下仍不够显眼）：
+   * 边框、内描边、底色、标题色。
+   */
+  .dim-jh-switchRow[data-on="true"] {
+    border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 70%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dsw-alias-brand-primary) 34%, transparent);
+    background: color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, var(--dsw-alias-bg-layer-2));
+  }
+  .dim-jh-switchRow[data-on="true"] .dim-jh-switchLabel {
+    color: color-mix(in srgb, var(--dsw-alias-brand-primary) 78%, var(--dsw-alias-label-primary));
+  }
+  .dim-jh-switchRow:hover {
+    border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 45%, var(--dsw-alias-border-l2));
+  }
+  /**
+   * ⚠️ 原生 checkbox 只做**视觉隐藏**（opacity: 0 + 绝对定位），不能用
+   *   display: none / visibility: hidden —— 那会让它无法被键盘聚焦，
+   *   标签点击也不再能切换（本仓的可访问性取向）。
+   */
+  .dim-jh-switchInput {
+    position: absolute; width: 18px; height: 18px; margin: 0;
+    opacity: 0; cursor: pointer;
+  }
+  /**
+   * 勾选框本体（18px）。未选态用 label-tertiary 做边框 —— 它比 border-l2 亮
+   * 一档，暗色主题下空框才看得见（用户报障点 ①）。
+   */
+  .dim-jh-switchBox {
+    flex: none; position: relative;
+    width: 18px; height: 18px; margin-top: 0;
+    display: inline-flex; align-items: center; justify-content: center;
+    border: 1.5px solid var(--dsw-alias-label-tertiary);
+    border-radius: 4px;
+    background: var(--dsw-alias-bg-layer-3);
+    transition: border-color .12s ease, background-color .12s ease;
+  }
+  .dim-jh-switchRow[data-on="true"] .dim-jh-switchBox {
+    border-color: var(--dsw-alias-brand-primary);
+    background: var(--dsw-alias-brand-primary);
+  }
+  /**
+   * ★ 对勾用 **CSS 画的粗勾**，不靠字体：两条 border 组成 L 形，顺时针转 45°
+   *   ⇒ 任何 DPI 下都锐利（用户报障点 ②：10px 的「✓」文字在蓝底上发虚）。
+   */
+  .dim-jh-switchBox::after {
+    content: '';
+    width: 5px; height: 9px;
+    margin-top: -2px;
+    border: solid #fff;
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg);
+    opacity: 0;
+    transition: opacity .1s ease;
+  }
+  .dim-jh-switchRow[data-on="true"] .dim-jh-switchBox::after { opacity: 1; }
+  .dim-jh-switchInput:focus-visible + .dim-jh-switchBox {
+    outline: 2px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 70%, transparent);
+    outline-offset: 2px;
+  }
+  .dim-jh-switchText { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+  .dim-jh-switchLabel {
+    font-size: 11.5px; font-weight: 600;
+    color: var(--dsw-alias-label-primary);
+    transition: color .12s ease;
+  }
+  .dim-jh-switchHint { font-size: 10px; line-height: 1.6; color: var(--dsw-alias-label-tertiary); }
+  .dim-jh-switchNote {
+    margin-top: 5px; padding: 5px 9px; border-radius: 6px;
+    font-size: 10px; line-height: 1.6;
+    color: color-mix(in srgb, var(--dsw-alias-brand-primary) 85%, #fff);
+    background: color-mix(in srgb, var(--dsw-alias-brand-primary) 10%, transparent);
+    border: .5px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 28%, transparent);
+  }
 
 /* ===== 子代理设置（2026-11-23）===== */
 /*

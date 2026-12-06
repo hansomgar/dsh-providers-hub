@@ -144,6 +144,17 @@ export interface ProviderDescriptor {
    * 而 loomy 是**服务端直接给两个命名池**、没有窗口概念，故不在内。
    */
   readonly usesExpiryWindow?: boolean
+  /**
+   * ★★★ **该渠道能否开「同档次内循环请求」**（2026-12-06 用户要求）。
+   *
+   * `true` = 面板渲染那个开关。判据真相源是
+   * {@link SAME_TIER_ROUND_ROBIN_PROVIDERS}（本字段必须与它一致，
+   * `provider-registry` 自己的对账用例会扫）。
+   *
+   * ⚠️ 客户端的 `supportsSameTierRoundRobin` **读本字段、不另写 Set**
+   *（与 `usesExpiryWindow` 同一条纪律，见 `credits-capabilities.js:251`）。
+   */
+  readonly sameTierRoundRobin?: boolean
 
   /**
    * 每日自动签到是否**排除**该渠道。
@@ -368,6 +379,8 @@ export const PROVIDER_REGISTRY: readonly ProviderDescriptor[] = Object.freeze([
   },
   {
     id: 'qodercn',
+    // ★ 推理缓存账号间共享（用户 2026-12-06 实测确认）⇒ 可开「同档次内循环请求」。
+    sameTierRoundRobin: true,
     label: 'Qoder (中国版)',
     displayName: 'Qoder (中国版)',
     logoClass: 'qodercn',
@@ -432,6 +445,8 @@ export const PROVIDER_REGISTRY: readonly ProviderDescriptor[] = Object.freeze([
   },
   {
     id: 'raccoon',
+    // ★ 推理缓存账号间共享（用户 2026-12-06 实测确认）⇒ 可开「同档次内循环请求」。
+    sameTierRoundRobin: true,
     label: 'Raccoon (商汤)',
     displayName: 'Raccoon (商汤)',
     logoClass: 'raccoon',
@@ -621,6 +636,8 @@ export const PROVIDER_REGISTRY: readonly ProviderDescriptor[] = Object.freeze([
   },
   {
     id: 'officeace',
+    // ★ 推理缓存账号间共享（用户 2026-12-06 实测确认）⇒ 可开「同档次内循环请求」。
+    sameTierRoundRobin: true,
     label: 'OfficeAce',
     displayName: 'OfficeAce',
     logoClass: 'officeace',
@@ -708,6 +725,8 @@ export const PROVIDER_REGISTRY: readonly ProviderDescriptor[] = Object.freeze([
   },
   {
     id: 'astudio',
+    // ★ 推理缓存账号间共享（用户 2026-12-06 实测确认）⇒ 可开「同档次内循环请求」。
+    sameTierRoundRobin: true,
     label: 'AStudio (讯飞)',
     displayName: 'AStudio',
     logoClass: 'astudio',
@@ -984,6 +1003,8 @@ export const PROVIDER_REGISTRY: readonly ProviderDescriptor[] = Object.freeze([
   },
   {
     id: 'qwenworkintl',
+    // ★ 推理缓存账号间共享（用户 2026-12-06 实测确认）⇒ 可开「同档次内循环请求」。
+    sameTierRoundRobin: true,
     label: 'QwenWork (国际版)',
     displayName: 'QwenWork (国际版)',
     logoClass: 'qwenworkintl',
@@ -1682,6 +1703,48 @@ export function creditCapabilitiesOf(): Record<string, CreditsCapability> {
     })
   }
   return out
+}
+
+/**
+ * ★★★ **推理缓存「账号间共享」的渠道**（2026-12-06 用户实测确认）。
+ *
+ * ## 为什么要这张表
+ *
+ * 这些渠道的上游 prompt cache 按「**前缀内容 + 模型 + 租户**」匹配，
+ * **与账号无关** ⇒ 换号后缓存命中率**不下降**（实测数据）：
+ *
+ * | 渠道 | A 首次 | **B 换账号（同前缀）** | 结论 |
+ * |---|---|---|---|
+ * | `officeace` | 97.3% | **97.3%** | 共享 |
+ * | `raccoon` | 97.3% | **97.3%** | 共享 |
+ * | `astudio` | 99.3% | **99.3%** | 共享 |
+ * | `qodercn` | —— | —— | 用户实测确认共享 |
+ * | `qwenworkintl` | —— | —— | 用户实测确认共享 |
+ *
+ * 对照反例：`buddy` 换号后命中率**立即归零**（A1=0 → B1=0，A2 回到 93.1%）。
+ *
+ * ## 它决定什么
+ *
+ * 判据 {@link supportsSameTierRoundRobin} ⇒ 面板是否渲染
+ * 「同档次内循环请求」开关（{@link CreditWindowSetting.sameTierRoundRobin}）。
+ *
+ * ⚠️ **只在这五家渲染**：对缓存不共享的渠道，同一档次内每次换号会让缓存命中率
+ * 归零 ⇒ 成本可能上升，故不给那个开关（默认行为 = 现状）。
+ *
+ * ⚠️ **本表是「能力」不是「配置」**：用户开不开由 `sameTierRoundRobin` 决定，
+ * 本表只说「这家**可以**开」。
+ */
+export const SAME_TIER_ROUND_ROBIN_PROVIDERS: readonly string[] = Object.freeze([
+  'qodercn',
+  'raccoon',
+  'astudio',
+  'officeace',
+  'qwenworkintl',
+])
+
+/** 判据 {@link SAME_TIER_ROUND_ROBIN_PROVIDERS}（唯一真源，UI 与端点共用）。 */
+export function supportsSameTierRoundRobin(provider: string): boolean {
+  return SAME_TIER_ROUND_ROBIN_PROVIDERS.includes(provider)
 }
 
 /**

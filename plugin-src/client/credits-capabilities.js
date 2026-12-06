@@ -256,6 +256,26 @@ export function usesExpiryWindow(provider) {
 }
 
 /**
+ * ★★★ **该渠道能否开「同档次内循环请求」**（2026-12-06 用户要求）。
+ *
+ * ## 判据来源：**必须是 registry 的 `sameTierRoundRobin` 字段**
+ *
+ * ⚠️⚠️ 与 `usesExpiryWindow` 同一条纪律（本文件上方 :251 的明文）：
+ * **不能在这里另写一份 Set** —— 那是「一文件两套同义判据」，加渠道时必然漏一处。
+ *
+ * ## 哪些渠道为 true
+ *
+ * 只有**推理缓存账号间共享**的五家：`qodercn` / `raccoon` / `astudio` /
+ * `officeace` / `qwenworkintl`（用户 2026-12-06 实测确认）。
+ *
+ * 对缓存**不共享**的渠道（如 `buddy`：换号后命中率立即归零）**不渲染**这个开关 ——
+ * 同一档内每次换号会让缓存全失效，成本可能上升。
+ */
+export function supportsSameTierRoundRobin(provider) {
+  return descriptorOf(provider)?.sameTierRoundRobin === true;
+}
+
+/**
  * 该 provider 的余额是否**真的由多个资源包构成且有到期信息**（决定账号名 hover 要不要列包）。
  *
  * ⚠️ 只有 `buddy` / `workbuddy` / `lobsterai` 具备。这不是"避免冗余"，而是**防止显示错误信息**：

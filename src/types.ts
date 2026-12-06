@@ -2547,6 +2547,14 @@ export interface RpcCreditWindowResponse {
    * 清除判据依赖回填值，与 `imminentFloor` 的 D2 缺陷同型）。
    */
   longTermFloor?: number
+  /**
+   * ★★★ **同档次内循环请求**（2026-12-06）。
+   *
+   * 回传用户的原始设置；缺省省略键（保持响应形状与改动前一致）。
+   * ⚠️ **必须回传**：弹窗的开关回填依赖它，漏回传会让用户看到「开了又变回关」
+   * （与 `imminentFloor` 的 D2 缺陷同型）。
+   */
+  sameTierRoundRobin?: boolean
 }
 
 /**
@@ -2645,6 +2653,16 @@ export interface RpcCreditWindowSetRequest {
    *   后者是「这次没提它」。把 `0` 当成「不传」会让用户**永远退不回**八档前的锁定语义。
    */
   longTermFloor?: number
+  /**
+   * ★★★ **同档次内循环请求**（2026-12-06 用户要求）。
+   *
+   * `true` = 开启；`false` = 显式关闭；**不传 / `null` = 这次没提它（保持原值）**。
+   *
+   * ⚠️ 只有**推理缓存账号间共享**的五家渠道（`qodercn` / `raccoon` / `astudio` /
+   * `officeace` / `qwenworkintl`）会在面板上渲染该开关 ——
+   * 判据常量见 `SAME_TIER_ROUND_ROBIN_PROVIDERS`。
+   */
+  sameTierRoundRobin?: boolean | null
   /**
    * ★ 子代理专属设置（2026-11-23）。
    *

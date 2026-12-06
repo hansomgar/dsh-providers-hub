@@ -177,6 +177,34 @@ export interface CreditWindowSetting {
    * ⚠️ 缺省 0 保证**零回归** —— 老用户的 `permanentLock: true` 行为逐字节不变。
    */
   longTermFloor?: number
+  /**
+   * ★★★ **同档次内循环请求**（2026-12-06 用户要求）。
+   *
+   * ## 它解决什么
+   *
+   * 用户实测「本供应商推理缓存账号间共享」的渠道（`qodercn` / `raccoon` /
+   * `astudio` / `officeace` / `qwenworkintl` 五家）—— 换账号**不影响缓存命中**，
+   * 所以可以放心地每次请求换一个号来分摊额度。
+   *
+   * 而**默认行为**是「按手动顺序取第一个，用完再下一个」⇒ 一个号被反复烧到见底，
+   * 其余号闲置。
+   *
+   * ## 语义（严格）
+   *
+   * | 值 | 行为 |
+   * |---|---|
+   * | `true` | 轮换起点 = 默认时，**同一档次内**每次请求按 sessionId 游标换下一个号；该档次用完自动降到下一档 |
+   * | `false` / `undefined` | **现状**：按手动顺序取第一个（零回归）|
+   *
+   * ## ⚠️⚠️ 三条硬约束（不可违反）
+   *
+   * 1. **档次优先不变**：临期一档永远先于临期二档 —— 否则积分白白过期；
+   * 2. **用户显式设了轮换起点时，本开关不生效** —— 起点是明确意图，不能被覆盖；
+   * 3. **游标按 `sessionId` 分开**（与 `activeAccountOf` 同款：内存、不落盘）。
+   *
+   * ⚠️ 缺省 `undefined` ⇒ 与加这个功能之前**逐字节相同**（零回归）。
+   */
+  sameTierRoundRobin?: boolean
   /** 子代理专属设置。`undefined` = 全部跟随主代理（与加这个功能之前**逐字节相同**）。 */
   subagent?: SubagentRotationSetting
 }
@@ -1162,6 +1190,14 @@ export function sanitizeCreditWindows(raw: unknown): CreditWindowMap {
     const expiringFloor = readDays(source.expiringFloor)
     /** ★ 长期阈值（2026-11-29 八档）：同一个 `readDays` 归一化。 */
     const longTermFloor = readDays(source.longTermFloor)
+    /**
+     * ★★★ **同档次内循环请求**（2026-12-06）：只接受**严格布尔** `true`。
+     *
+     * ⚠️ 判据必须是 `=== true` 而不是真值判断：脏数据（`1` / `'true'` / `{}`）
+     * 落到真值判断会被当成「开启」⇒ **静默改变选号语义**，而这正是
+     * `sanitizeSubagentRotation`「宁丢弃，不猜」那条纪律要防的形态。
+     */
+    const sameTierRoundRobin = source.sameTierRoundRobin === true
     const subagent = sanitizeSubagentRotation(source.subagent)
     /**
      * ⚠️ 全都没读到 ⇒ 整条丢弃（空对象会留下永不消费的噪音键）。
@@ -1177,6 +1213,8 @@ export function sanitizeCreditWindows(raw: unknown): CreditWindowMap {
       windowDays === undefined && imminentDays === undefined
       && imminentFloor === undefined && expiringFloor === undefined
       && longTermFloor === undefined
+      /** ⚠️ 「只开了循环开关」是**合法用法**（用默认窗口 + 循环）⇒ 必须参与判据。 */
+      && sameTierRoundRobin !== true
       && subagent === undefined
     ) continue
     result[provider] = {
@@ -1185,6 +1223,7 @@ export function sanitizeCreditWindows(raw: unknown): CreditWindowMap {
       ...(imminentFloor === undefined ? {} : { imminentFloor }),
       ...(expiringFloor === undefined ? {} : { expiringFloor }),
       ...(longTermFloor === undefined ? {} : { longTermFloor }),
+      ...(sameTierRoundRobin ? { sameTierRoundRobin: true } : {}),
       ...(subagent === undefined ? {} : { subagent }),
     }
   }

@@ -575,6 +575,17 @@ export function isWindowDirty(input) {
   if (normFloor(saved.expiringFloor) !== normFloor(src.draftExpiringFloor)) return true
   /** ★ 长期阈值（2026-11-29 八档）：同一条归一化规则。 */
   if (normFloor(saved.longTermFloor) !== normFloor(src.draftLongTermFloor)) return true
+  /**
+   * ★★★ **同档次内循环请求**（2026-12-06 用户要求）。
+   *
+   * ⚠️ 漏了它的症状与上面三个阈值**逐字同型**：用户只拨开关 ⇒ 面板判
+   * 「没改动」⇒ **保存按钮不亮** ⇒ 开关静默改不掉，且零报错。
+   *
+   * ⚠️ 归一化：`undefined`（老数据）与 `false` 对用户是**同一件事**（都是关）
+   * ⇒ 先归一成布尔再比，否则「打开弹窗就显示可保存」（假脏）。
+   */
+  const normRoundRobin = (v) => v === true
+  if (normRoundRobin(saved.sameTierRoundRobin) !== normRoundRobin(src.draftRoundRobin)) return true
   const subDraft = src.subDraft
   if (subDraft === null || typeof subDraft !== 'object') return false
   const savedSub = saved.subagent

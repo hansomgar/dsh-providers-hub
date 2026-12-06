@@ -2322,6 +2322,21 @@ function UsageBadgeActive(props) {
          * 2. 判断是否要提示「重选一次起点以启用新规则」。
          */
         tierAtSelection: typeof value?.tierAtSelection === 'string' ? value.tierAtSelection : null,
+        /**
+         * ★★★ **同档次内循环请求的开关状态**（2026-12-06 用户报障「开启后没生效」）。
+         *
+         * ## ⚠️⚠️ 这就是那个 bug
+         *
+         * 这里是一个**白名单式**的对象字面量：只有被列出的字段才会进 `rotationState`。
+         * 我第一版只在服务端 `account.getRotation` 里回传了 `sameTierRoundRobin`，
+         * **却忘了在这里接** ⇒ 客户端拿到的 `rotationState.sameTierRoundRobin`
+         * 恒 `undefined` ⇒ 下拉框永远显示现状文案（用户截图看到的「默认. 不指定，
+         * 保持默认」）。
+         *
+         * ⇒ **服务端回传了不等于客户端收到了**：凡新增字段，这两处必须成对改。
+         *   症状是「零报错、界面完全没变化」——最难查的那一类。
+         */
+        sameTierRoundRobin: value?.sameTierRoundRobin === true,
         accounts: Array.isArray(value?.accounts) ? value.accounts : [],
       });
       setRotationError('');
@@ -2697,8 +2712,37 @@ function UsageBadgeActive(props) {
     const selected = rotationState.selectedPosition === null || rotationState.selectedPosition === undefined
       ? ''
       : String(rotationState.selectedPosition);
+    /**
+     * ★★★ **「默认」选项的文案随「同档次内循环请求」开关变化**（2026-12-06 用户要求）。
+     *
+     * 用户原话：
+     * > 「积分窗口列表轮换起点的第一个下拉框，改成：默认.不指定，保持默认（按档次循环），
+     * >  然后这个选项的 tooltip 显示为：本供应商推理缓存账号间共享，已开启循环请求。」
+     *
+     * ## 两态
+     *
+     * | 开关 | 文案 | tooltip |
+     * |---|---|---|
+     * | **开** | `默认. 不指定，保持默认（按档次循环）` | 「本供应商推理缓存账号间共享，已开启循环请求。」|
+     * | **关** | `默认. 不指定，保持默认`（**现状原文案**）| 无（保持现状）|
+     *
+     * ⚠️ **只在开启时才加「（按档次循环）」与 tooltip**：关闭时行为确实不循环，
+     *    文案不能承诺一个不存在的行为（用户明确说过「关闭后，就是现状」）。
+     * ⚠️ 判据读 `rotationState.sameTierRoundRobin`（由 `account.getRotation` 回传）。
+     */
+    const roundRobinOn = rotationState.sameTierRoundRobin === true;
     const options = [
-      React.createElement('option', { key: '__default__', value: '' }, '默认. 不指定，保持默认'),
+      React.createElement(
+        'option',
+        roundRobinOn
+          ? {
+            key: '__default__',
+            value: '',
+            title: '本供应商推理缓存账号间共享，已开启循环请求。',
+          }
+          : { key: '__default__', value: '' },
+        roundRobinOn ? '默认. 不指定，保持默认（按档次循环）' : '默认. 不指定，保持默认',
+      ),
       ...accounts.map((account) => {
         const reason = reasonOf(account);
         /**

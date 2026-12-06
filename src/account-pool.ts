@@ -540,6 +540,26 @@ export class AccountPool {
    */
   private activeAccountCache: Record<string, Record<string, string>> = {}
   /**
+   * ★★★ **同档次内循环请求的游标**（2026-12-06，**纯内存、不落盘**）。
+   *
+   * ## 形态
+   *
+   * `provider → sessionId → (档位键 → 上次用过的账号 id)`
+   *
+   * - **按 `sessionId` 分开**（用户明确要求，与 {@link activeAccountOf} 同款）：
+   *   两个并发会话各自轮转，互不干扰；
+   * - **按档位键分开**：临期档的游标与永久档的游标不能混 —— 否则从临期降到永久时
+   *   会从永久档的中间开始，跳过一个号。
+   *
+   * ## ⚠️ 为什么不落盘
+   *
+   * 1. 与 `activeAccountOf` 同一条理由：它是**每请求变化**的运行时状态，
+   *    落盘等于每发一次请求写一次磁盘；
+   * 2. 重启后从档首重新开始是**合理**的（不是缺陷）：缓存还在（上游那份与账号无关），
+   *    从哪个号开始烧没有正确性问题。
+   */
+  private tierRoundRobinCache: Record<string, Record<string, Record<string, string>>> = {}
+  /**
    * ★★★ **无档位 provider 的子代理起点位次**（2026-11-25，**纯内存**）。
    *
    * ## 为什么不能复用 `preferredRotationCache`
@@ -1490,6 +1510,18 @@ export class AccountPool {
     const expiringFloor = setting?.expiringFloor
     /** ★ 长期阈值（2026-11-29 八档）：同样 `0` 是合法值（关掉）。 */
     const longTermFloor = setting?.longTermFloor
+    /**
+     * ★★★ **同档次内循环请求**（2026-12-06）：三态语义。
+     *
+     * | 传入 | 结果 |
+     * |---|---|
+     * | `true` | 开启 |
+     * | `false` | **显式关闭**（写不落键 = 回到默认，见下面的 `keep`）|
+     * | `undefined` | 不传 ⇒ 保持原值（合并语义，与其它字段同款）|
+     *
+     * ⚠️ 判据用 `typeof === 'boolean'`：脏数据（`1` / `'true'`）不得被当成开启。
+     */
+    const sameTierRoundRobin = setting?.sameTierRoundRobin
     const isNonNeg = (v: unknown): v is number =>
       typeof v === 'number' && Number.isFinite(v) && v >= 0
     const validWindow = isNonNeg(windowDays)
@@ -1497,6 +1529,7 @@ export class AccountPool {
     const validImminentFloor = isNonNeg(imminentFloor)
     const validExpiringFloor = isNonNeg(expiringFloor)
     const validLongTermFloor = isNonNeg(longTermFloor)
+    const validRoundRobin = typeof sameTierRoundRobin === 'boolean'
     /**
      * ⚠️ **本次载荷是否提到任何一个字段**。
      *
@@ -1572,6 +1605,23 @@ export class AccountPool {
         ...keep('expiringFloor', validExpiringFloor, expiringFloor),
         ...keep('longTermFloor', validLongTermFloor, longTermFloor),
         /**
+         * ★ **同档次内循环请求**（2026-12-06）。
+         *
+         * ⚠️⚠️ **不能直接复用上面的 `keep`**：它用 `isNonNeg` 判「原值是否合法」，
+         * 而本字段是**布尔** ⇒ 用户把它从 `true` 改成 `false` 时，`keep` 会判
+         * 「原值不合法」从而**继承原值 `true`** ⇒ **开关永远关不掉**。
+         * 这是 `keep` 那个 `isNonNeg` 泛型在布尔字段上的失效形态，必须单独写。
+         *
+         * 语义：传了布尔就用它；没传（`undefined`）才继承原值。
+         * ⚠️ `false` **也要写进内存**（以便与「没传」区分）；落盘时
+         * `sanitizeCreditWindows` 只保留 `true` ⇒ `false` 等于删键（回到默认）。
+         */
+        ...validRoundRobin
+          ? { sameTierRoundRobin }
+          : (typeof existing?.sameTierRoundRobin === 'boolean'
+              ? { sameTierRoundRobin: existing.sameTierRoundRobin }
+              : {}),
+        /**
          * ⚠️ **必须带上 `subagent`**（与上面同一个「整体替换」陷阱）。
          *
          * 漏这一行 ⇒ 任何一次「只改窗口天数」的保存都会静默抹掉子代理设置
@@ -1600,6 +1650,20 @@ export class AccountPool {
     this.ensureLoaded()
     if (provider.length === 0) return undefined
     return this.creditWindowCache[provider]?.subagent
+  }
+
+  /**
+   * ★★★ **该渠道是否开了「同档次内循环请求」**（2026-12-06）。
+   *
+   * ⚠️ **每次现读，不缓存**（与 `subagentRotationFor` 同款）：用户在档次窗口
+   *    里一保存就应对后续请求生效，不必重启。
+   * ⚠️ 判据用 `=== true`（不是真值判断）：脏数据（`1` / `'true'`）不得静默
+   *    开启选号语义变更 —— 与 `sanitizeCreditWindows` 的严格布尔判据同源。
+   */
+  sameTierRoundRobin(provider: string): boolean {
+    this.ensureLoaded()
+    if (provider.length === 0) return false
+    return this.creditWindowCache[provider]?.sameTierRoundRobin === true
   }
 
   /**
@@ -1634,17 +1698,20 @@ export class AccountPool {
         ...(current.expiringFloor === undefined ? {} : { expiringFloor: current.expiringFloor }),
         /** ★ 长期阈值（2026-11-29 八档）：清除子代理时**也必须保留**。 */
         ...(current.longTermFloor === undefined ? {} : { longTermFloor: current.longTermFloor }),
+        /** ★ 同档次内循环请求（2026-12-06）：**同样必须保留**（漏了会被清子代理连带抹掉）。 */
+        ...(current.sameTierRoundRobin === undefined ? {} : { sameTierRoundRobin: current.sameTierRoundRobin }),
       }
       /**
        * ⚠️ 去掉 subagent 后若**只剩空对象**，整条删键
        *（否则会留下一个永不消费的噪音 provider 键）。
        *
-       * ⚠️ **五个字段全缺席才算空** —— 只配了任一个阈值的 provider
-       * 不能在这里被删掉（`longTermFloor` 尤其容易漏，它可与窗口天数无关）。
+       * ⚠️ **六个字段全缺席才算空** —— 只配了任一个阈值、或**只开了循环开关**的
+       * provider 不能在这里被删掉（`longTermFloor` 与 `sameTierRoundRobin`
+       * 尤其容易漏，它们可与窗口天数完全无关）。
        */
       if (rest.windowDays === undefined && rest.imminentDays === undefined
         && rest.imminentFloor === undefined && rest.expiringFloor === undefined
-        && rest.longTermFloor === undefined) {
+        && rest.longTermFloor === undefined && rest.sameTierRoundRobin === undefined) {
         delete next[provider]
       } else {
         next[provider] = rest
@@ -1980,6 +2047,102 @@ export class AccountPool {
       ...this.activeAccountCache,
       [provider]: { ...(current ?? {}), [sessionId]: accountId },
     }
+  }
+
+  /**
+   * ★★★ **读某会话在某档位上的「上一次用过的账号」**（2026-12-06）。
+   *
+   * 供「同档次内循环请求」使用：选号层拿到它作为**该档内的起始锚点**，
+   * 然后取锚点的**下一个**账号 ⇒ 每次请求换一个号。
+   *
+   * @param tierKey - 档位标识（如 `'0:0'` = 临期一档）。**必须按档分开**，
+   *   否则从临期降到永久时会从永久档中间开始、跳过一个号。
+   * @returns `undefined` = 该档还没有游标（首次请求 ⇒ 从档首开始）
+   *
+   * ⚠️ **每次现读、不缓存**（与 `activeAccountOf` 同款）：值随每请求变化。
+   * ⚠️ 空 `sessionId` 恒 `undefined`（空串会让「默认」与「某会话」撞成同一个键）。
+   */
+  tierRoundRobinCursorOf(
+    provider: string,
+    sessionId: string | undefined,
+    tierKey: string,
+  ): string | undefined {
+    if (provider.length === 0 || tierKey.length === 0) return undefined
+    if (typeof sessionId !== 'string' || sessionId.length === 0) return undefined
+    return this.tierRoundRobinCache[provider]?.[sessionId]?.[tierKey]
+  }
+
+  /**
+   * ★★★ **推进某会话在某档位上的游标**（2026-12-06）。
+   *
+   * 选号成功后由调用方写入「本次选中的账号 id」⇒ 下次同档请求从它的下一个开始。
+   *
+   * ⚠️ **同值跳过**（与 `setActiveAccount` 同款）：稳态下每发请求都会走到这里，
+   *    无条件重建对象是白白的分配。
+   * ⚠️ `accountId` 为空串 ⇒ 忽略（不清空 —— 清空语义属于 {@link clearTierRoundRobin}）。
+   */
+  setTierRoundRobinCursor(
+    provider: string,
+    sessionId: string | undefined,
+    tierKey: string,
+    accountId: string,
+  ): void {
+    if (provider.length === 0 || tierKey.length === 0) return
+    if (typeof sessionId !== 'string' || sessionId.length === 0) return
+    if (typeof accountId !== 'string' || accountId.length === 0) return
+    const current = this.tierRoundRobinCache[provider]
+    /** ⚠️ 同值 ⇒ 返回（避免每发请求都重建对象）。 */
+    if (current?.[sessionId]?.[tierKey] === accountId) return
+    this.tierRoundRobinCache = {
+      ...this.tierRoundRobinCache,
+      [provider]: {
+        ...(current ?? {}),
+        [sessionId]: { ...(current?.[sessionId] ?? {}), [tierKey]: accountId },
+      },
+    }
+  }
+
+  /**
+   * 清掉某会话的循环游标（`tierKey` 传 `undefined` 时清该会话**所有档**）。
+   *
+   * ⚠️ 目前**没有生产调用点**：留作「用户改起点 / 恢复默认后立刻从档首开始」的
+   *    入口。不带调用点没有负担（纯内存，条数 ≤ 会话数 × 档数）。
+   */
+  clearTierRoundRobin(
+    provider: string,
+    sessionId: string | undefined,
+    tierKey?: string,
+  ): void {
+    if (provider.length === 0) return
+    if (typeof sessionId !== 'string' || sessionId.length === 0) return
+    const providerEntry = this.tierRoundRobinCache[provider]
+    const sessions = providerEntry?.[sessionId]
+    if (providerEntry === undefined || sessions === undefined) return
+
+    /** ① 先算出「该会话剩下的档」 */
+    const remainingSessions: Record<string, string> = { ...sessions }
+    if (tierKey === undefined) {
+      /** 清整个会话 ⇒ 直接删该 sessionId 键（而不是逐档删）。 */
+      const nextProvider = { ...providerEntry }
+      delete nextProvider[sessionId]
+      this.tierRoundRobinCache = Object.keys(nextProvider).length === 0
+        ? Object.fromEntries(
+            Object.entries(this.tierRoundRobinCache).filter(([key]) => key !== provider),
+          )
+        : { ...this.tierRoundRobinCache, [provider]: nextProvider }
+      return
+    }
+    delete remainingSessions[tierKey]
+
+    /** ② 回写三层（空层逐层删，避免留下永不消费的噪音键） */
+    const nextProvider = { ...providerEntry }
+    if (Object.keys(remainingSessions).length === 0) delete nextProvider[sessionId]
+    else nextProvider[sessionId] = remainingSessions
+
+    const nextAll = { ...this.tierRoundRobinCache }
+    if (Object.keys(nextProvider).length === 0) delete nextAll[provider]
+    else nextAll[provider] = nextProvider
+    this.tierRoundRobinCache = nextAll
   }
 
   /**

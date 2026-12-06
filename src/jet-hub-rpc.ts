@@ -8810,6 +8810,20 @@ function registerJetHubEndpoints(
           value: {
             selected: selectedId,
             selectedPosition,
+            /**
+             * ★★★ **同档次内循环请求的当前状态**（2026-12-06 用户要求）。
+             *
+             * 客户端「轮换起点」下拉框据此决定「默认」那项的文案与 tooltip：
+             *
+             * | 值 | 文案 | tooltip |
+             * |---|---|---|
+             * | `true` | `默认. 不指定，保持默认（按档次循环）` | 「本供应商推理缓存账号间共享，已开启循环请求。」|
+             * | `false` | `默认. 不指定，保持默认`（现状）| 无 |
+             *
+             * ⚠️ **必须回传**：客户端拿不到就无法区分两态 ⇒ 永远显示现状文案
+             *（与 `imminentFloor` 的 D2 缺陷同型）。
+             */
+            sameTierRoundRobin: pool.sameTierRoundRobin(req.provider) === true,
             ...(modelDisplayName === undefined ? {} : { modelName: modelDisplayName }),
             ...(selectedAccountName === undefined ? {} : { selectedAccountName }),
             /**
@@ -13765,6 +13779,16 @@ function registerJetHubEndpoints(
            *   还**改变锁定语义**（`> 0` 时长期二档不被锁）⇒ 面板显示与真实锁定行为分叉。
            */
           longTermFloor: resolved.longTermFloor,
+          /**
+           * ★★★ **同档次内循环请求**（2026-12-06）：直接回传用户的原始设置，
+           * 不做「是否支持该渠道」的门控 —— 面板只在五家缓存共享渠道渲染它
+           *（`SAME_TIER_ROUND_ROBIN_PROVIDERS`），但值本身对哪家都无害。
+           * ⚠️ 缺省省略键（保持响应形状与改动前一致）。
+           */
+          ...(() => {
+            const rr = pool.creditWindow(req.provider)?.sameTierRoundRobin
+            return rr === undefined ? {} : { sameTierRoundRobin: rr }
+          })(),
           // ★ 子代理设置（没配则省略，保持响应形状与改动前一致）
           ...(() => {
             const sub = pool.subagentRotationFor(req.provider)
@@ -13802,6 +13826,11 @@ function registerJetHubEndpoints(
          * 另写一份必然漂移，且本字段没有「别的合法域」可言。
          */
         const longTermFloorRaw = req.longTermFloor
+        /**
+         * ★★★ **同档次内循环请求**（2026-12-06）：只接受**严格布尔**。
+         * ⚠️ `null` / 缺席 = 不传（保持原值）；`1` / `'true'` 一律报错。
+         */
+        const roundRobinRaw = req.sameTierRoundRobin
         const bad = (name: string, raw: unknown): string | null =>
           (raw === undefined || raw === null)
             ? null
@@ -13813,7 +13842,16 @@ function registerJetHubEndpoints(
         const badImminentFloor = bad('imminentFloor', imminentFloorRaw)
         const badExpiringFloor = bad('expiringFloor', expiringFloorRaw)
         const badLongTermFloor = bad('longTermFloor', longTermFloorRaw)
-        const badField = badWindow ?? badImminent ?? badImminentFloor ?? badExpiringFloor ?? badLongTermFloor
+        /**
+         * ⚠️ 循环开关**不能复用 `bad`**（那是数字校验器）⇒ 单独判。
+         * 只接受「缺席/null（= 不传）」或「严格布尔」。
+         */
+        const badRoundRobin = (roundRobinRaw === undefined || roundRobinRaw === null)
+          ? null
+          : (typeof roundRobinRaw !== 'boolean'
+            ? `sameTierRoundRobin 必须是布尔值（收到 ${JSON.stringify(roundRobinRaw)}）`
+            : null)
+        const badField = badWindow ?? badImminent ?? badImminentFloor ?? badExpiringFloor ?? badLongTermFloor ?? badRoundRobin
         if (badField !== null) {
           return { ok: false, error: { code: 'bad-request', message: badField } }
         }
@@ -13847,6 +13885,10 @@ function registerJetHubEndpoints(
         const longTermFloor = longTermFloorRaw === undefined || longTermFloorRaw === null
           ? undefined
           : (longTermFloorRaw as number)
+        /** ★ 循环开关三态：`undefined` = 不传（保持原值），布尔 = 显式设置。 */
+        const sameTierRoundRobin = roundRobinRaw === undefined || roundRobinRaw === null
+          ? undefined
+          : (roundRobinRaw as boolean)
         /**
          * 合并语义：只传一个字段时另一个**保持原值**（不是清空）。
          * 两个都不传 ⇒ 整条删键（恢复默认）。
@@ -13883,6 +13925,12 @@ function registerJetHubEndpoints(
         const hasAnyWindowField = windowDays !== undefined || imminentDays !== undefined
           || imminentFloor !== undefined || expiringFloor !== undefined
           || longTermFloor !== undefined
+          /**
+           * ★ **循环开关也要参与**（2026-12-06）：「只改开关」的请求若被判成
+           * `next === undefined` ⇒ 与「恢复默认」同形 ⇒ **开关被静默丢弃**，
+           * 且窗口天数被删键。与本判据上方注释记的是同一形态。
+           */
+          || sameTierRoundRobin !== undefined
         const next = hasAnyWindowField
           ? {
             ...(windowDays === undefined ? current?.windowDays === undefined ? {} : { windowDays: current.windowDays } : { windowDays }),
@@ -13898,6 +13946,15 @@ function registerJetHubEndpoints(
              * 不传 ⇒ 保持原值；传 `0` ⇒ **真的写 0**（退回八档前的锁定语义）。
              */
             ...(longTermFloor === undefined ? current?.longTermFloor === undefined ? {} : { longTermFloor: current.longTermFloor } : { longTermFloor }),
+            /**
+             * ★ **循环开关同款合并语义**（2026-12-06）：不传 ⇒ 保持原值。
+             * ⚠️ `false` 是**合法值**（显式关闭）必须写进去 ——
+             *    落盘时 `sanitizeCreditWindows` 只保留 `true`，故 `false` 等于
+             *    删键、回到默认（默认就是关），语义与「恢复默认」一致。
+             */
+            ...(sameTierRoundRobin === undefined
+              ? current?.sameTierRoundRobin === undefined ? {} : { sameTierRoundRobin: current.sameTierRoundRobin }
+              : { sameTierRoundRobin }),
           }
           : undefined
         /**

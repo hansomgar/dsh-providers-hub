@@ -625,6 +625,23 @@ export interface BuddyTierOptions {
    */
   strictManualOrder?: boolean
   /**
+   * ★★★ **同档次内循环请求**（2026-12-06 用户要求）。
+   *
+   * `true` = 用户已开启（且该渠道支持，见 `SAME_TIER_ROUND_ROBIN_PROVIDERS`）。
+   *
+   * ⚠️ **只在 `rotationStartId === undefined` 时生效**（起点是明确意图，不能被
+   *    游标推动）—— 判据在 `BuddyBalanceSelector.select` 里，本字段只是载体。
+   * ⚠️ 缺省 `undefined` ⇒ 与加这个功能之前**逐字节相同**（零回归）。
+   */
+  sameTierRoundRobin?: boolean
+  /**
+   * 上次在**当前最高档**用过的账号 id（游标；`undefined` = 首次 ⇒ 从档首开始）。
+   *
+   * ⚠️ 只在 {@link sameTierRoundRobin} 为 `true` 且没有显式起点时才被读。
+   * ⚠️ 按 `sessionId` 分开由调用方保证（`AccountPool.tierRoundRobinCursorOf`）。
+   */
+  roundRobinCursorId?: string
+  /**
    * 「轮换起点」：本会话指定的起始账号 id（`undefined` = 默认起点）。
    *
    * 语义：**只把轮换的起点挪到该账号**，不改任何档位/可用性判据。
@@ -1272,6 +1289,108 @@ export function rotateFromPreferred<T extends BuddyAccountBalance>(
   void anchorTier
   void anchorRank
   return result
+}
+
+/**
+ * ★★★★ **同档次内循环请求**（2026-12-06 用户要求）。
+ *
+ * ## 用户要求（原话）
+ *
+ * > 「在它们的档次窗口中增加一个开关：同档次内循环请求，主要作用就是开启这个
+ * >  开关后，当选择了轮换起点为默认时，则请求按照同档次内每次请求都循环切换账号
+ * >  来进行」
+ *
+ * ## 为什么需要它
+ *
+ * 五家渠道（`qodercn` / `raccoon` / `astudio` / `officeace` / `qwenworkintl`）的
+ * 推理缓存**账号间共享**（用户实测确认）⇒ 换账号**不影响缓存命中率**
+ * ⇒ 可以放心地每次请求换一个号来分摊额度。
+ *
+ * 而默认行为是「按手动顺序取第一个，用完再下一个」⇒ 一个号被反复烧到见底。
+ *
+ * ## ⚠️⚠️ 三条硬约束（本函数就是它们的实现）
+ *
+ * | # | 约束 | 怎么保证 |
+ * |---|---|---|
+ * | 1 | **档次优先不变** | pct 只在**同 `rankKey` 的组内**旋转，组与组的顺序一个字节都不动 |
+ * | 2 | **只在 `rotationStartId === undefined` 时生效** | 由调用方保证（见 `hasExplicitStart`），本函数只做组内旋转 |
+ * | 3 | **游标按 sessionId 分开** | 游标值由调用方（`AccountPool.tierRoundRobinCursorOf`）按会话读取 |
+ *
+ * ## 与 `rotateFromPreferred` 的分工（**刻意分开，不要合并**）
+ *
+ * | 函数 | 触发条件 | 语义 |
+ * |---|---|---|
+ * | `rotateFromPreferred` | 用户**显式设了**起点 | 起点绝对第一 + 起点档内循环 |
+ * | **本函数** | 起点 = **默认**，且开关开启 | 各档**组内**按游标轮转，档序不变 |
+ *
+ * ⚠️ 两者的「循环」不是一回事：前者绕**起点所在的那一档**，后者绕**当前最高档**。
+ *   合并它们会让「设了起点」的用户也被游标推动 ⇒ 起点失效（正是 2026-12-06 修过的
+ *   `activeAccountOf` 压住起点的同型缺陷）。
+ *
+ * ## 算法
+ *
+ * ```
+ * 输入：已按策略排序的 ranked（档序 + 档内手动序），以及「上次用过的账号 id」
+ * ① 按 rankKey（八档元组）分组，**保持组顺序**
+ * ② 找出「当前最高可用档」（第一个含可用账号的组）
+ * ③ **只在该组内**：以 cursor 为锚点向左旋转一位
+ *    （= 下次从 cursor 的下一个开始；cursor 不在组内 ⇒ 不动）
+ * ④ 其余组原样拼接
+ * ```
+ *
+ * ⚠️ **只旋转「当前最高可用档」而不是全部组**：低档的游标没有意义
+ * （等轮到它们时，账号集合可能已经变了）；只转最高档才能实现「每次换一个号
+ * 且优先烧临期」。
+ *
+ * @param ranked - **已按策略排好序**的候选（`rankBuddyAccountsByBalance` 之类的输出）
+ * @param options - 分档选项（必须含 floors，否则算出的档位与选号层不一致）
+ * @param cursorId - 上次在同档用过的账号 id；`undefined` = 首次 ⇒ 原样返回
+ * @returns 重排后的新数组（**不修改入参**）
+ */
+export function rotateWithinTopTier<T extends BuddyAccountBalance>(
+  ranked: readonly T[],
+  options: BuddyTierOptions,
+  cursorId: string | undefined,
+): T[] {
+  const copy = [...ranked]
+  if (cursorId === undefined || cursorId.length === 0) return copy
+  if (copy.length <= 1) return copy
+
+  /** ① 按八档元组分组，**保持组顺序**（Map 的插入序 = 首次出现序 = 档优序）。 */
+  const groups = new Map<string, T[]>()
+  for (const account of copy) {
+    const rank = buddyTierRank(account, options)
+    const key = `${rank[0]}:${rank[1]}`
+    const bucket = groups.get(key)
+    if (bucket === undefined) groups.set(key, [account])
+    else bucket.push(account)
+  }
+
+  /**
+   * ② 找「当前最高可用档」= 第一个含可用账号的组。
+   * ⚠️ 与 `rotateFromPreferred` 的可用性判据同源（`buddyTierUsable` +
+   *    带 floors 的 `buddyTierRank`），别另写一套。
+   */
+  let topKey: string | undefined
+  for (const [key, bucket] of groups) {
+    if (bucket.some((account) => buddyTierUsable(buddyTierRank(account, options)[0]))) {
+      topKey = key
+      break
+    }
+  }
+  if (topKey === undefined) return copy
+
+  const top = groups.get(topKey)!
+  /** ③ 组内按 cursor 向左旋转一位（cursor 不在组内 ⇒ 不动）。 */
+  const at = top.findIndex((account) => account.id === cursorId)
+  if (at < 0) return copy
+  const rotated = [...top.slice(at + 1), ...top.slice(0, at + 1)]
+  groups.set(topKey, rotated)
+
+  /** ④ 按组序拼接（组间顺序**逐字节不变**）。 */
+  const out: T[] = []
+  for (const bucket of groups.values()) out.push(...bucket)
+  return out
 }
 
 /**
