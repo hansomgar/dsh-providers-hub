@@ -56,14 +56,18 @@ function acc(
 const OPTS = { allowPermanent: true }
 
 describe('★★★ 五家渠道的能力判据', () => {
-  it('★★★ 恰好是用户实测确认的五家', () => {
+  it('★★★ 恰好是实测确认共享的七家', () => {
+    /**
+     * ⚠️ 排序必须与 `.sort()` 的字典序**逐字一致**（`astudio` < `codearts` < `officeace`）。
+     * 我第一版把 codearts 写到末尾 ⇒ 期望值顺序不对 ⇒ 用例红。
+     */
     expect([...SAME_TIER_ROUND_ROBIN_PROVIDERS].sort()).toEqual([
       'astudio',
+      'codearts',
       'officeace',
       'qodercn',
       'qwenworkintl',
       'raccoon',
-      /** ★ TRAE（2026-12-06 真机积分实测确认共享）。 */
       'trae',
     ])
   })
@@ -79,7 +83,7 @@ describe('★★★ 五家渠道的能力判据', () => {
      * ⚠️ `buddy` 是用户给的反例：换账号后命中率立即归零。
      * 其余是「未实测确认共享」的渠道 —— 宁可不开，也不要在没证据时改变选号语义。
      */
-    for (const id of ['buddy', 'workbuddy', 'codearts', 'qoder', 'loomy', 'zcode']) {
+    for (const id of ['buddy', 'workbuddy', 'qoder', 'loomy', 'zcode']) {
       expect(supportsSameTierRoundRobin(id), id).toBe(false)
     }
   })

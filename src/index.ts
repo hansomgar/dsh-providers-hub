@@ -1840,9 +1840,39 @@ export function apply(ctx: Context): void {
                 return undefined
               }
             },
+            /**
+             * ★★★ **同档次内循环请求**（2026-12-06，codearts）。
+             *
+             * ⚠️ 与 `qwenworkintl` / `officeace` 同：本家自建选号，
+             * 不经过 `credential-resolver` ⇒ 必须在这里单独接。
+             * ⚠️ 判据同源：**用户显式设了起点时开关不生效**。
+             */
+            ...(pool.sameTierRoundRobin?.('codearts') === true
+              && rotationStartId === undefined
+              ? { sameTierRoundRobin: true }
+              : {}),
+            ...(() => {
+              if (pool.sameTierRoundRobin?.('codearts') !== true) return {}
+              if (rotationStartId !== undefined) return {}
+              if (sessionId === undefined || sessionId.length === 0) return {}
+              const cursor = pool.tierRoundRobinCursorOf?.('codearts', sessionId, ROUND_ROBIN_TIER_KEY)
+              return cursor === undefined ? {} : { roundRobinCursorId: cursor }
+            })(),
             ...(rotationStartId === undefined ? {} : { rotationStartId }),
           },
         )
+        /**
+         * ★ **推进同档循环游标**（2026-12-06，codearts 自建选号这条腿）。
+         */
+        if (
+          picked.kind === 'account'
+          && pool.sameTierRoundRobin?.('codearts') === true
+          && rotationStartId === undefined
+          && sessionId !== undefined
+          && sessionId.length > 0
+        ) {
+          pool.setTierRoundRobinCursor?.('codearts', sessionId, ROUND_ROBIN_TIER_KEY, picked.account.id)
+        }
         /**
          * ⚠️ 返回是**判别式联合**（`kind`），不是 `{ ok }`：
          * - `kind: 'account'` ⇒ 成功，带 `account`（`{id, credentialRef}`）+ `credential`；

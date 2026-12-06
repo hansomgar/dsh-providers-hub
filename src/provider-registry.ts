@@ -193,6 +193,31 @@ export const PROVIDER_REGISTRY: readonly ProviderDescriptor[] = Object.freeze([
     label: 'CodeArts (华为云)',
     displayName: 'CodeArts (华为云)',
     logoClass: 'codearts',
+    /**
+     * ★★★ **推理缓存账号间共享**（2026-12-06 真机实测确认，与用户手动测试一致）。
+     *
+     * ## 实验（`glm-5.3` — 本租户唯一可用模型，约 89k 字符全新前缀）
+     *
+     * | 步骤 | 账号 | 前缀 | 扣分 Δ | 相对冷 |
+     * |---|---|---|---|---|
+     * | ① A 首次 | `ad89c811` | **全新 P** | 10.9000 | 1.00×（真冷）|
+     * | ② A 再次 | `ad89c811` | 同一 P | **2.7300** | **0.25×** |
+     * | ③ B 首次 | `824212c7` | 同一 P | **2.7300** | **0.25×** ← 判据核心 |
+     * | ④ C 首次 | `685fa37f` | 同一 P | **2.7300** | **0.25×** |
+     * | ⑤ B 换全新前缀 | `824212c7` | 全新 Q | 7.7200 | 0.71×（回冷）|
+     *
+     * ⇒ 换账号 + 同一前缀，扣分**与同账号热身完全相同（2.73）**
+     * ⇒ 缓存**跨账号共享**。
+     *
+     * ⚠️ 反向对照（⑤）证明「2.73」不是「B/C 单价便宜」—— 它们换全新前缀立刻回升到 7.72。
+     *
+     * ⚠️ **本租户只有 `glm-5.3` 可用**：`deepseek-v4.1-flash` / `glm-5.2` / `kimi-k2.6` /
+     *    `qwen3-coder-plus` / `Qwen3-VL-235B` 等全部 `TM.000010051`（未开通）。
+     *    ⇒ 用 `deepseek-v4.1-flash` 重测**不可能**，别把它当缺陷排查。
+     *
+     * ⚠️ 方法说明见 TRAE 那条（TTFT 噪声太大，改用**积分扣减**作判据）。
+     */
+    sameTierRoundRobin: true,
     credits: { balance: true, dailyCheckin: true },
     /**
      * 三档分档覆盖**两个来源**（2026-10-20）：
@@ -1777,6 +1802,8 @@ export const SAME_TIER_ROUND_ROBIN_PROVIDERS: readonly string[] = Object.freeze(
   'qwenworkintl',
   /** ★ TRAE（2026-12-06 真机实测：换账号 + 同前缀 ⇒ 扣分仍只有冷启动的 26%）。 */
   'trae',
+  /** ★ CodeArts（2026-12-06 真机实测 glm-5.3：热 2.73 / 冷 10.90，B/C 换账号同为 2.73）。 */
+  'codearts',
 ])
 
 /** 判据 {@link SAME_TIER_ROUND_ROBIN_PROVIDERS}（唯一真源，UI 与端点共用）。 */
