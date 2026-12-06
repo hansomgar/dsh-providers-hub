@@ -1539,9 +1539,23 @@ export class AccountPool {
      * ⚠️⚠️ **三个阈值必须参与这条判据**（2026-11-27 上游审计 D1 + 2026-11-29 八档）：
      * 漏了它们 ⇒ `setCreditWindow({ longTermFloor: 20 })` 会被判成
      * 「恢复默认」⇒ **整条删键** ⇒ 阈值**根本存不进去**。
+     *
+     * ⚠️⚠️⚠️ **`sameTierRoundRobin` 也必须参与**（2026-12-06 用户第二次报障）：
+     * > 「officeace、astudio 跟 qodercn 的同档循环开关点击开启后保存，
+     * >  又重新打开档次窗口后，没有保存成功」
+     *
+     * **根因就是这个判据漏了它** —— 只拨开关时 `anyFieldPresent` = false
+     * ⇒ 走进下面 `if (!anyFieldPresent)` 的「没有窗口改动」分支
+     * ⇒ 该分支只处理 `subagent`，**开关被静默丢弃**
+     *（而 qwenworkintl / raccoon 之所以正常，是因为它们的 `state.json` 里
+     *  本来就有 `windowDays`/`imminentDays` ⇒ `validWindow` 为 true ⇒ 走了合并分支）。
+     *
+     * ⇒ 判据形态：**凡 `CreditWindowSetting` 的字段都必须在这里出现一次**。
      */
     const anyFieldPresent = validWindow || validImminent
       || validImminentFloor || validExpiringFloor || validLongTermFloor
+      /** ★ 布尔字段（2026-12-06）：漏了它 ⇒ 「只拨开关」被判成「恢复默认」⇒ 开关存不进去。 */
+      || validRoundRobin
     const next: CreditWindowMap = { ...this.creditWindowCache }
     /**
      * ⚠️⚠️ **必须保留 `subagent`**（2026-11-24 用户报障，真缺陷）。
