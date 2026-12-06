@@ -272,6 +272,70 @@ describe('★★★ 提示条：绿/红双色', () => {
   })
 })
 
+describe('★★★ UI 细节（2026-12-06 用户二次要求）', () => {
+  it('★★★ 勾选框选中态 = **绿色**（不是 brand 蓝）', () => {
+    /**
+     * 用户原话：「能不能把已经勾选打开的开关做成绿色，现在它是白色，不好看」
+     *
+     * ⚠️ 判据必须锚在**选中态那条规则**上：整份 CSS 里 brand-primary 到处都是，
+     *   全文搜「有没有绿色」是空洞断言。
+     */
+    const at = STYLES.indexOf('.dim-jh-switchRow[data-on="true"] .dim-jh-switchBox')
+    expect(at, '锚点失效').toBeGreaterThan(0)
+    /**
+     * ⚠️ **必须剥注释再断言**：我在那条规则的注释里写了「改前用 brand-primary」
+     * ⇒ 不剥的话 `not.toContain('brand-primary')` 会被自己的注释判红（假阳性）。
+     */
+    const stripCss = (t: string): string => t.replace(/\/\*[\s\S]*?\*\//g, '')
+    const rule = stripCss(STYLES.slice(at, STYLES.indexOf('}', at) + 1))
+    expect(rule, '★★★ 选中态勾选框必须是 success 绿').toContain('state-success-primary')
+    expect(rule, '★ 不得再用 brand 蓝').not.toContain('brand-primary')
+    /** 整行选中态也跟绿 */
+    const rowAt = STYLES.indexOf('.dim-jh-switchRow[data-on="true"] {')
+    const row = stripCss(STYLES.slice(rowAt, STYLES.indexOf('\n  }', rowAt) + 4))
+    expect(row, '★★ 整行选中态也应是绿色系').toContain('state-success-primary')
+    expect(row, '★ 整行不得再用 brand 蓝').not.toContain('brand-primary')
+  })
+
+  it('★★★ 「子代理设置」后面**不再有「新」后缀**', () => {
+    /**
+     * 用户原话：「把子代理设置后面的新后缀去除」。
+     * ⚠️ 判据必须看**实际渲染调用**，不能只看 CSS 类名还在不在
+     *（样式保留着不碍事，关键是别再渲染那个 span）。
+     */
+    const at = HUB.indexOf('dim-jh-subagentTitle')
+    expect(at, '锚点失效').toBeGreaterThan(0)
+    const body = HUB.slice(at, at + 500)
+    expect(
+      body,
+      '★★ 不得再渲染 dim-jh-subagentNew（「新」后缀已按用户要求移除）',
+    ).not.toMatch(/dim-jh-subagentNew['"]\s*\},\s*'新'/)
+  })
+
+  it('★★★ 不共享缓存的 hint **独立成一行**（不是同一行拼接）', () => {
+    /**
+     * 用户原话：「不共享缓存的供应商的开关 hint 改成两行显示」。
+     *
+     * ⚠️ 判据：警示必须是**独立的 createElement**（带 --warn 类），
+     * 而不是拼进功能说明那个 span 的字符串里 —— 后者浏览器按**宽度**断行，
+     * 会把句子拆在中间（截图实测「…⚠️ 本供应商账」被拆开）。
+     */
+    const at = HUB.indexOf('dim-jh-switchHint')
+    expect(at, '锚点失效').toBeGreaterThan(0)
+    const body = HUB.slice(at, at + 1400)
+    expect(body, '★★ 必须有一个独立的 --warn hint 元素').toContain('dim-jh-switchHint--warn')
+    /** 反向：警示文案不得出现在「功能说明」那个字符串拼接里 */
+    const warnAt = HUB.indexOf('dim-jh-switchHint--warn', at)
+    const firstHint = HUB.slice(at, warnAt > at ? warnAt : at + 700)
+    expect(
+      firstHint,
+      '★★ 功能说明那段不得再拼警示文案（那会导致按宽度断行）',
+    ).not.toContain('不共享推理缓存')
+    /** CSS 侧要有那个类 */
+    expect(STYLES, '★ --warn 样式必须存在').toContain('.dim-jh-switchHint--warn')
+  })
+})
+
 describe('★★★ 胶囊「默认」→「默认循环」', () => {
   const BADGE = stripComments(readFileSync(join(ROOT, 'plugin-src/client/usage-badge.js'), 'utf8'))
 

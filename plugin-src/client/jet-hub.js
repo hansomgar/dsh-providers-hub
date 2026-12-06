@@ -1284,15 +1284,24 @@ export function CreditWindowModal(props) {
                   React.createElement('span', { className: 'dim-jh-switchLabel' }, '同档次内循环请求'),
                   React.createElement('span', { className: 'dim-jh-switchHint' },
                     '轮换起点为「默认」时，同一档次内每次请求都按手动顺序切换账号；'
-                    + '该档次用完自动降到下一档。'
-                    /**
-                     * ★ **不共享缓存的渠道要在此句后追加警示**（2026-12-06 用户要求
-                     * 「hint 也要对应修改」）。
-                     * ⚠️ 共享缓存的渠道追加空串（文案逐字不变 ⇒ 零回归）。
-                     */
-                    + (sharesPromptCacheAcrossAccounts(provider)
-                      ? ''
-                      : '⚠️ 本供应商账号间不共享推理缓存，开启后可能降低缓存命中率、首字变慢。'))),
+                    + '该档次用完自动降到下一档。'),
+                  /**
+                   * ★★★ **不共享缓存的警示独立成一行**（2026-12-06 用户要求
+                   * 「不共享缓存的供应商的开关 hint 改成两行显示」）。
+                   *
+                   * ## 为什么必须独立 span 而不是拼字符串
+                   *
+                   * 拼在同一行时整段会被当成一个行内文本流换行 ⇒ 断点落在句子中间
+                   *（截图实测：「…⚠️ 本供应商账」被拆到两行，读起来像半句话）。
+                   * 独立成 `<span>` 块（`display: flex` 的父容器 + `gap: 3px`）
+                   * ⇒ **语义换行**：第一行是功能说明，第二行是独立的风险提示。
+                   *
+                   * ⚠️ 共享缓存的渠道**不渲染这一行**（`? null`）⇒ 文案逐字不变。
+                   */
+                  sharesPromptCacheAcrossAccounts(provider)
+                    ? null
+                    : React.createElement('span', { className: 'dim-jh-switchHint dim-jh-switchHint--warn' },
+                      '⚠️ 本供应商账号间不共享推理缓存，开启后可能降低缓存命中率、首字变慢。')),
               ),
               /**
                * ★★★ **下方提示条按「缓存是否共享」分绿/红两套**（2026-12-06 用户要求）。
@@ -1367,9 +1376,14 @@ export function CreditWindowModal(props) {
            * ⚠️ 只在「选了固定帐号」时多一行账号下拉 —— 其余模式不需要额外输入。
            */
           React.createElement('div', { className: 'dim-jh-subagentSection' },
+            /**
+             * ⚠️ **「新」后缀已移除**（2026-12-06 用户要求「把子代理设置后面的新后缀去除」）。
+             *
+             * 它原本是 2026-11-23 上线该功能时的**临时标记**，用来提示老用户
+             * 「这里有新东西」。现在功能已稳定，长期挂着反而显得没做完。
+             */
             React.createElement('div', { className: 'dim-jh-subagentTitle' },
-              React.createElement('span', null, '子代理设置'),
-              React.createElement('span', { className: 'dim-jh-subagentNew' }, '新')),
+              React.createElement('span', null, '子代理设置')),
             React.createElement('div', { className: 'dim-jh-subagentLabel' }, '轮换起点'),
             React.createElement('div', { className: 'dim-jh-subagentSeg' },
               SUBAGENT_MODE_LABELS.map(([id, label]) => React.createElement('button', {

@@ -2068,12 +2068,20 @@ col.dim-jh-ledgerColAccount { width: 12.68%; }
    * 边框、内描边、底色、标题色。
    */
   .dim-jh-switchRow[data-on="true"] {
-    border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 70%, transparent);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dsw-alias-brand-primary) 34%, transparent);
-    background: color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, var(--dsw-alias-bg-layer-2));
+    /**
+     * ★ **选中态整行改绿**（2026-12-06 用户报障「勾选打开的开关做成绿色」）。
+     *
+     * 改前用 brand-primary（蓝）：勾选框在暗底上偏亮、观感发白，且与
+     * 「品牌蓝」的其它控件（如保存按钮）混淆。改绿后与「安全/已启用」语义一致，
+     * 也和下方绿色提示条同色系。
+     */
+    border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary, #2ea043) 70%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dsw-alias-state-success-primary, #2ea043) 34%, transparent);
+    background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #2ea043) 12%, var(--dsw-alias-bg-layer-2));
   }
   .dim-jh-switchRow[data-on="true"] .dim-jh-switchLabel {
-    color: color-mix(in srgb, var(--dsw-alias-brand-primary) 78%, var(--dsw-alias-label-primary));
+    /* ★ 选中态标题跟勾选框一起变绿（2026-12-06 用户要求「勾选做成绿色」）。 */
+    color: color-mix(in srgb, var(--dsw-alias-state-success-primary, #2ea043) 74%, var(--dsw-alias-label-primary));
   }
   .dim-jh-switchRow:hover {
     border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 45%, var(--dsw-alias-border-l2));
@@ -2091,18 +2099,41 @@ col.dim-jh-ledgerColAccount { width: 12.68%; }
    * 勾选框本体（18px）。未选态用 label-tertiary 做边框 —— 它比 border-l2 亮
    * 一档，暗色主题下空框才看得见（用户报障点 ①）。
    */
+  /**
+   * ★★★ **勾选框本体**（2026-12-06 用户报障「勾选打开的开关做成绿色，现在它是白色，不好看」）。
+   *
+   * ## 为什么原来是「白色」
+   *
+   * 未选态是 bg-layer-3（约 #2a2a2e）配 label-tertiary 边框 —— 在**极暗**背景上
+   * 对比不足，肉眼看着像一块发白的空框。
+   * 选中态虽然填了 brand-primary（蓝），但 18px 太小、且蓝在暗底上偏亮
+   * ⇒ 用户读到的第一印象是「白」。
+   *
+   * ## 改成绿色
+   *
+   * 选中态一律用 state-success-primary（绿）：
+   *
+   * | 状态 | 边框 | 底色 | 对勾 |
+   * |---|---|---|---|
+   * | 未选 | label-tertiary（亮一档，空框可见）| bg-layer-2（不再用更亮的 layer-3）| 隐藏 |
+   * | **选中** | **success 绿** | **success 绿** | 白色粗勾 |
+   *
+   * ⚠️ 标题（.dim-jh-switchLabel）在选中时也跟绿 —— 与勾选框形成一处视觉焦点，
+   * 不再与「品牌蓝」的其它控件混淆。
+   */
   .dim-jh-switchBox {
     flex: none; position: relative;
     width: 18px; height: 18px; margin-top: 0;
     display: inline-flex; align-items: center; justify-content: center;
     border: 1.5px solid var(--dsw-alias-label-tertiary);
     border-radius: 4px;
-    background: var(--dsw-alias-bg-layer-3);
+    /* ⚠️ 未选态用 layer-2（比原来的 layer-3 更贴背景）⇒ 不再显得发白 */
+    background: var(--dsw-alias-bg-layer-2);
     transition: border-color .12s ease, background-color .12s ease;
   }
   .dim-jh-switchRow[data-on="true"] .dim-jh-switchBox {
-    border-color: var(--dsw-alias-brand-primary);
-    background: var(--dsw-alias-brand-primary);
+    border-color: var(--dsw-alias-state-success-primary, #2ea043);
+    background: var(--dsw-alias-state-success-primary, #2ea043);
   }
   /**
    * ★ 对勾用 **CSS 画的粗勾**，不靠字体：两条 border 组成 L 形，顺时针转 45°
@@ -2130,6 +2161,24 @@ col.dim-jh-ledgerColAccount { width: 12.68%; }
     transition: color .12s ease;
   }
   .dim-jh-switchHint { font-size: 10px; line-height: 1.6; color: var(--dsw-alias-label-tertiary); }
+  /**
+   * ★★★ **不共享缓存的风险提示：独立一行 + 红色**（2026-12-06 用户要求
+   * 「不共享缓存的供应商的开关 hint 改成两行显示」）。
+   *
+   * ## 为什么必须独立成块
+   *
+   * 拼在功能说明同一行时，浏览器按**宽度**断行 ⇒ 断点落在句子中间
+   *（实测：「…⚠️ 本供应商账」被拆开，读起来像半句话）。
+   * 独立成 <span> + 父容器 flex-direction: column ⇒ **按语义断行**：
+   * 第 1 行功能说明、第 2 行风险警示。
+   *
+   * ⚠️ 颜色用 error（红）与下方 --warn 提示条同色系 —— 两处都在说同一件事。
+   * ⚠️ 共享缓存的渠道根本不渲染这一行，故不会「多出一行空白」。
+   */
+  .dim-jh-switchHint--warn {
+    margin-top: 2px;
+    color: color-mix(in srgb, var(--dsw-alias-state-error-primary, #d93025) 86%, var(--dsw-alias-label-primary));
+  }
   .dim-jh-switchNote {
     margin-top: 5px; padding: 5px 9px; border-radius: 6px;
     font-size: 10px; line-height: 1.6;
