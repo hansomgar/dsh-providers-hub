@@ -61,6 +61,69 @@ export function totalTokensOf(row) {
   return count(row.inputTokens) + count(row.cacheReadTokens) + count(row.outputTokens);
 }
 
+/**
+ * **缓存命中率告警阈值**（用户 2026-12-06 定案，先硬编码）。
+ *
+ * 低于它 ⇒ 明细行整行变橙（见 `jet-hub-styles.js` 的 `tr[data-cache-low]`）。
+ * ⚠️ **汇总卡片不染色**（用户明确要求）：阈值只作用于明细行，
+ * 汇总行的 tooltip 仍显示命中率，但没有任何颜色标记。
+ */
+export const CACHE_HIT_WARN_RATE = 0.9
+
+/**
+ * 缓存命中率 = 缓存命中输入 ÷ **总 prompt token**。
+ *
+ * ## 三态（与 `token-ledger.ts` 的 PR #122 落盘口径一一对应）
+ *
+ * | `cacheReadTokens` | 含义 | 返回值 |
+ * |---|---|---|
+ * | `undefined` | 上游**没上报**缓存字段 | `undefined` ⇒ tooltip 显示 `（-）`，**不染色** |
+ * | `0` | 上游明确报了 0（这次没命中）| `0` ⇒ 显示 `0.0%`，**染色** |
+ * | `> 0` | 命中量 | 命中比例 |
+ *
+ * ## ⚠️ 分母为什么是「输入 + 缓存命中」而不是「总处理量」
+ *
+ * 本仓的 `inputTokens` 是**未命中缓存的输入**（`totalTokens` 才把三段加起来：
+ * `输入 + 缓存命中 + 输出`）。用总处理量当分母会把**输出**也算进 prompt，
+ * 命中率被系统性压低。
+ *
+ * 用真实数据验算（用户 2026-12-06 截图那行）：
+ * ```
+ * 输入 5,221 + 缓存命中 419,710 + 输出 127 = 425,058（≈ 截图的 425.06K ✅）
+ * 命中率 = 419,710 ÷ (5,221 + 419,710) = 98.77% → 98.8%
+ * ```
+ *
+ * ## ⚠️ 未收到 usage 的行**不判**
+ *
+ * `usageReported !== true`（失败 / 中断 / 上游没发 usage）时该行 token 全是
+ * 占位 0，据此算命中率会把每一笔失败都染成「缓存差」，与「没花 token」
+ * 混成一谈（`token-ledger.ts` 同纪律：`—` 不等于 0）。
+ *
+ * @returns `undefined` = 无法判（不染色）; `number` = 0~1 的命中比例
+ */
+export function cacheHitRateOf(row) {
+  if (!row || typeof row !== 'object') return undefined
+  if (row.usageReported !== true) return undefined
+  if (row.cacheReadTokens === undefined) return undefined
+  const cacheRead = Number(row.cacheReadTokens)
+  if (!Number.isFinite(cacheRead) || cacheRead < 0) return undefined
+  const prompt = cacheRead + Number(row.inputTokens ?? 0)
+  if (!Number.isFinite(prompt) || prompt <= 0) return undefined
+  return cacheRead / prompt
+}
+
+/** 命中率的展示文本：`98.8%` / `0.0%` / `-`（无法判）。 */
+export function cacheHitRateText(row) {
+  const rate = cacheHitRateOf(row)
+  return rate === undefined ? '-' : (rate * 100).toFixed(1) + '%'
+}
+
+/** 该行是否「命中率低于阈值」（明细行据此染色；汇总卡片不调它）。 */
+export function isCacheHitRateLow(row) {
+  const rate = cacheHitRateOf(row)
+  return rate !== undefined && rate < CACHE_HIT_WARN_RATE
+}
+
 /** 汇总格的悬浮详情：紧凑行保留总量，悬浮窗给出完整输入/输出拆分。 */
 export function tokenSummaryTooltip(row) {
   if (!row || typeof row !== 'object') return '暂无 Token 用量';
@@ -69,7 +132,27 @@ export function tokenSummaryTooltip(row) {
     '↓ 输入 ' + formatTokenCount(row.inputTokens ?? 0),
     '↑ 输出 ' + formatTokenCount(row.outputTokens ?? 0),
   ];
-  if ((row.cacheReadTokens ?? 0) > 0) lines.push('⚡ 缓存命中 ' + formatTokenCount(row.cacheReadTokens));
+  /**
+   * ⚠️ **⚡ 行从「有值才渲染」改为「总是渲染」**（用户 2026-12-06 要求）。
+   *
+   * 理由：用户要看的正是**命中率**，而「这一行不存在」与「命中率 100%」
+   * 在视觉上无法区分 —— 不支持缓存的渠道（`codearts` 等）与「完美命中」
+   * 的渠道都会少这一行。改成恒显示后：
+   *
+   * ```
+   * ⚡ 缓存命中 419.71K（98.8%）   ← 有命中
+   * ⚡ 缓存命中 0（0.0%）          ← 明确没命中（会染色）
+   * ⚡ 缓存命中 —（-）             ← 上游没上报（**不**染色）
+   * ```
+   *
+   * ⚠️ 计数用 `—`（破折号）而不是 `0`：与 `token-ledger.ts` 的
+   * 「未知 ≠ 0」同纪律，0 会被读成「查了，确实没命中」。
+   */
+  lines.push(
+    '⚡ 缓存命中 '
+    + (row.cacheReadTokens === undefined ? '—' : formatTokenCount(row.cacheReadTokens))
+    + '（' + cacheHitRateText(row) + '）',
+  );
   if ((row.cacheWriteTokens ?? 0) > 0) lines.push('✎ 缓存写入 ' + formatTokenCount(row.cacheWriteTokens) + '（不重复计入总处理量）');
   if ((row.reasoningTokens ?? 0) > 0) lines.push('🧠 推理 ' + formatTokenCount(row.reasoningTokens) + '（已包含在输出中）');
   lines.push('总处理量 = 输入 + 输出；缓存写入不重复计入');

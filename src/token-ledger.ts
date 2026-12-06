@@ -670,8 +670,22 @@ function readOptionalCount(value: unknown): number | undefined {
  * 记录一笔请求。
  *
  * ⚠️ **本函数绝不抛错**（见模块头）。字段全部截断/钳制，写满即淘汰最旧。
+ *
+ * ## ⚠️⚠️ `ts` 必须是**请求发起**时刻（2026-12-06 修）
+ *
+ * 本接口的上游（`llm-register-compat.ts`）手里一直有 `meta.startedAt`，但
+ * 早先版本在**这里**无条件写 `Date.now()` —— 那是**流结束**时刻。两个后果：
+ *
+ * 1. **明细行的「时间」列显示的是完成时刻**，与 DSH 宿主统计页面（按发起
+ *    时刻）对不上，同一笔请求在两处相差整个响应时长（长思考可达数十秒）。
+ * 2. **日界归属漂移**：`mergeDayEntry` 用 `utc8DayKey(entry.ts)`，跨 UTC+8
+ *    零点结束的请求会被记到**后一天**。
+ *
+ * ⇒ 改为**由调用方传入**（`ts`），缺省才回退 `Date.now()`。
+ * ⚠️ 回退分支是给「测试/第三方直接调本函数」保留的兼容面，
+ * 生产路径必须传 —— 否则又回到「完成时刻」。
  */
-export function recordTokenUsage(entry: Omit<TokenLedgerEntry, 'ts'>): void {
+export function recordTokenUsage(entry: Omit<TokenLedgerEntry, 'ts'> & { ts?: number }): void {
   try {
     const usageReported = entry.usageReported === true
     const cacheRead = readOptionalCount(entry.cacheReadTokens)
@@ -702,7 +716,13 @@ export function recordTokenUsage(entry: Omit<TokenLedgerEntry, 'ts'>): void {
       ? Math.round(rawTps * 10) / 10
       : undefined
     const record = Object.freeze({
-      ts: Date.now(),
+      /**
+       * ⚠️ 用调用方给的**发起时刻**（生产路径必传，见函数注释）。
+       * 回退 `Date.now()` 只服务「不带 ts 的旧调用点 / 单测」。
+       */
+      ts: typeof entry.ts === 'number' && Number.isFinite(entry.ts) && entry.ts > 0
+        ? Math.trunc(entry.ts)
+        : Date.now(),
       // channel 只认两个合法值，垃圾值一律落回 `direct`（保守缺省）。
       channel: entry.channel === 'gateway' ? 'gateway' : 'direct',
       provider: String(entry.provider ?? '').slice(0, 64),

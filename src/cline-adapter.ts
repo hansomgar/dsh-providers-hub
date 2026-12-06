@@ -1180,7 +1180,10 @@ export class ClineAdapter extends LlmAdapter {
             inputTokens: Number(chunk.usage.inputTokens ?? 0) || 0,
             outputTokens: Number(chunk.usage.outputTokens ?? 0) || 0,
             // 缓存命中/思考量：有值才带（表格的 ⚡ / 🧠 两项据此出现）。
-            ...(typeof chunk.usage.cacheReadTokens === 'number' && chunk.usage.cacheReadTokens > 0
+            // ⚠️ 缓存读取量是**三态**（2026-12-06 与 token-ledger 的 PR #122 对齐）：
+            //    `undefined` = 上游没上报；`0` = 明确没命中；`> 0` = 命中量。
+            //    早先写 `> 0` ⇒ 明确上报的 0 被丢弃 ⇒ 面板算不出 `0%`。
+            ...(typeof chunk.usage.cacheReadTokens === 'number'
               ? { cacheReadTokens: chunk.usage.cacheReadTokens }
               : {}),
             ...(typeof chunk.usage.reasoningTokens === 'number' && chunk.usage.reasoningTokens > 0
@@ -1192,6 +1195,8 @@ export class ClineAdapter extends LlmAdapter {
       }
     } catch (error) {
       recordClineRequest({
+        /** ★ **发起时刻**（用户 2026-12-06 要求；漏传会回退成流结束时刻）。 */
+        ts: meta.startedAt,
         model: meta.model,
         accountId: meta.accountId,
         usageReported: usage !== undefined,
@@ -1210,6 +1215,8 @@ export class ClineAdapter extends LlmAdapter {
       throw error
     }
     recordClineRequest({
+      /** ★ **发起时刻**（用户 2026-12-06 要求；漏传会回退成流结束时刻）。 */
+      ts: meta.startedAt,
       model: meta.model,
       accountId: meta.accountId,
       usageReported: usage !== undefined,

@@ -330,6 +330,13 @@ export async function* recordThroughStream(
     // 不借用其他并发请求的账号。
     if (accountId === '') accountId = accountContext.accountId
     recordTokenUsage({
+      /**
+       * ★ **请求发起时刻**（用户 2026-12-06 要求统一到发起时刻）。
+       *
+       * 漏传 ⇒ `recordTokenUsage` 会回退成 `Date.now()`（= 此刻，流结束），
+       * 症状是明细行时间列与 DSH 宿主统计页对不上、跨零点请求记到后一天。
+       */
+      ts: meta.startedAt,
       channel: meta.channel,
       provider: meta.provider,
       model: meta.model,

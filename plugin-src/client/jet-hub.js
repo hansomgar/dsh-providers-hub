@@ -193,6 +193,7 @@ import {
   channelCardTitle,
   channelLabel,
   channelOrder,
+  isCacheHitRateLow,
   entryTokenText,
   formatDuration,
   formatEntryTime,
@@ -5154,6 +5155,20 @@ function TokenLedgerPanel({ rpcCall, onClose, chrome = 'modal' }) {
       React.createElement('tbody', null, pageEntries.map((entry, index) => React.createElement('tr', {
         key: entry.ts + '-' + index,
         'data-error': entry.error !== undefined ? 'true' : 'false',
+        /**
+         * ★ **缓存命中率低于阈值的行整行变橙**（用户 2026-12-06 要求）。
+         *
+         * 判据全在 `token-ledger-panel.js` 的 `isCacheHitRateLow`（纯函数，可单测）：
+         * - 上游**没上报** `cacheReadTokens` ⇒ `false`（不染色，tooltip 显示 `（-）`）
+         * - 上游报 `0` ⇒ 命中率 `0%` ⇒ `true`（染色）
+         * - 有命中但不足 90% ⇒ `true`
+         * - `usageReported !== true`（失败/未收到 usage）⇒ `false`
+         *
+         * ⚠️ **错误行优先级更高**：`data-error="true"` 与 `data-cache-low="true"`
+         * 同时命中时，样式表里 `data-error` 那条写在后面 ⇒ 失败红压过低命中橙
+         * （见 `jet-hub-styles.js` 的层叠顺序注释）。
+         */
+        'data-cache-low': isCacheHitRateLow(entry) ? 'true' : 'false',
       },
         React.createElement('td', { title: new Date(entry.ts).toLocaleString() }, formatEntryTime(entry.ts)),
         React.createElement('td', null, channelLabel(entry.channel)),

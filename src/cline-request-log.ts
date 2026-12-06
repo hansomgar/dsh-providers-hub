@@ -107,11 +107,20 @@ let history: ClineRequestEntry[] = []
  * ⚠️ **本函数绝不抛错**：它由适配器在流结束/失败时调用，抛错会把
  * 记账失败反噬成推理失败 —— 那是比丢一条记录严重得多的故障。
  * 字段全部截断/钳制，`Object.freeze` 防止调用方后续修改共享对象。
+ *
+ * ## ⚠️⚠️ `ts` 必须是**请求发起**时刻（2026-12-06 修）
+ *
+ * 早先版本在这里无条件写 `Date.now()` = **流结束**时刻，导致本面板的
+ * 「时间」列与 DSH 宿主统计页面（按发起时刻）对不上 —— 同一笔请求在两处
+ * 相差整个响应时长。⇒ 改由调用方传入 `ts`，缺省才回退（兼容面）。
  */
-export function recordClineRequest(entry: Omit<ClineRequestEntry, 'ts'>): void {
+export function recordClineRequest(entry: Omit<ClineRequestEntry, 'ts'> & { ts?: number }): void {
   try {
     history.unshift(Object.freeze({
-      ts: Date.now(),
+      /** ⚠️ 发起时刻（生产路径必传）；回退 `Date.now()` 只服务旧调用点/单测。 */
+      ts: typeof entry.ts === 'number' && Number.isFinite(entry.ts) && entry.ts > 0
+        ? Math.trunc(entry.ts)
+        : Date.now(),
       model: String(entry.model ?? '').slice(0, 120),
       accountId: String(entry.accountId ?? '').slice(0, 64),
       // ⚠️ 必须显式判 `=== true`：缺失/垃圾值一律当「没收到 usage」，
@@ -119,8 +128,18 @@ export function recordClineRequest(entry: Omit<ClineRequestEntry, 'ts'>): void {
       usageReported: entry.usageReported === true,
       inputTokens: Math.max(0, Math.trunc(Number(entry.inputTokens ?? 0))) || 0,
       outputTokens: Math.max(0, Math.trunc(Number(entry.outputTokens ?? 0))) || 0,
-      ...(Number(entry.cacheReadTokens ?? 0) > 0
-        ? { cacheReadTokens: Math.trunc(Number(entry.cacheReadTokens)) }
+      /**
+       * ⚠️ **缓存读取量是三态**（2026-12-06 与 `token-ledger.ts` 的 PR #122 对齐）：
+       * `undefined` = 上游没上报（**省略字段**）、`0` = 明确没命中（**原样保留**）、
+       * `> 0` = 命中量。
+       *
+       * 早先这里是 `Number(...) > 0` ⇒ 明确上报的 `0` 被丢弃，客户端无法区分
+       * 「没上报」与「报了 0」，面板的缓存命中率只能显示 `-` 而永远算不出 `0%`。
+       * ⚠️ `cacheWrite` / `reasoning` 仍用 `> 0`：那两个字段没有这个区分需求
+       * （与 `token-ledger.ts` 的注释同一条纪律，别顺手统一）。
+       */
+      ...(entry.cacheReadTokens !== undefined && Number.isFinite(Number(entry.cacheReadTokens))
+        ? { cacheReadTokens: Math.max(0, Math.trunc(Number(entry.cacheReadTokens))) }
         : {}),
       ...(Number(entry.reasoningTokens ?? 0) > 0
         ? { reasoningTokens: Math.trunc(Number(entry.reasoningTokens)) }

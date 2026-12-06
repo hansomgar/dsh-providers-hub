@@ -51,13 +51,38 @@ describe('recordClineRequest / readClineRequestHistory', () => {
     expect(readClineRequestHistory()[0]!.reasoningTokens).toBeUndefined()
   })
 
-  it('cacheReadTokens 为 0/缺失时省略(与 reasoningTokens 同口径)', () => {
+  /**
+   * ## ⚠️⚠️ `cacheReadTokens` 是**三态**，与 `reasoningTokens` 刻意**不同口径**
+   *
+   * 2026-12-06 起与 `token-ledger.ts` 的 PR #122 对齐（那侧早已三态）：
+   *
+   * | 入参 | 落盘 |
+   * |---|---|
+   * | `undefined`（上游没上报）| **省略字段** |
+   * | `0`（明确没命中）| **原样保留 0** |
+   * | `> 0`（命中量）| 原样保留 |
+   *
+   * ⚠️ 旧用例写的是「0 与缺失同样省略（与 reasoningTokens 同口径）」——
+   * 那条口径让客户端**无法区分**「没上报」与「报了 0」，面板的缓存命中率
+   * 只能显示 `-`、永远算不出 `0%`，用户要的「低于 90% 整行变橙」也就
+   * 永远触发不了。**这是刻意收窄，不是回归。**
+   *
+   * ⚠️ `reasoningTokens` / `cacheWriteTokens` 仍用 `> 0` 省略：
+   * 那两个字段没有这个区分需求（`token-ledger.ts` 同一条纪律）。
+   */
+  it('cacheReadTokens 三态：undefined 省略 / 0 原样保留（与 reasoningTokens 口径不同）', () => {
     seed([{ ...OK_A, cacheReadTokens: 1_200 }])
     expect(readClineRequestHistory()[0]!.cacheReadTokens).toBe(1200)
+    // ★ 明确上报的 0 必须保留 —— 面板据此算出 0% 并染色
     seed([{ ...OK_A, cacheReadTokens: 0 }])
-    expect(readClineRequestHistory()[0]!.cacheReadTokens).toBeUndefined()
+    expect(readClineRequestHistory()[0]!.cacheReadTokens).toBe(0)
+    // 缺失才省略（= 上游没上报）
     seed([OK_A])
     expect(readClineRequestHistory()[0]!.cacheReadTokens).toBeUndefined()
+  })
+  it('reasoningTokens 仍是 0/缺失时省略（那条腿刻意不动）', () => {
+    seed([{ ...OK_A, reasoningTokens: 0 }])
+    expect(readClineRequestHistory()[0]!.reasoningTokens).toBeUndefined()
   })
 
   /**
