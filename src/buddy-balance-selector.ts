@@ -1277,6 +1277,36 @@ export async function pickBuddyAccount<TCredential = BuddyCredential>(
      * 同一种失败方式）—— 那次也是靠端到端用例才发现的。
      */
     pinnedFirst?: boolean
+    /**
+     * ★★★ **同档次内循环请求**（2026-12-06 用户要求）。
+     *
+     * ## ⚠️⚠️ **这个字段曾经整条链路断在这里（真实缺陷，用户报障）**
+     *
+     * 用户：「UI 生效了，但是实际选号没有生效呀，还在默认的第一个账号上，一直是，
+     *       没有每次请求都在同档次内循环呀」
+     *
+     * 根因：`pickBuddyAccount` 是**唯一入口**，但它本地的 `options` 类型里
+     * **没有这一个字段** —— 而所有调用方都用**展开语法**
+     *（`...(cond ? { sameTierRoundRobin: true } : {})` 之类）
+     * ⇒ `tsc` **不会**报「多余属性」（展开不像对象字面量那样做超额检查）
+     * ⇒ 字段被**静默丢弃**，`select()` 里 `opts.sameTierRoundRobin` 恒 `undefined`
+     * ⇒ 轮转永不发生。
+     *
+     * ⚠️ 这与本文件上方 `rotationStartTier`（#148）和 `pinnedFirst`（2026-11-24）
+     *    **两次记过的缺陷逐字同型** —— 同一个函数、同一个成因，这是**第三次**。
+     *    ⇒ 往 `pickBuddyAccount` 加入参时，**必须同时改三处**：
+     *      ① 本类型声明；② `select()` 调用的展开；③ 各调用方。
+     */
+    sameTierRoundRobin?: boolean
+    /**
+     * 上次在**当前最高档**用过的账号 id（游标；`undefined` = 首次）。
+     *
+     * ⚠️ 与 {@link sameTierRoundRobin} **成对**：只传开关不传游标 ⇒
+     *    `rotateWithinTopTier` 每次都拿到 `undefined` ⇒ **永远从档首开始**
+     *    ⇒ 行为与「没开开关」完全相同（用户看到的正是这个症状）。
+     * ⚠️ 同样必须在本类型里声明（成因见上）。
+     */
+    roundRobinCursorId?: string
   },
 ): Promise<
   | {
@@ -1347,6 +1377,23 @@ export async function pickBuddyAccount<TCredential = BuddyCredential>(
          * 才能让「不传快照 ⇒ tierStillHeld=false ⇒ 交出首位」那个坑不生效。
          */
         ...(options.pinnedFirst === true ? { pinnedFirst: true } : {}),
+        /**
+         * ★★★ **同档次内循环请求**（2026-12-06 用户报障「选号没生效」）。
+         *
+         * ⚠️⚠️ 这两行是本缺陷的**修复本体**：`pickBuddyAccount` 收到了调用方传的
+         * 字段，却**没有往下透传**给 `select()` ⇒ `select()` 里恒 `undefined`
+         * ⇒ `rotateWithinTopTier` 永不执行（因为它要求 `cursorId` 非空）。
+         *
+         * 用户看到的症状：「一直是默认的第一个账号」 —— 正是
+         * 「开关开着但游标永远缺席」的形态（每次都是「首次请求 ⇒ 从档首开始」）。
+         *
+         * ⚠️ **同样每次迭代都带上**（与上面几项同因：降级会改变 `allowPermanent`
+         *    ⇒ 可用集合变化 ⇒ 游标落点必须跟着重算）。
+         */
+        ...(options.sameTierRoundRobin === true ? { sameTierRoundRobin: true } : {}),
+        ...(options.roundRobinCursorId === undefined
+          ? {}
+          : { roundRobinCursorId: options.roundRobinCursorId }),
       },
     )
     if (!picked.ok) {

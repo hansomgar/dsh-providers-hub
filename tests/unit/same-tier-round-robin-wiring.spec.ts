@@ -53,6 +53,8 @@ function stripComments(code: string): string {
 
 const INDEX = stripComments(read('src/index.ts'))
 const RESOLVER = stripComments(read('src/credential-resolver.ts'))
+/** ★ pickBuddyAccount 所在文件（它自身的透传是第三次同型缺陷的现场）。 */
+const SELECTOR = stripComments(read('src/buddy-balance-selector.ts'))
 const RPC = stripComments(read('src/jet-hub-rpc.ts'))
 const BADGE = stripComments(read('plugin-src/client/usage-badge.js'))
 const HUB = stripComments(read('plugin-src/client/jet-hub.js'))
@@ -133,6 +135,47 @@ describe('★★★ bug#1：自建选号的渠道也必须传开关与游标', (
     const body = INDEX.slice(anchor, anchor + 16000)
     expect(body, '★★ officeace 仍须走八档选号').toContain('pickBuddyAccount')
     expectCallSite(body, 'OFFICEACE', 'officeace')
+  })
+
+  it('★★★ pickBuddyAccount **自身**必须把两个字段透传给 select()（第三次同型缺陷）', () => {
+    /**
+     * ⚠️⚠️⚠️ **这是 2026-12-06 用户第二次报障「实际选号没生效」的根因**。
+     *
+     * `pickBuddyAccount` 是所有选号的**唯一收口**，但它本地的 `options` 类型里
+     * 没有这两个字段 ⇒ 调用方用**展开语法**传进来时：
+     *
+     * - `tsc` **不报错**（展开不像对象字面量那样做超额属性检查）；
+     * - 字段在函数体内**静默丢弃** ⇒ `select()` 里恒 `undefined`；
+     * - 于是 `rotateWithinTopTier` 永不执行（它要求 `cursorId` 非空）。
+     *
+     * ⚠️ 本文件上方 :1242 / :1267 的注释逐字记过**同一函数**的
+     * `rotationStartTier`（#148）与 `pinnedFirst`（2026-11-24）两次同型缺陷 ——
+     * 这是**第三次**。⇒ 往 `pickBuddyAccount` 加入参必须同时改三处：
+     *   ① 类型声明 ② select() 的展开 ③ 各调用方。
+     *
+     * ⚠️ 判据取 `selector.select(` 之后的一段：**类型声明里有**不等于
+     * **真的传下去了**（这正是本 bug 的形态）。
+     */
+    const at = SELECTOR.indexOf('selector.select(')
+    expect(at, '锚点失效（selector.select 改名了？）').toBeGreaterThan(0)
+    const call = SELECTOR.slice(at, at + 2600)
+    expect(
+      call,
+      '★★★ select() 的入参必须展开 sameTierRoundRobin —— '
+      + '类型里有、但没传下去 = 开关静默失效（本 bug 的形态）',
+    ).toContain('sameTierRoundRobin')
+    expect(
+      call,
+      '★★★ select() 的入参必须展开 roundRobinCursorId —— 只传开关不传游标，'
+      + '效果与没开开关完全相同（用户看到的「一直是第一个账号」）',
+    ).toContain('roundRobinCursorId')
+    /** 反向：类型声明里也必须有两个字段（否则调用方传进来就被丢弃）。 */
+    const typeAt = SELECTOR.indexOf('export async function pickBuddyAccount')
+    const typeSeg = SELECTOR.slice(typeAt, typeAt + 6000)
+    expect(typeSeg, '★★ pickBuddyAccount 的 options 类型必须声明 sameTierRoundRobin').toContain(
+      'sameTierRoundRobin?: boolean',
+    )
+    expect(typeSeg, '★★ 还必须声明 roundRobinCursorId').toContain('roundRobinCursorId?: string')
   })
 
   it('★★★ credential-resolver 那条腿（qodercn / raccoon / astudio）也接了', () => {
