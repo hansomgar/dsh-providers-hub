@@ -69,7 +69,7 @@ function officeAceStartBlock(): string {
    * 裸 `indexOf` 会命中注释、把切片起点落在注释里 ⇒ 测试拿不到真实代码。
    * 我第一版就是这么漏的（`preferredRotationFor` 明明存在却断言失败）。
    */
-  const anchor = '\n  const resolveOfficeAceCredential = async (sessionId?: string)'
+  const anchor = '\n  const resolveOfficeAceCredential = async (sessionId?: string, allowPermanent = true)'
   const start = rpcSource.indexOf(anchor)
   expect(start, 'index.ts 里找不到 resolveOfficeAceCredential 定义（被改名/移动了？）').toBeGreaterThan(-1)
   /**
@@ -120,7 +120,7 @@ describe('★★★ officeace 主代理轮换起点：只读用户设的起点',
      *   因为改走八档选号后，起点由那个函数透传（与 codearts 同款）。
      *   断言方向随之调整，但**核心意图不变**：起点必须**真的到达选号层**。
      */
-    const anchor = '\n  const resolveOfficeAceCredential = async (sessionId?: string)'
+    const anchor = '\n  const resolveOfficeAceCredential = async (sessionId?: string, allowPermanent = true)'
     const start = rpcSource.indexOf(anchor)
     const end = rpcSource.indexOf('const officeAceAdapter', start)
     /** ⚠️ 必须剥注释：本条注释里也提到 `getAvailableAccount`，裸切片会假红。 */
@@ -146,7 +146,7 @@ describe('★★★ officeace 主代理轮换起点：只读用户设的起点',
      * 删掉那次**调用**后函数**定义**还在 ⇒ 变异零红、假绿）。这里改用
      * 「从 `resolveOfficeAceCredential` 到适配器装配」这一段，断言调用仍在。
      */
-    const anchor = '\n  const resolveOfficeAceCredential = async (sessionId?: string)'
+    const anchor = '\n  const resolveOfficeAceCredential = async (sessionId?: string, allowPermanent = true)'
     const start = rpcSource.indexOf(anchor)
     const end = rpcSource.indexOf('const officeAceAdapter', start)
     const body = stripComments(rpcSource.slice(start, end > start ? end : undefined))

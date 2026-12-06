@@ -7465,7 +7465,14 @@ const zcodeAdapter = registerZcodeLlm(ctx, {
    *       `preferredRotation[子代理sessionId]`（`credential-resolver` 的首次块负责），
    *       故直接读 `preferredRotationFor(sessionId)` 就是「拉起时定死的那个号」。
    */
-  const resolveOfficeAceCredential = async (sessionId?: string) => {
+  /**
+   * @param allowPermanent 是否允许消耗长期/永久积分。
+   * ⚠️ 默认 true = 未锁定态（零回归）；锁定态传 false 时：
+   *   - pickBuddyAccount 的 allowPermanent=false（只烧临期/短期）；
+   *   - degradeOnUnknown=false（余额查不到绝不回落，避免误烧永久）；
+   *   - 选不到时返回 undefined，**不回落池首**（锁定语义不能被旁路）。
+   */
+  const resolveOfficeAceCredential = async (sessionId?: string, allowPermanent = true) => {
     /**
      * ★★★ **officeace 未锁定（= 默认配置）腿的子代理接线**（2026-11-26 第四轮审计 P0-B）。
      *
@@ -7652,7 +7659,7 @@ const zcodeAdapter = registerZcodeLlm(ctx, {
       officeaceBalanceSelector,
       officeaceCandidates,
       {
-        allowPermanent: true,
+        allowPermanent,
         resolveCredential: async (refName) => {
           const resolved = await ctx.credentials.resolve(credentialRef(refName))
           if (!resolved) return undefined
@@ -7662,7 +7669,8 @@ const zcodeAdapter = registerZcodeLlm(ctx, {
             return undefined
           }
         },
-        degradeOnUnknown: true,
+        /** ⚠️ 锁定态必须 false：余额未知时宁可报错，也不能降级去烧永久积分。 */
+        degradeOnUnknown: allowPermanent,
         /**
          * ⚠️ **只传 `rotationStartId`**（用户设的起点）。
          *
@@ -7736,6 +7744,12 @@ const zcodeAdapter = registerZcodeLlm(ctx, {
     if (sessionId !== undefined && sessionId.length > 0) {
       pool.setActiveAccount(OFFICEACE.id, sessionId, available?.entry?.id)
     }
+    /**
+     * ⚠️ **锁定态选不到 ⇒ 直接返回 undefined，绝不回落池首**。
+     * 回落会把「长期积分已锁定」变成一句空话（用户锁了却照样烧）。
+     * 未锁定态保留原有「第一个启用账号」兜底（零回归）。
+     */
+    if (available === null && allowPermanent === false) return undefined
     const ref = available?.entry?.credentialRef
       ?? enabledOfficeAceAccounts()[0]?.credentialRef
     if (ref === undefined) return officeaceAuth.readStoredCredential()
@@ -7811,6 +7825,17 @@ const zcodeAdapter = registerZcodeLlm(ctx, {
        */
       subagentPool: pool,
       resolveUnlocked: resolveOfficeAceCredential,
+      /** 每次现读开关：用户在档次窗口保存后，后续请求立即生效。 */
+      sameTierRoundRobin: () => pool.sameTierRoundRobin(OFFICEACE.id),
+      /**
+       * ★★★ **锁定态的八档选号**（2026-12-07 用户报障「主对话只用池首」）。
+       *
+       * ⚠️ 直接复用 `resolveOfficeAceCredential(sessionId, false)`：
+       * - 与未锁定路径共用**同一份**八档排序、起点、游标与推进逻辑；
+       * - `false` 同时关闭「可烧永久」与「未知降级」，并禁止回落池首；
+       * - 由 `officeace-lock.ts` 只在「锁定 + 开关开」时调用。
+       */
+      resolveByTier: async (sessionId) => resolveOfficeAceCredential(sessionId, false),
       readCredential: (ref) => officeaceAuth.readCredential(ref, ctx.credentials as never),
       readStoredCredential: () => officeaceAuth.readStoredCredential(),
       /**

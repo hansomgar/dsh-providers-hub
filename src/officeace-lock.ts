@@ -145,6 +145,21 @@ export interface OfficeAceLockDeps {
    * ⚠️ 参数可选，是为了让**旧调用点**（单测替身、旧嵌入方）继续编译且行为不变。
    */
   readonly resolveUnlocked: (sessionId?: string) => Promise<OfficeAceCredential | undefined>
+  /**
+   * ★★★ **锁定态的八档选号入口**（2026-12-07，可选能力）。
+   *
+   * 用户报障：officeace 开了「同档次内循环请求」，主对话却永远只用池首。
+   *
+   * 根因：`permanent-locks.json` 里 `officeace: true` ⇒ 本函数走**锁定路径**，
+   * 而锁定路径原来只按池顺序 `for` 遍历、第一个有临期额度的号就返回；
+   * `resolveOfficeAceCredential` 里接好的八档 + 游标**只在未锁定路径**生效。
+   *
+   * ⚠️ 只在 {@link sameTierRoundRobin} 返回 true 时调用；返回 `undefined`
+   * 表示「没有可选账号」，调用方继续走原有错误分支（保留可读原因）。
+   */
+  readonly resolveByTier?: (sessionId?: string) => Promise<OfficeAceCredential | undefined>
+  /** 本渠道是否开启「同档次内循环请求」（每次现读，不缓存）。 */
+  readonly sameTierRoundRobin?: () => boolean
   /** 按 ref 读凭据（生产 = `officeaceAuth.readCredential(ref, ctx.credentials)`）。 */
   readonly readCredential: (ref: string) => Promise<OfficeAceCredential | undefined>
   /**
@@ -471,6 +486,24 @@ export function createOfficeAceCredentialProvider(
      * 改动前完全相同。
      */
     if (!deps.permanentLocked()) return deps.resolveUnlocked(sessionId)
+
+    /**
+     * ★★★ **锁定态 + 开关开 ⇒ 走八档选号**（2026-12-07 用户报障修复）。
+     *
+     * 改前这里直接按池顺序遍历，导致「有 8 个临期账号也永远只用池首」。
+     * 现在由 `resolveByTier` 复用 `pickBuddyAccount`：
+     * - `allowPermanent: false`：锁定语义不变，只烧临期/短期；
+     * - `sameTierRoundRobin + roundRobinCursorId`：与未锁定路径同一份轮转实现；
+     * - 选完后由 index.ts 推进游标。
+     *
+     * ⚠️ **只在该渠道开关开启时走**：关闭时逐字节保留原遍历行为（零回归）。
+     * ⚠️ 选不到 ⇒ 继续走下面的旧分支，让原有 `unknown` / `exhausted`
+     *   错误文案照常产生（不要把「没有额度」误报成「查询失败」）。
+     */
+    if (deps.sameTierRoundRobin?.() === true && deps.resolveByTier !== undefined) {
+      const tiered = await deps.resolveByTier(sessionId)
+      if (tiered !== undefined) return tiered
+    }
 
     // ② 锁定 ⇒ 逐个候选账号判定「还有没有会近期作废的额度」。
     //    ⚠️ 子代理场景只改**遍历顺序**（起点排第一），见 orderAccountsForSubagent。
