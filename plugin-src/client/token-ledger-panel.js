@@ -71,6 +71,37 @@ export function totalTokensOf(row) {
 export const CACHE_HIT_WARN_RATE = 0.9
 
 /**
+ * **不做缓存命中率判定的渠道**（用户 2026-12-06 指定）。
+ *
+ * ## 为什么需要这张表
+ *
+ * Trae 的上游**会下发** `cache_read_input_tokens: 0`（`src/trae.ts` 的
+ * `traeUsageFromTokenUsage` 据此写 `cacheReadTokens: 0`），但 Trae 实际
+ * **不做 prompt caching** ⇒ 那个 0 是「这个概念对它不适用」，不是
+ * 「这次没命中」。
+ *
+ * ⇒ 若照常算命中率，Trae 的**每一行都是 0%**、整表全橙 —— 那是噪音，
+ * 而且会掩盖真正有缓存却不理想的渠道。
+ *
+ * ⚠️ 与「上游没上报」（`cacheReadTokens === undefined`）**不同**：
+ * 那种情况本来就不染色（tooltip 显示 `—`）。这里是「报了 0，但这个 0
+ * 不代表一次未命中」，故 tooltip 仍显示 `0（0.0%）`（数字是真的，别篡改），
+ * **只是不给整行上色**。
+ *
+ * ## 怎么加新渠道
+ *
+ * 只加**明确不提供 prompt cache** 的渠道。有缓存的渠道必须留在外面
+ * —— 否则用户永远看不到它的低命中告警。
+ */
+export const NO_CACHE_RATE_PROVIDERS = Object.freeze(['trae'])
+
+/** 该行的渠道是否跳过命中率判定（不染色）。 */
+function skipsCacheRate(row) {
+  const provider = typeof row?.provider === 'string' ? row.provider : ''
+  return NO_CACHE_RATE_PROVIDERS.includes(provider)
+}
+
+/**
  * 缓存命中率 = 缓存命中输入 ÷ **总 prompt token**。
  *
  * ## 三态（与 `token-ledger.ts` 的 PR #122 落盘口径一一对应）
@@ -118,8 +149,15 @@ export function cacheHitRateText(row) {
   return rate === undefined ? '-' : (rate * 100).toFixed(1) + '%'
 }
 
-/** 该行是否「命中率低于阈值」（明细行据此染色；汇总卡片不调它）。 */
+/**
+ * 该行是否「命中率低于阈值」（明细行据此染色；汇总卡片不调它）。
+ *
+ * ⚠️ `NO_CACHE_RATE_PROVIDERS` 里的渠道**恒返回 false** —— 它们上报的 0
+ * 是「这个渠道不提供缓存」，不是一次未命中（见该常量的注释）。
+ * 命中率本身仍照常计算（tooltip 要显示真实数字），只是不染色。
+ */
 export function isCacheHitRateLow(row) {
+  if (skipsCacheRate(row)) return false
   const rate = cacheHitRateOf(row)
   return rate !== undefined && rate < CACHE_HIT_WARN_RATE
 }

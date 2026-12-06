@@ -37,6 +37,7 @@ import {
   cacheHitRateText,
   isCacheHitRateLow,
   CACHE_HIT_WARN_RATE,
+  NO_CACHE_RATE_PROVIDERS,
   tokenSummaryTooltip,
 } from '../../plugin-src/client/token-ledger-panel.js'
 import {
@@ -143,6 +144,60 @@ describe('isCacheHitRateLow：90% 阈值边界（用户决策③ 硬编码）', 
    */
   it('★★ 小请求不豁免（用户决策②）', () => {
     expect(isCacheHitRateLow({ usageReported: true, inputTokens: 2, cacheReadTokens: 0 })).toBe(true)
+  })
+})
+
+/**
+ * ## ⚠️⚠️ Trae 不染色（用户 2026-12-06 追加要求）
+ *
+ * > 「当供应商是 trae 且命中率是 0 时，不显示为橙色」
+ *
+ * Trae 的上游**会下发** `cache_read_input_tokens: 0`（`src/trae.ts` 的
+ * `traeUsageFromTokenUsage` 据此写 `cacheReadTokens: 0`），但 Trae 实际
+ * **不做 prompt caching** ⇒ 那个 0 是「这个概念对它不适用」，
+ * 不是「这次没命中」。照常判定会让 Trae 的**每一行都是 0%、整表全橙**。
+ *
+ * ⚠️ 与「上游没上报」不同：这里数字是真的（确实报了 0），
+ * tooltip 仍显示 `0（0.0%）`，**只是不染色**。
+ */
+describe('★★★ Trae 豁免：不提供 prompt cache 的渠道不染色', () => {
+  const TRAE_ROW = Object.freeze({
+    provider: 'trae',
+    usageReported: true,
+    inputTokens: 1_000,
+    cacheReadTokens: 0,
+    outputTokens: 100,
+  })
+
+  it('★★★ Trae 命中率 0 ⇒ **不染色**（用户明确要求）', () => {
+    expect(cacheHitRateOf(TRAE_ROW)).toBe(0)
+    expect(isCacheHitRateLow(TRAE_ROW)).toBe(false)
+  })
+
+  it('★★★ Trae 的 tooltip 仍显示真实数字 0（0.0%）—— 不篡改数据', () => {
+    expect(cacheHitRateText(TRAE_ROW)).toBe('0.0%')
+    expect(tokenSummaryTooltip(TRAE_ROW)).toContain('⚡ 缓存命中 0（0.0%）')
+  })
+
+  /**
+   * ⚠️ 反向守卫：**别的渠道**同样数据必须照样染色。
+   * 漏了这条，「豁免」会退化成「全局关闭染色」而测试仍绿。
+   */
+  it('★★★ 其它渠道同样数据必须照样染色（防豁免扩散）', () => {
+    for (const provider of ['codearts', 'qoder', 'buddy', 'qwenworkintl', '']) {
+      const row = { ...TRAE_ROW, provider }
+      expect(isCacheHitRateLow(row), `provider=${provider || '(空)'} 不该被豁免`).toBe(true)
+    }
+  })
+
+  it('★★ Trae 豁免表只含 trae（加渠道要有理由）', () => {
+    expect([...NO_CACHE_RATE_PROVIDERS]).toEqual(['trae'])
+  })
+
+  it('★ 缺 provider 字段的行不视为 Trae（保守：照常判）', () => {
+    const { provider, ...noProvider } = TRAE_ROW
+    expect(provider).toBe('trae')
+    expect(isCacheHitRateLow(noProvider)).toBe(true)
   })
 })
 
