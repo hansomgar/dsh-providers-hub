@@ -7227,8 +7227,48 @@ const zcodeAdapter = registerZcodeLlm(ctx, {
      */
     let rotationStartId = sessionId === undefined || sessionId.length === 0
       ? undefined
-      : pool.activeAccountOf?.(OFFICEACE.id, sessionId)
-        ?? pool.preferredRotationFor(OFFICEACE.id, sessionId)
+      /**
+       * ★★★ **只读 `preferredRotationFor`（用户设的起点），不得读 `activeAccountOf`**
+       * （2026-12-06 真机复现 + 修复）。
+       *
+       * ## 缺陷（用户报障「officeace 的账号轮换起点不起作用」）
+       *
+       * 改前是 `pool.activeAccountOf?.(…) ?? pool.preferredRotationFor(…)`，
+       * 即**上次实际用过的号**优先于**用户设的起点**。实测复现（真池、9 个账号）：
+       *
+       * ```
+       * ① 设起点 position=3 → preferredRotationFor = officeace-1c8ee86a ✅
+       *    activeAccountOf = undefined
+       * ② 第一轮：起点正确生效，选中 1c8ee86a
+       *    随后 setActiveAccount 写入 activeAccountOf = "officeace-1c8ee86a"
+       * ③ 用户改起点 position=7 → preferredRotationFor = officeace-390aafa2 ✅
+       *    activeAccountOf 仍是 "officeace-1c8ee86a"（旧值）
+       * ④ 第二轮：**实际起点 = 1c8ee86a**（旧值），用户设的 390aafa2 被**静默忽略**
+       * ```
+       *
+       * ⇒ 症状：用户在面板上改起点，**第一轮有效、之后永远不生效**，零报错零日志。
+       *
+       * ## 两个 API 的语义不同（`account-pool.ts` 的原文注释）
+       *
+       * | API | 含义 | 谁该用 |
+       * |---|---|---|
+       * | `preferredRotationFor` | **用户设的起点**（下拉框位次 → 账号 id）| ★ 主代理选号 |
+       * | `activeAccountOf` | **该会话上次实际用过的号**（纯内存、不落盘）| ★ 子代理参照主代理 |
+       *
+       * `activeAccountOf` 的设计用途逐字写在它的文档注释里：
+       * 「子代理的起点策略要参照『主代理**实际在用**的号』，不是『下拉框选的位次』」
+       * ⇒ 它是**给子代理读的**，不是给主代理当起点用的。
+       *
+       * ## 与 codearts 对齐（本仓红线：同一语义不得两套判据）
+       *
+       * codearts 那条腿（`index.ts` 的 `preferredRotationFor('codearts', sessionId)`）
+       * **只读一个来源**、行为正确。本次把 officeace 改成同一形态。
+       *
+       * ⚠️ `activeAccountOf` 在**子代理**那条腿上仍要读（下面
+       *    `resolveSubagentMainStartId` 内部读），那是它的正确用途 ——
+       *    本条只影响**主代理自己的起点**。
+       */
+      : pool.preferredRotationFor(OFFICEACE.id, sessionId)
     if (sessionId !== undefined && sessionId.length > 0) {
       registerSubagentStartIfNeeded({
         pool,
