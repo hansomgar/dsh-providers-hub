@@ -435,6 +435,70 @@ describe('用量热力图 · 渲染接线与样式契约', () => {
     const css = styles.slice(start + 1, end)
     expect(css).not.toMatch(/`/)
   })
+
+  /**
+   * ## ⚠️⚠️ **CSS 注释必须严格配对**（2026-12-06 真实缺陷）
+   *
+   * ### 症状（用户报障）
+   *
+   * > 「整行橙色的效果没有」
+   *
+   * 而同批改动的 **JS 生效**、**相邻的 `data-error` 规则也生效** ——
+   * 只有新增的那一条规则**完全不生效**。
+   *
+   * ### 根因：注释被拆成两段，只给第一段补了闭符号
+   *
+   * ```css
+   * /* ...第一段... *​/        ← 这里已经闭合
+   *
+   *    ⚠️ ...第二段说明... *​/   ← 这个 *​/ 没有对应的 /*​
+   * .dim-jh-ledgerTable tr[data-cache-low="true"] td { color: … }
+   * ```
+   *
+   * 中间那段中文说明变成**裸文本**，CSS 解析器把「裸文本 + 紧邻的规则」
+   * 当作**非法块整个丢弃** ⇒ 该规则在 `sheet.cssRules` 里根本不存在，
+   * 而 `style.textContent` 里却明明有它。
+   *
+   * ⚠️ **这条缺陷的反引号计数是合法的**（2 个），所以上一格拦不住；
+   * 也**不会**让 esbuild 报错（模板串没被截断）⇒ 只能靠本格利用
+   * 「注释开闭数必须相等」+「深度全程不得为负」来守。
+   */
+  it('⚠️⚠️ CSS 注释必须严格配对（注释失衡会让紧邻的整条规则被丢弃）', () => {
+    const start = styles.indexOf('`')
+    const end = styles.lastIndexOf('`')
+    const css = styles.slice(start + 1, end)
+
+    const opens = (css.match(/\/\*/g) ?? []).length
+    const closes = (css.match(/\*\//g) ?? []).length
+    expect(
+      opens,
+      `注释开（/*）${opens} 个 vs 闭（*/）${closes} 个 —— 不配对会让紧邻规则被 CSS 解析器整个丢弃`,
+    ).toBe(closes)
+
+    // 逐行跟踪深度：全程不得为负，收尾必须归零。
+    let depth = 0
+    const lines = css.split('\n')
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i]
+      let j = 0
+      while (j < line.length) {
+        if (depth === 0) {
+          const oi = line.indexOf('/*', j)
+          if (oi < 0) break
+          depth = 1
+          j = oi + 2
+        } else {
+          const ci = line.indexOf('*/', j)
+          if (ci < 0) break
+          depth = 0
+          j = ci + 2
+        }
+      }
+      expect(depth, `CSS 注释在第 ${i + 1} 行结束后仍未闭合（多出来的 /* 会吞掉后续规则）`)
+        .toBeGreaterThanOrEqual(0)
+    }
+    expect(depth, 'CSS 注释在文件末尾仍未闭合').toBe(0)
+  })
 })
 
 /**

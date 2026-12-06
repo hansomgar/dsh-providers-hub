@@ -1692,13 +1692,21 @@ col.dim-jh-ledgerColAccount { width: 12.68%; }
 .dim-jh-ledgerTable td { padding: 3px 6px; border-bottom: .5px solid var(--dsw-alias-border-l3, #f0f1f3); font-variant-numeric: tabular-nums; color: var(--dsw-alias-label-secondary, #4e5969); vertical-align: baseline; }
 .dim-jh-ledgerTable .dim-jh-ledgerEntryModel { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--dsw-alias-label-primary, #1f2329); overflow-wrap: anywhere; }
 /* ⚠️⚠️ **低缓存命中率的行整行变橙**（用户 2026-12-06 要求）。
+
    判据在 token-ledger-panel.js 的 isCacheHitRateLow（< 90% 且上游有上报）。
-   ⚠️ 本文件是单段模板字符串 —— 注释里**不许出现反引号**（会截断整张样式表）。 */
+   ⚠️ 本文件是单段模板字符串 —— 注释里**不许出现反引号**（会截断整张样式表）。
 
    ⚠️⚠️ **这条必须写在下面 tr[data-error="true"] 之前**：两条规则的选择器
    特异性**完全相同**（都是 .dim-jh-ledgerTable tbody tr[data-x] td），
    ⇒ 同时命中时**后写的赢**。失败行要显示红色（原因更重要），
-   所以 error 那条留在后面。**改动顺序 = 悄悄改掉优先级**，别动。 */
+   所以 error 那条留在后面。**改动顺序 = 悄悄改掉优先级**，别动。
+
+   ⚠️⚠️⚠️ **本注释只能有「一个」开和一个闭**（2026-12-06 真实缺陷）：
+   它曾被拆成两段、只给第一段补了闭符号 ⇒ 第二段的中文说明变成**裸文本**，
+   CSS 解析器把「裸文本 + 紧邻的这条规则」当**非法块整个丢弃**。
+   症状极具迷惑性：同批改动的 JS 生效、data-error 那条也生效，
+   **只有这一条规则在 CSSOM 里根本不存在**（sheet.cssRules 里搜不到），
+   而 style.textContent 里却明明有它 ⇒ 只能靠 CDP 查 CSSOM 才看得出。 */
 .dim-jh-ledgerTable tbody tr[data-cache-low="true"] td { color: var(--dsw-alias-state-warn-primary, #e37400); }
 .dim-jh-ledgerTable tbody tr[data-error="true"] td { color: var(--dsw-alias-state-error-primary, #d93025); }
 .dim-jh-ledgerTable .dim-jh-ledgerError { cursor: help; font-weight: 600; }
