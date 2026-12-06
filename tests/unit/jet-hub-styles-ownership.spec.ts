@@ -639,4 +639,58 @@ describe('Jet Hub 样式表：引用计数与渲染期自愈（IKKGYN）', () =>
       expect(styleTags(), '缺陷版必须不自愈（这正是 IKKGYN 的症状面）').toHaveLength(0)
     })
   })
+
+  /**
+   * ## ⚠️⚠️ **复用已有标签时必须刷新内容**（2026-12-06 真实缺陷）
+   *
+   * ### 症状（用户报障原话）
+   *
+   * > 「整行橙色的效果没有，你排查修复一下」
+   *
+   * 而同一批改动里 tooltip 的新文案**正常生效** —— 典型「半边生效」：
+   * JS 变了、CSS 没变。
+   *
+   * ### 根因
+   *
+   * 宿主重启 / 热替换时 **JS 模块会重新 import**（新逻辑立即生效），
+   * 但 Chromium 渲染进程**不重建 DOM** ⇒ 上一版注入的 `style[data-plugin-css]`
+   * 标签还在文档里。旧 `mountStyles()` 见到已存在的标签就 `return existing`，
+   * **从不更新 `textContent`** ⇒ 新样式表永远进不了页面，直到用户硬刷新。
+   *
+   * ### 为什么不能「删了重建」
+   *
+   * 引用计数挂在元素上，新旧两个模块实例可能同时持有同一张表；删了重建会让
+   * 旧实例的 disposer 删掉新表（IKKGYN 记过的交错）。⇒ 只能**就地更新内容**。
+   */
+  it('★★★ 复用已有 style 标签时必须刷新内容（否则改样式永不生效）', async () => {
+    await withDom(async () => {
+      const install = await loadInstaller()
+      const dispose = install()
+      const tag = styleTags()[0]!
+      const fresh = tag.textContent
+      expect(fresh.length, '注入后必须有内容').toBeGreaterThan(0)
+
+      // 模拟「上一版模块留下的旧样式表」（页面未硬刷新时的真实状态）
+      const STALE = '/* stale css from previous module instance */'
+      tag.textContent = STALE
+
+      // 新模块实例（query 参数绕过 ESM 缓存 = 宿主重新 import）
+      const installAgain = await loadInstaller()
+      const disposeAgain = installAgain()
+
+      expect(
+        tag.textContent,
+        '复用标签却不刷新内容 ⇒ CSS 改动永不生效（tooltip 变了但行不变色）',
+      ).toBe(fresh)
+      expect(tag.textContent).not.toBe(STALE)
+
+      // ⚠️ 元素身份必须保持不变（否则引用计数语义会被破坏）
+      expect(styleTags()).toHaveLength(1)
+      expect(styleTags()[0]).toBe(tag)
+
+      disposeAgain()
+      dispose()
+      expect(styleTags(), '两张引用都释放后才该删').toHaveLength(0)
+    })
+  })
 })

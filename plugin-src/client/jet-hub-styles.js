@@ -4088,10 +4088,38 @@ function styleElement() {
   return document.head.querySelector(STYLE_SELECTOR)
 }
 
-/** 插入一份样式表；已存在则**复用**（绝不新建第二份）。 */
+/** 插入一份样式表；已存在则**复用元素但刷新内容**（绝不新建第二份）。 */
 function mountStyles() {
   const existing = styleElement()
-  if (existing !== null) return existing
+  if (existing !== null) {
+    /**
+     * ⚠️⚠️ **复用元素时必须刷新 `textContent`**（2026-12-06 修，真实缺陷）。
+     *
+     * ## 症状
+     *
+     * 改了 `STYLES` 里的任意一条规则（颜色/布局），**界面上完全不生效**，
+     * 而同一批改动里对 **JS** 的修改却正常生效 —— 用户看到的是
+     * 「tooltip 变了、但行没变色」这种**半边生效**的诡异状态。
+     *
+     * ## 根因
+     *
+     * 宿主重启 / 热替换时，**JS 模块会重新 import**（故新逻辑立即生效），
+     * 但 Chromium 渲染进程**不会重建 DOM** ⇒ 上一版注入的那个
+     * `style[data-plugin-css=...]` 标签**还在文档里**。
+     * 本函数原先「已存在就 `return existing`」只复用元素、**从不更新内容**
+     * ⇒ 新样式表永远进不了页面，直到用户做一次**硬刷新**（Ctrl+F5）。
+     *
+     * ## 为什么不能改成「删掉旧的重新插」
+     *
+     * 引用计数（`REFS_KEY`）挂在元素上，新旧两个模块实例可能同时持有同一张表；
+     * 删了重建会让**旧实例的 disposer 删掉新表**（IKKGYN 记过的交错）。
+     * ⇒ 只**就地更新内容**，元素身份保持不变，计数语义不受影响。
+     *
+     * ⚠️ 比较后再写：绝大多数调用是同一份内容，避免无谓的重排。
+     */
+    if (existing.textContent !== STYLES) existing.textContent = STYLES
+    return existing
+  }
   const style = document.createElement('style')
   // ⚠️ 署名是**关键**（issue IKK764）：claimStyles 只认领无主标签，
   // removeOwnedStyles 只删自己名下的标签。
