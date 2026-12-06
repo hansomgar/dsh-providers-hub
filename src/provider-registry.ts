@@ -1806,9 +1806,64 @@ export const SAME_TIER_ROUND_ROBIN_PROVIDERS: readonly string[] = Object.freeze(
   'codearts',
 ])
 
-/** 判据 {@link SAME_TIER_ROUND_ROBIN_PROVIDERS}（唯一真源，UI 与端点共用）。 */
-export function supportsSameTierRoundRobin(provider: string): boolean {
+/**
+ * ★★★ **该渠道的推理缓存是否「账号间共享」**（2026-12-06 用户要求，决定提示条颜色）。
+ *
+ * ## 为什么需要它（与「能不能开开关」是两件事）
+ *
+ * | 判据 | 含义 | 用途 |
+ * |---|---|---|
+ * | {@link supportsSameTierRoundRobin} | **能进档次窗口 ⇒ 就能开这个开关** | 是否渲染开关 |
+ * | **本函数** | 缓存是否**账号间共享** | 提示条/提示语的**绿还是红** |
+ *
+ * 用户定案（2026-12-06）：
+ *
+ * > 「全部可以进入档次窗口设置的供应商都设置开启这个循环开关，但是在开启开关时
+ * >  和开关的 tooltip 提示时，上述 7 家账号间共享推理缓存的供应商跟其他供应商的
+ * >  提示不一样，共享缓存的供应商在开启开关后，下方的提示要为绿色，
+ * >  其他不共享缓存的供应商要为红色……不共享缓存的下方提示要说清楚：
+ * >  本供应商账号间不共享推理缓存，开启本开关后可能造成请求缓存命中率低、
+ * >  首字慢等情况」
+ *
+ * ⚠️ **表里这 7 家全部是**真机实测确认的**（不是推测）：
+ * - officeace / raccoon / astudio：前缀命中率；
+ * - qwenworkintl / qodercn：用户实测；
+ * - trae：**积分扣减**（TTFT 噪声太大不可用）；
+ * - codearts：**积分扣减**。
+ *
+ * ⚠️ **不共享的渠道开开关是有代价的**：同一档次内每次换号会让上游前缀缓存
+ * 失效 ⇒ 命中率下降、首字变慢。功能上仍然正确（额度照常分散），
+ * 故**不禁止**，只如实警示。
+ */
+export function sharesPromptCacheAcrossAccounts(provider: string): boolean {
   return SAME_TIER_ROUND_ROBIN_PROVIDERS.includes(provider)
+}
+
+/**
+ * 判据：**该渠道能否开「同档次内循环请求」**（UI 渲染用）。
+ *
+ * ## ⚠️⚠️ 2026-12-06 变更：不再是「只有那 7 家」
+ *
+ * 用户定案：「**全部可以进入档次窗口设置的供应商**都设置开启这个循环开关」。
+ *
+ * | 版本 | 判据 | 谁能开 |
+ * |---|---|---|
+ * | 改前 | 在 `SAME_TIER_ROUND_ROBIN_PROVIDERS` 里（7 家）| 只有共享缓存的 |
+ * | **改后** | `usesExpiryWindow === true`（**20 家**）| 所有能进档次窗口的 |
+ *
+ * 色彩区分（绿/红）交给 {@link sharesPromptCacheAcrossAccounts}。
+ *
+ * ⚠️ **为什么不继续用 registry 的 `sameTierRoundRobin` 字段**：那个字段语义是
+ * 「能不能开」，20 家全设 true 之后就**再也无法区分**哪些共享缓存 ——
+ * 而那是提示条颜色的唯一依据。⇒ 改为复用 `usesExpiryWindow`（「能开档次窗口」
+ * 的既有真源，语义完全吻合），色彩另用一张表。
+ *
+ * ⚠️ registry 的 `sameTierRoundRobin` 字段保留：它现在**只**表达
+ * 「缓存是否共享」，与 {@link SAME_TIER_ROUND_ROBIN_PROVIDERS} 必须一致
+ * （守卫用例会逐家核对）。
+ */
+export function supportsSameTierRoundRobin(provider: string): boolean {
+  return descriptorOf(provider)?.usesExpiryWindow === true
 }
 
 /**

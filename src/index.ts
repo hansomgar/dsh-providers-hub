@@ -1771,7 +1771,31 @@ export function apply(ctx: Context): void {
           : { mainSessionStartId: subagentMainStartIdOf('codearts', sessionId) }),
         ...(rotationStartId === undefined ? {} : { baseRotationStartId: rotationStartId }),
       })
-        if (subagentStart.startId !== undefined) {
+        /**
+         * ★★★ **follow + 开关开 + 主代理「默认」⇒ 随机同档起点**（2026-12-06 用户要求）。
+         *
+         * ⚠️ codearts 的结构与 officeace / qwenworkintl 不同：它不写
+         * `preferredRotation`，而是把 `rotationStartId` 这个**局部变量**覆盖掉。
+         * 而 `roundRobinEnabled` 的判据要求 `rotationStartId === undefined`
+         * ⇒ 若这里照旧覆盖，开关就永远不生效。
+         *
+         * ⇒ **随机成功后不覆盖 `rotationStartId`**（保持 `undefined` ⇒ 开关生效）。
+         */
+        const codeartsFollowRoundRobin = subagentStart.decidedBy === 'follow'
+          && pool.sameTierRoundRobin?.('codearts') === true
+          && rotationStartId === undefined
+        if (codeartsFollowRoundRobin && sessionId !== undefined) {
+          try {
+            const cs = pool.listAccountsByProvider('codearts')
+              .filter((a) => a.enabled)
+              .filter((a) => !isPolicyBlockedAccount(a))
+              .map((a) => ({ id: a.id, credentialRef: a.credentialRef }))
+            const randomId = await codeartsBalanceSelector.pickRandomInTopTier(cs, { allowPermanent: false })
+            if (randomId !== undefined) {
+              pool.setTierRoundRobinCursor?.('codearts', sessionId, ROUND_ROBIN_TIER_KEY, randomId)
+            }
+          } catch { /* ⚠️ 挑随机起点失败不得影响首次选号 */ }
+        } else if (subagentStart.startId !== undefined) {
           rotationStartId = subagentStart.startId
         }
       }
@@ -6114,7 +6138,34 @@ export function apply(ctx: Context): void {
         ...(rotationStartId === undefined ? {} : { baseRotationStartId: rotationStartId }),
       })
       const firstTarget = firstDecision.startId
-      if (firstTarget !== undefined) {
+      /**
+       * ★★★ **follow + 开关开 + 主代理「默认」⇒ 随机同档起点**（2026-12-06 用户要求）。
+       *
+       * ⚠️ 与 `credential-resolver` 那条腿**同判据、同写法**（本家是自建选号，
+       *    不经过 resolver，必须在这里单独接）。
+       *
+       * ⚠️⚠️ 必须区分主代理的「默认」与「有显式起点」：
+       *    `rotationStartId === undefined` 才说明主代理是「默认」（它来自
+       *    `preferredRotationFor(本会话的父会话)`）。
+       */
+      const followRoundRobin = firstDecision.decidedBy === 'follow'
+        && pool.sameTierRoundRobin?.(QWENWORK_INTL.id) === true
+        && rotationStartId === undefined
+      if (followRoundRobin && sessionId !== undefined) {
+        try {
+          const randomId = await qwenworkintlBalanceSelector.pickRandomInTopTier(
+            candidates,
+            { allowPermanent: !pool.permanentLocked(QWENWORK_INTL.id) },
+          )
+          if (randomId !== undefined) {
+            pool.setTierRoundRobinCursor?.(QWENWORK_INTL.id, sessionId, ROUND_ROBIN_TIER_KEY, randomId)
+          }
+        } catch { /* ⚠️ 挑随机起点失败不得影响首次选号 */ }
+        /**
+         * ⚠️ **不写 `preferredRotation`**：写了等于「固定起点」，
+         *    会把同档循环彻底关掉（`roundRobinEnabled` 要求它 undefined）。
+         */
+      } else if (firstTarget !== undefined) {
         const firstEnabledIds = pool
           .listAccountsByProvider(QWENWORK_INTL.id)
           .filter((a) => a.enabled)
@@ -7526,7 +7577,30 @@ const zcodeAdapter = registerZcodeLlm(ctx, {
           ...(mainStartId === undefined ? {} : { mainSessionStartId: mainStartId }),
           ...(rotationStartId === undefined ? {} : { baseRotationStartId: rotationStartId }),
         })
-        if (subagentStart.startId !== undefined) {
+        /**
+         * ★★★ **follow + 开关开 + 主代理「默认」⇒ 随机同档起点**（2026-12-06 用户要求）。
+         *
+         * ⚠️ 与 codearts 同构：它也是把 `rotationStartId` **局部变量**覆盖掉，
+         * 而 `roundRobinEnabled` 要求它 `undefined` ⇒ 随机成功后**不覆盖**。
+         */
+        const officeaceFollowRoundRobin = subagentStart.decidedBy === 'follow'
+          && pool.sameTierRoundRobin?.(OFFICEACE.id) === true
+          && rotationStartId === undefined
+        if (officeaceFollowRoundRobin && sessionId !== undefined) {
+          try {
+            const oaCandidates = pool.listAccountsByProvider(OFFICEACE.id)
+              .filter((entry) => entry.enabled !== false)
+              .filter((entry) => !isPolicyBlockedAccount(entry))
+              .map((entry) => ({ id: entry.id, credentialRef: entry.credentialRef }))
+            const randomId = await officeaceBalanceSelector.pickRandomInTopTier(
+              oaCandidates,
+              { allowPermanent: true },
+            )
+            if (randomId !== undefined) {
+              pool.setTierRoundRobinCursor?.(OFFICEACE.id, sessionId, ROUND_ROBIN_TIER_KEY, randomId)
+            }
+          } catch { /* ⚠️ 挑随机起点失败不得影响首次选号 */ }
+        } else if (subagentStart.startId !== undefined) {
           rotationStartId = subagentStart.startId
         }
       }

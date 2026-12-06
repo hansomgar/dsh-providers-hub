@@ -913,7 +913,77 @@ export function createCredentialResolver<TCredential>(
           }),
       })
       const firstTarget = firstDecision.startId
-      if (firstTarget !== undefined) {
+      /**
+       * ★★★ **follow + 开关开 + 主代理「默认」⇒ 随机同档起点**（2026-12-06 用户要求）。
+       *
+       * ## 用户原话
+       *
+       * > 「在follow+打开开关+主代理当前是默认策略时，子代理的轮换起点就是
+       * >  随机在主代理默认策略下同档次内选择一个账号作为起点，后续每次请求
+       * >  都按照主代理默认策略一样，在同档次内循环。」
+       *
+       * ## 三条同时成立才生效
+       *
+       * 1. `decidedBy === 'follow'` —— 只有 follow 要这样（其余策略的起点是
+       *    **有意错开**的，不能让随机覆盖它们）；
+       * 2. `sameTierRoundRobin === true` —— 用户开了开关；
+       * 3. **主代理无显式起点** —— 主代理「默认」时才有「同档次内循环」这回事；
+       *    主代理有起点时 follow 就是跟随那个起点（既有语义，不动）。
+       *
+       * ## 做法：写**游标初值**，不写 `preferredRotation`
+       *
+       * ⚠️⚠️ 这是本改动的**关键**：`preferredRotation` 走的是
+       * `rotateFromPreferred`（**起点绝对第一**）——那是「固定用某个号」的语义，
+       * 与「同档次内循环」冲突（它会让 `roundRobinEnabled` 恒 false）。
+       * ⇒ 只写 `setTierRoundRobinCursor`，让子代理后续与主代理**完全同构**地轮转。
+       *
+       * ⚠️ 写失败/挑不出号 ⇒ **不写任何东西**，退回原有写入路径（零回归）。
+       */
+      /**
+       * ⚠️⚠️ **必须区分主代理的「默认」与「有显式起点」**（两者都由 follow 覆盖，
+       * 但语义完全不同）：
+       *
+       * | 主代理的 `preferredRotationFor(父会话)` | `mainSessionStartId` 来自 | 该不该随机 |
+       * |---|---|---|
+       * | **`undefined`**（用户选的是「默认」）| `activeAccountOf(父)` | ✅ **随机**（用户要求）|
+       * | 有值（用户选了位次 N）| 就是那个起点 | ❌ **不随机**，跟随起点（既有语义）|
+       *
+       * ⇒ 只判 `decidedBy === 'follow'` **不够**，必须再读一次父会话的
+       *   `preferredRotationFor` 才知道主代理是不是「默认」。
+       *   ⚠️ 不能在 `firstParent === undefined` 时传空串去查（那会把「无父会话」
+       *   误当「主代理无起点」⇒ 错误地随机）。
+       */
+      const followRoundRobin = firstDecision.decidedBy === 'follow'
+        && deps.pool.sameTierRoundRobin?.(providerId) === true
+        && (firstParent === undefined
+          || deps.pool.preferredRotationFor?.(providerId, firstParent) === undefined)
+      if (followRoundRobin && sessionId !== undefined) {
+        /**
+         * ⚠️ `pickRandomInTopTier` 是**可选能力**（单测替身不实现）⇒ 取不到就跳过，
+         *    行为与加这个功能之前逐字节相同。
+         * ⚠️ `plan.selector` 是 `BuddySelectorLike | LoomySelectorLike` 的联合
+         *    ⇒ 必须先窄化（Loomy 那套没有档位概念，不参与本功能）。
+         */
+        const pickRandom = plan?.kind === 'buddy' && 'pickRandomInTopTier' in plan.selector
+          ? plan.selector.pickRandomInTopTier
+          : undefined
+        if (typeof pickRandom === 'function') {
+          try {
+            const randomId = await pickRandom.call(
+              plan!.selector,
+              firstCandidates,
+              { allowPermanent: !deps.pool.permanentLocked(providerId) },
+            )
+            if (randomId !== undefined) {
+              deps.pool.setTierRoundRobinCursor?.(providerId, sessionId, ROUND_ROBIN_TIER_KEY, randomId)
+            }
+          } catch { /* ⚠️ 挑随机起点失败不得影响首次选号 */ }
+        }
+        /**
+         * ⚠️ **不再写 `preferredRotation`**：写了就等于「固定起点」，
+         *    会把同档循环彻底关掉（`roundRobinEnabled` 要求它 undefined）。
+         */
+      } else if (firstTarget !== undefined) {
         const firstPosition = positionOfAccount(firstEnabledIds, firstTarget)
         const firstTier = await probeRotationStartTier(firstTierSelector, firstTarget)
         if (firstPosition !== undefined) {

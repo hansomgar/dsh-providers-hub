@@ -30,6 +30,7 @@ import {
 } from '../../src/buddy-balance-rank.js'
 import {
   SAME_TIER_ROUND_ROBIN_PROVIDERS,
+  sharesPromptCacheAcrossAccounts,
   supportsSameTierRoundRobin,
 } from '../../src/provider-registry.js'
 
@@ -78,13 +79,45 @@ describe('★★★ 五家渠道的能力判据', () => {
     }
   })
 
-  it('★★★ 缓存**不**共享的渠道必须为 false（否则会白白掉缓存命中率）', () => {
+  it('★★★ **缓存是否共享**的判据：只有那 7 家为 true', () => {
     /**
-     * ⚠️ `buddy` 是用户给的反例：换账号后命中率立即归零。
-     * 其余是「未实测确认共享」的渠道 —— 宁可不开，也不要在没证据时改变选号语义。
+     * ⚠️⚠️ 2026-12-06 语义拆分（用户要求）：这两个判据**不再等价**：
+     *
+     * | 判据 | 语义 | 范围 |
+     * |---|---|---|
+     * | `supportsSameTierRoundRobin` | **能不能开这个开关** | 20 家（所有能进档次窗口的）|
+     * | **`sharesPromptCacheAcrossAccounts`** | 缓存是否**账号间共享** | **只有 7 家** |
+     *
+     * 后者决定提示条**绿还是红**。本条钉住它的范围。
      */
-    for (const id of ['buddy', 'workbuddy', 'qoder', 'loomy', 'zcode']) {
-      expect(supportsSameTierRoundRobin(id), id).toBe(false)
+    for (const id of SAME_TIER_ROUND_ROBIN_PROVIDERS) {
+      expect(sharesPromptCacheAcrossAccounts(id), id).toBe(true)
+    }
+    /** 反例：能开开关但**不共享缓存** ⇒ 提示应为红色。 */
+    for (const id of ['buddy', 'workbuddy', 'qoder', 'minimax', 'doubao', 'today']) {
+      expect(sharesPromptCacheAcrossAccounts(id), id).toBe(false)
+      /** ★ 但它们**仍然能开**这个开关（用户 2026-12-06 要求铺到全部）。 */
+      expect(supportsSameTierRoundRobin(id), `${id} 应能开开关`).toBe(true)
+    }
+  })
+
+  it('★★★ `supportsSameTierRoundRobin` 现在覆盖**全部**能进档次窗口的渠道', () => {
+    /**
+     * 用户定案：「全部可以进入档次窗口设置的供应商都设置开启这个循环开关」
+     * ⇒ 判据改为 `usesExpiryWindow === true`（20 家）。
+     */
+    const TIERED = [
+      'astudio', 'autoclaw', 'autoclawintl', 'buddy', 'codearts', 'doubao',
+      'lobsterai', 'magicrew', 'magicrewintl', 'minimax', 'minimaxintl',
+      'officeace', 'qoder', 'qodercn', 'qwenworkintl', 'raccoon',
+      'today', 'todayintl', 'trae', 'workbuddy',
+    ]
+    for (const id of TIERED) {
+      expect(supportsSameTierRoundRobin(id), `${id} 应能开开关`).toBe(true)
+    }
+    /** 反例：不能进档次窗口 ⇒ 也不该有开关。 */
+    for (const id of ['cline', 'gemini', 'qiniu', 'aggregate', 'zcode']) {
+      expect(supportsSameTierRoundRobin(id), `${id} 不该有开关`).toBe(false)
     }
   })
 

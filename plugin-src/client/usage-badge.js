@@ -1715,9 +1715,30 @@ function UsageBadgeActive(props) {
       ? React.createElement('span', {
         key: 'pos',
         className: 'dim-jh-badgeCount',
-        title: '当前轮换起点：默认（不指定）',
+        /**
+         * ★★★ **「默认」→「默认循环」**（2026-12-06 用户要求）。
+         *
+         * ## 判据
+         *
+         * `rotationState.sameTierRoundRobin === true`（开关开）**且**当前无起点
+         * ⇒ 显示「默认循环」，tooltip 也换成「默认循环（同档次内轮换）」。
+         *
+         * ⚠️ **主代理与子代理同一判据**（用户明确要求「主代理和子代理」都要）：
+         * 子代理的 `sameTierRoundRobin` 与主代理是**同一个池字段**（provider 级），
+         * 故这里不需要额外区分。
+         *
+         * ⚠️ 开关**关闭**时**逐字保持**「默认」/「当前轮换起点：默认（不指定）」
+         * —— 用户要求「关闭后，就是现状」。
+         *
+         * ⚠️ 胶囊宽度：多 2 个字（约 12px）。`.dim-jh-badge` 的 max-width 已
+         * 相应放宽（见 `jet-hub-styles.js` 的 `badgeMaxWidth` 注释）；
+         * 若仍放不下，读数段会先被压缩（既有 flex 权重），补语不会消失。
+         */
+        title: rotationState?.sameTierRoundRobin === true
+          ? '当前轮换起点：默认循环（同档次内轮换）'
+          : '当前轮换起点：默认（不指定）',
         'aria-hidden': 'true',
-      }, '默认')
+      }, rotationState?.sameTierRoundRobin === true ? '默认循环' : '默认')
       : React.createElement('span', {
         key: 'pos',
         className: 'dim-jh-badgeCount',

@@ -11,6 +11,8 @@ import {
   supportsPermanentLock,
   /** ★ 同档次内循环请求（2026-12-06）：只对缓存共享的五家渲染开关。 */
   supportsSameTierRoundRobin,
+  /** ★ 缓存是否账号间共享（决定提示条绿/红，2026-12-06）。 */
+  sharesPromptCacheAcrossAccounts,
   usesExpiryWindow,
   supportsSubscriptionQuota,
   permanentLockCopy,
@@ -1255,6 +1257,14 @@ export function CreditWindowModal(props) {
               React.createElement('label', {
                 className: 'dim-jh-switchRow',
                 'data-on': draftRoundRobin ? 'true' : 'false',
+                /**
+                 * ★ **开关的 tooltip 也按「缓存是否共享」分两套**（2026-12-06 用户要求）。
+                 * ⚠️ 共享缓存的渠道：开启无副作用；
+                 *    不共享的：如实警示命中率与首字延迟代价。
+                 */
+                title: sharesPromptCacheAcrossAccounts(provider)
+                  ? '本供应商推理缓存账号间共享，开启后同档次内每次请求切换账号，不会降低缓存命中率。'
+                  : '本供应商账号间不共享推理缓存，开启后同档次内每次请求切换账号，可能造成缓存命中率低、首字慢等情况。',
               },
                 React.createElement('input', {
                   type: 'checkbox',
@@ -1274,11 +1284,34 @@ export function CreditWindowModal(props) {
                   React.createElement('span', { className: 'dim-jh-switchLabel' }, '同档次内循环请求'),
                   React.createElement('span', { className: 'dim-jh-switchHint' },
                     '轮换起点为「默认」时，同一档次内每次请求都按手动顺序切换账号；'
-                    + '该档次用完自动降到下一档。')),
+                    + '该档次用完自动降到下一档。'
+                    /**
+                     * ★ **不共享缓存的渠道要在此句后追加警示**（2026-12-06 用户要求
+                     * 「hint 也要对应修改」）。
+                     * ⚠️ 共享缓存的渠道追加空串（文案逐字不变 ⇒ 零回归）。
+                     */
+                    + (sharesPromptCacheAcrossAccounts(provider)
+                      ? ''
+                      : '⚠️ 本供应商账号间不共享推理缓存，开启后可能降低缓存命中率、首字变慢。'))),
               ),
+              /**
+               * ★★★ **下方提示条按「缓存是否共享」分绿/红两套**（2026-12-06 用户要求）。
+               *
+               * | 缓存 | 文案 | 颜色 |
+               * |---|---|---|
+               * | 共享 | 本供应商推理缓存账号间共享，已开启循环请求。| **绿** |
+               * | 不共享 | 本供应商账号间不共享推理缓存，开启本开关后可能造成请求缓存命中率低、首字慢等情况。| **红** |
+               *
+               * ⚠️ 只在开关**开启时**显示（用户 2026-12-06 明确要求「关闭后，就是现状」）。
+               */
               draftRoundRobin
-                ? React.createElement('div', { className: 'dim-jh-switchNote' },
-                  'ⓘ 本供应商推理缓存账号间共享，已开启循环请求。')
+                ? React.createElement('div', {
+                  className: sharesPromptCacheAcrossAccounts(provider)
+                    ? 'dim-jh-switchNote dim-jh-switchNote--ok'
+                    : 'dim-jh-switchNote dim-jh-switchNote--warn',
+                }, sharesPromptCacheAcrossAccounts(provider)
+                  ? '✅ 本供应商推理缓存账号间共享，已开启循环请求。'
+                  : '⚠️ 本供应商账号间不共享推理缓存，开启本开关后可能造成请求缓存命中率低、首字慢等情况。')
                 : null,
             )
             : null,

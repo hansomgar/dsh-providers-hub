@@ -2133,9 +2133,33 @@ col.dim-jh-ledgerColAccount { width: 12.68%; }
   .dim-jh-switchNote {
     margin-top: 5px; padding: 5px 9px; border-radius: 6px;
     font-size: 10px; line-height: 1.6;
+    /* 兜底（默认蓝）：只有没指定 --ok / --warn 时才用到 */
     color: color-mix(in srgb, var(--dsw-alias-brand-primary) 85%, #fff);
     background: color-mix(in srgb, var(--dsw-alias-brand-primary) 10%, transparent);
     border: .5px solid color-mix(in srgb, var(--dsw-alias-brand-primary) 28%, transparent);
+  }
+  /**
+   * ★★★ **缓存「账号间共享」的渠道：开启后提示为绿色**（2026-12-06 用户要求）。
+   *
+   * 语义：换账号不影响缓存命中 ⇒ **放心用**。
+   * ⚠️ 绿色是「安全/推荐」的通用语义，与 'state-success-primary' 一致。
+   */
+  .dim-jh-switchNote--ok {
+    color: color-mix(in srgb, var(--dsw-alias-state-success-primary, #2ea043) 88%, #fff);
+    background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #2ea043) 10%, transparent);
+    border: .5px solid color-mix(in srgb, var(--dsw-alias-state-success-primary, #2ea043) 32%, transparent);
+  }
+  /**
+   * ★★★ **缓存「不共享」的渠道：开启后提示为红色**（2026-12-06 用户要求）。
+   *
+   * 语义：换账号会让上游前缀缓存失效 ⇒ **有代价，请知情后再决定**。
+   * ⚠️ 用 error 色（不是 warn 橙）是用户明确要求「红色」。
+   * ⚠️ 但**不禁用开关** —— 功能本身正确（额度照常分散），只如实警示。
+   */
+  .dim-jh-switchNote--warn {
+    color: color-mix(in srgb, var(--dsw-alias-state-error-primary, #d93025) 90%, #fff);
+    background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #d93025) 10%, transparent);
+    border: .5px solid color-mix(in srgb, var(--dsw-alias-state-error-primary, #d93025) 32%, transparent);
   }
 
 /* ===== 子代理设置（2026-11-23）===== */
@@ -4093,11 +4117,11 @@ function mountStyles() {
   const existing = styleElement()
   if (existing !== null) {
     /**
-     * ⚠️⚠️ **复用元素时必须刷新 `textContent`**（2026-12-06 修，真实缺陷）。
+     * ⚠️⚠️ **复用元素时必须刷新 'textContent'**（2026-12-06 修，真实缺陷）。
      *
      * ## 症状
      *
-     * 改了 `STYLES` 里的任意一条规则（颜色/布局），**界面上完全不生效**，
+     * 改了 'STYLES' 里的任意一条规则（颜色/布局），**界面上完全不生效**，
      * 而同一批改动里对 **JS** 的修改却正常生效 —— 用户看到的是
      * 「tooltip 变了、但行没变色」这种**半边生效**的诡异状态。
      *
@@ -4105,13 +4129,13 @@ function mountStyles() {
      *
      * 宿主重启 / 热替换时，**JS 模块会重新 import**（故新逻辑立即生效），
      * 但 Chromium 渲染进程**不会重建 DOM** ⇒ 上一版注入的那个
-     * `style[data-plugin-css=...]` 标签**还在文档里**。
-     * 本函数原先「已存在就 `return existing`」只复用元素、**从不更新内容**
+     * 'style[data-plugin-css=...]' 标签**还在文档里**。
+     * 本函数原先「已存在就 'return existing'」只复用元素、**从不更新内容**
      * ⇒ 新样式表永远进不了页面，直到用户做一次**硬刷新**（Ctrl+F5）。
      *
      * ## 为什么不能改成「删掉旧的重新插」
      *
-     * 引用计数（`REFS_KEY`）挂在元素上，新旧两个模块实例可能同时持有同一张表；
+     * 引用计数（'REFS_KEY'）挂在元素上，新旧两个模块实例可能同时持有同一张表；
      * 删了重建会让**旧实例的 disposer 删掉新表**（IKKGYN 记过的交错）。
      * ⇒ 只**就地更新内容**，元素身份保持不变，计数语义不受影响。
      *

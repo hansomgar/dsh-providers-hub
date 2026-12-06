@@ -695,6 +695,7 @@ describe('IKLPTZ 防复发：结构与类型的判据', () => {
      * | 3 | `resolveOfficeAceCredential` 的子代理接线（2026-11-26 第四轮审计 P0-B）| **枚举候选 id** 给 `decideSubagentStart` |
      * | 4 | **八档选号的候选构造**（2026-12-06）| 枚举候选给 `pickBuddyAccount` |
      * | 5 | **八档选框器的 ref 反查**（2026-12-06）| 逐账号比 `accountId` 定位 ref |
+     * | 6 | **子代理 follow 随机起点的候选构造**（2026-12-06）| 枚举候选给 `pickRandomInTopTier` |
      *
      * ⚠️ 第 3 处**不是**「又一份遍历账号取凭据」—— 它是 `decideSubagentStart` 必需的
      * `candidateIds`，与 codearts 腿（`index.ts:1555` 同一形态）一致。
@@ -720,10 +721,10 @@ describe('IKLPTZ 防复发：结构与类型的判据', () => {
     const singleLookups = sites.filter((s) => s.includes('arg=OFFICEACE.id'))
     expect(
       singleLookups,
-      '★ officeace 账号调用点必须恰好 5 处（2 处取凭据 + 1 处 decideSubagentStart 候选 + 2 处八档选号）。'
+      '★ officeace 账号调用点必须恰好 6 处（2 处取凭据 + 1 处 decideSubagentStart 候选 + 2 处八档选号 + 1 处子代理 follow 随机起点）。'
       + '再新增 ⇒ 停下来确认它是不是又一份遍历；减少 ⇒ 确认没把按需续期/子代理接线打挂。'
       + `（全集：${JSON.stringify(sites)}）`,
-    ).toHaveLength(5)
+    ).toHaveLength(6)
     for (const site of singleLookups) {
       expect(site, '单账号取用应当都在 index.ts').toMatch(/^index\.ts:/)
     }

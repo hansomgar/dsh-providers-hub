@@ -1080,6 +1080,66 @@ export class BuddyBalanceSelector<
     if (picked === undefined) return { ok: false, reason: { kind: 'exhausted' } }
     return { ok: true, account: picked.account, balance: picked.balance }
   }
+
+  /**
+   * ★★★ **在「最高可用档」内随机挑一个账号**（2026-12-06 用户要求）。
+   *
+   * ## 用途
+   *
+   * 子代理 `follow` + 开关开 + 主代理「默认」时，给子代理挑一个**随机的
+   * 同档次起点**，写进 `tierRoundRobinCursor`（**不写** `preferredRotation`）。
+   *
+   * 为什么必须随机：不随机的话所有子代理都从**档首**切入 ⇒ 全挤在同一个号上
+   *（这正是 follow 现在看起来「没生效」的原因）。
+   *
+   * ## 实现（与 `select()` 共用同一套分档判据）
+   *
+   * ```
+   * ① 并发查每个候选的余额（与 select 的 balanceOf 同源）
+   * ② 用 rankBuddyAccountsByBalance 排序（同一份分档逻辑，别另写）
+   * ③ 取「第一个可用档」的整组（= 排序后前缀里 rank 相同的那一段）
+   * ④ random() 在其中挑一个
+   * ```
+   *
+   * ⚠️ **第 ③ 步不能用 `slice(0,1)`**：那样永远不会随机。
+   *    必须取「rank 元组相同」的**连续前缀**（排序保证同档相邻）。
+   * ⚠️ **必须真的查余额**（不能只读 `cachedTierOf`）：缓存可能是空的
+   *   （新账号 / 刚重启）⇒ 全判 `none` ⇒ 挑不出来。这条路径只在子代理**首次**
+   *    跑一次，多一次余额查询可接受。
+   * ⚠️ 无可用档 / 全部查询失败 ⇒ 返回 `undefined`，调用方**保持原行为**。
+   */
+  async pickRandomInTopTier(
+    candidates: readonly BuddyCandidateAccount[],
+    options: BuddyTierOptions = {},
+    random: () => number = Math.random,
+  ): Promise<string | undefined> {
+    if (candidates.length === 0) return undefined
+    /** 与 `select()` 完全相同地补 floors（否则档位算出来与选号层不一致）。 */
+    const resolvedFloors = this.resolvedWindow()
+    const opts: BuddyTierOptions = {
+      ...options,
+      imminentFloor: options.imminentFloor ?? resolvedFloors.imminentFloor,
+      expiringFloor: options.expiringFloor ?? resolvedFloors.expiringFloor,
+      longTermFloor: options.longTermFloor ?? resolvedFloors.longTermFloor,
+    }
+    const balances = await Promise.all(candidates.map((c) => this.balanceOf(c)))
+    /** ⚠️ 与 `select()` 同一份排序（别另写一套分档）。 */
+    const ranked = rankBuddyAccountsByBalance(balances, opts)
+    if (ranked.length === 0) return undefined
+    /** ③ 取「第一个可用档」的整组：排序后同 rank 相邻，故取连续前缀即可。 */
+    const topRank = buddyTierRank(ranked[0]!, opts)
+    if (!buddyTierUsable(topRank[0])) return undefined
+    const group: string[] = []
+    for (const account of ranked) {
+      const rank = buddyTierRank(account, opts)
+      if (rank[0] !== topRank[0] || rank[1] !== topRank[1]) break
+      group.push(account.id)
+    }
+    if (group.length === 0) return undefined
+    /** ④ 随机挑一个。⚠️ `random()` 理论上可能返回 1.0（自定义注入），要夹住。 */
+    const idx = Math.min(group.length - 1, Math.floor(random() * group.length))
+    return group[idx < 0 ? 0 : idx]
+  }
 }
 
 /**
@@ -1160,6 +1220,39 @@ export interface BuddySelectorLike {
    * @returns 0=临期 / 1=短期 / 2=永久 / 3=不可用；无缓存 ⇒ `undefined`
    */
   cachedTierOf?(account: BuddyCandidateAccount, allowPermanent: boolean): number | undefined
+  /**
+   * ★★★ **在「最高可用档」内随机挑一个账号**（2026-12-06 用户要求）。
+   *
+   * ## 用途
+   *
+   * 子代理 `follow` + 开关开 + 主代理默认时，用它给子代理挑一个**随机的
+   * 同档次起点**（写进 `tierRoundRobinCursor` 当游标初值）。
+   *
+   * 用户原话：
+   * > 「在follow+打开开关+主代理当前是默认策略时，子代理的轮换起点就是
+   * >  随机在主代理默认策略下同档次内选择一个账号作为起点，
+   * >  后续每次请求都按照主代理默认策略一样，在同档次内循环。」
+   *
+   * ## 为什么需要它（不能复用 select）
+   *
+   * `select()` 返回**单个最优**账号，而这里要「同档内**随机**」——
+   * 否则所有子代理都从档首切入 ⇒ 全部挤在同一个号上（正是 follow 现有的毛病）。
+   *
+   * ⚠️ **必须真的查余额**（不能只读 `cachedTierOf` 缓存）：缓存可能是空的
+   * （新账号 / 刚重启），那会把所有账号判成 `none` ⇒ 挑不出来。
+   * 这条路径**只在子代理首次**跑一次，多一次余额查询可接受。
+   *
+   * ⚠️ **可选能力**：单测替身不实现 ⇒ 调用方必须能降级（关掉开关语义，
+   *    行为与加这个功能之前逐字节相同）。
+   *
+   * @param random - 注入 `Math.random`（单测可固定种子）
+   * @returns 挑中的账号 id；`undefined` = 没有可用档 / 查不到余额
+   */
+  pickRandomInTopTier?(
+    candidates: readonly BuddyCandidateAccount[],
+    options: BuddyTierOptions,
+    random?: () => number,
+  ): Promise<string | undefined>
 }
 
 /**

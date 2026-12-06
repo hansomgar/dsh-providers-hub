@@ -258,20 +258,42 @@ export function usesExpiryWindow(provider) {
 /**
  * ★★★ **该渠道能否开「同档次内循环请求」**（2026-12-06 用户要求）。
  *
- * ## 判据来源：**必须是 registry 的 `sameTierRoundRobin` 字段**
+ * ## ⚠️⚠️ 2026-12-06 变更：从「7 家」放宽到「全部能进档次窗口的 20 家」
  *
- * ⚠️⚠️ 与 `usesExpiryWindow` 同一条纪律（本文件上方 :251 的明文）：
- * **不能在这里另写一份 Set** —— 那是「一文件两套同义判据」，加渠道时必然漏一处。
+ * 用户定案：「**全部可以进入档次窗口设置的供应商**都设置开启这个循环开关」。
  *
- * ## 哪些渠道为 true
+ * | 版本 | 判据 | 谁能开 |
+ * |---|---|---|
+ * | 改前 | registry 的 `sameTierRoundRobin` 字段 | 只有 7 家共享缓存的 |
+ * | **改后** | `usesExpiryWindow` | **20 家**（所有能进档次窗口的）|
  *
- * 只有**推理缓存账号间共享**的五家：`qodercn` / `raccoon` / `astudio` /
- * `officeace` / `qwenworkintl`（用户 2026-12-06 实测确认）。
+ * 颜色/文案的区分交给 {@link sharesPromptCacheAcrossAccounts}。
  *
- * 对缓存**不共享**的渠道（如 `buddy`：换号后命中率立即归零）**不渲染**这个开关 ——
- * 同一档内每次换号会让缓存全失效，成本可能上升。
+ * ⚠️ **判据必须读 registry 的同名字段，不能在这里另写 Set** ——
+ * 那是「一文件两套同义判据」，加渠道时必然漏一处（本文件上方 :251 的明文）。
  */
 export function supportsSameTierRoundRobin(provider) {
+  return descriptorOf(provider)?.usesExpiryWindow === true;
+}
+
+/**
+ * ★★★ **该渠道的推理缓存是否「账号间共享」**（2026-12-06 用户要求）。
+ *
+ * 决定档次窗口里那条提示的**颜色与文案**：
+ *
+ * | 值 | 提示文案 | 颜色 |
+ * |---|---|---|
+ * | `true` | 「本供应商推理缓存账号间共享，已开启循环请求。」| **绿色** |
+ * | `false` | 「本供应商账号间不共享推理缓存，开启本开关后可能造成请求缓存命中率低、首字慢等情况。」| **红色** |
+ *
+ * ⚠️ 这 7 家全部是真机实测确认的（officeace/raccoon/astudio 看前缀命中率；
+ * trae/codearts 看**积分扣减**；qwenworkintl/qodercn 用户实测）。
+ *
+ * ⚠️ 它读 registry 的 `sameTierRoundRobin` 字段 —— 该字段现在**只**表达
+ * 「缓存是否共享」（不再表达「能不能开」），必须与
+ * `SAME_TIER_ROUND_ROBIN_PROVIDERS` 逐家一致（服务端守卫会核对）。
+ */
+export function sharesPromptCacheAcrossAccounts(provider) {
   return descriptorOf(provider)?.sameTierRoundRobin === true;
 }
 
